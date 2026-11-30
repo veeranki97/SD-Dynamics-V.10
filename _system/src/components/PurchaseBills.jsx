@@ -393,6 +393,20 @@ export default function PurchaseBills() {
         y += rowH;
       });
 
+      // Keep the totals block together instead of letting the final rows
+      // collide with the page footer on long purchase bills.
+      const summaryRows = 3 + (t.cess > 0.005 ? 1 : 0) + (Math.abs(t.roundOff) > 0.005 ? 1 : 0);
+      const summaryHeight = 4 + 6 + summaryRows * 5 + 2 + 6 + 8 + (purchase.note ? 16 : 0);
+      if (y + summaryHeight > 275) {
+        doc.addPage();
+        y = 20;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(15, 23, 42);
+        doc.text('PURCHASE BILL — SUMMARY', marginL, y);
+        y += 8;
+      }
+
       // Totals
       y += 4; doc.setDrawColor(...getAccentRGB()); doc.setLineWidth(0.4);
       doc.line(marginL + 100, y, marginR, y); y += 6;
@@ -406,8 +420,21 @@ export default function PurchaseBills() {
       doc.text('TOTAL', marginL + 100, y); doc.text(fmt(t.finalTotal), marginR, y, { align: 'right' });
 
       if (purchase.note) {
-        y += 14; doc.setFontSize(9); doc.setFont('helvetica', 'italic'); doc.setTextColor(90);
-        doc.text('Note: ' + purchase.note, marginL, y);
+        const noteLines = doc.splitTextToSize('Note: ' + String(purchase.note), marginR - marginL);
+        const noteHeight = noteLines.length * 4;
+        if (y + 8 + noteHeight > 280) {
+          doc.addPage();
+          y = 20;
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(15, 23, 42);
+          doc.text('PURCHASE BILL — NOTES', marginL, y);
+          y += 8;
+        } else {
+          y += 8;
+        }
+        doc.setFontSize(9); doc.setFont('helvetica', 'italic'); doc.setTextColor(90);
+        doc.text(noteLines, marginL, y);
       }
 
       const safeInv = String(purchase.invoiceNumber || 'purchase').replace(/[^A-Za-z0-9._-]/g, '_');
