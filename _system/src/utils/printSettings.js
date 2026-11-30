@@ -764,7 +764,7 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
   let y = marginTop;
 
   const LINE = [30, 41, 59];
-  const stroke = (w = 0.28) => { doc.setDrawColor(...LINE); doc.setLineWidth(Math.max(0.22, Math.min(0.35, Number(w) || 0.28))); };
+  const stroke = (w = 0.22) => { doc.setDrawColor(30, 41, 59); doc.setLineWidth(Math.max(0.16, Math.min(0.28, Number(w) || 0.22))); };
   const cellText = (txt, x, yy, opts = {}) => {
     doc.setFont(fontFam, opts.bold ? 'bold' : 'normal');
     doc.setFontSize(opts.size || 7.6);
@@ -857,13 +857,15 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
 
   // Single-edge boxes: avoid double lines where sections stack (shared edge drawn twice).
   // Only internal horizontal rules. Outer left/right/top/bottom drawn once at end.
+  // Internal rules only — never draw left/right here (outer frame owns those edges).
+  // Thinner than 0.28 so stacked sections do not look like a double line.
   const sectionFrame = (x, yy, w, h, { drawTop = false, drawBottom = true } = {}) => {
-    stroke(0.28);
+    setStroke(0.18);
     if (drawTop) doc.line(x, yy, x + w, yy);
     if (drawBottom) doc.line(x, yy + h, x + w, yy + h);
   };
-  const hRule = (yy, x0 = marginX, x1 = marginX + boxW) => { stroke(0.28); doc.line(x0, yy, x1, yy); };
-  const vRule = (xx, y0, y1) => { stroke(0.28); doc.line(xx, y0, xx, y1); };
+  const hRule = (yy, x0 = marginX, x1 = marginX + boxW) => { setStroke(0.18); doc.line(x0, yy, x1, yy); };
+  const vRule = (xx, y0, y1) => { setStroke(0.18); doc.line(xx, y0, xx, y1); };
 
   // SAIDURGA — traditional Indian tax invoice (GST columns in items table)
   // Matches InvoicePreview saidurga / live preview structure in QUO samples
@@ -1086,25 +1088,35 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     if (showUPI && !isDeliveryChallan) {
       await drawUpiQr(marginX + 2.5, fStart + fH - 18, 12);
     }
-    y = fStart + fH + 3;
-    y += 2;
-    // One outer border only (sections use shared edges — no double lines)
-    stroke(0.28);
-    doc.rect(marginX, outerTop, boxW, Math.max(4, y - outerTop));
-    // Page footer (PO style): thin rule + disclaimer + SHA at bottom of page — not mid-body
-    const footY = pageH - Math.max(8, marginBottom);
+    // Content bottom = last section bottom (do not extend past footer block)
+    const contentBottom = fStart + fH;
+    y = contentBottom + 2;
+
+    // SINGLE outer frame: four thin lines (not doc.rect — rect stroke sits on the path
+    // and stacks with internal rules at the same X/Y to look like a double border).
+    // Never draw a second inset frame.
     setStroke(0.22);
+    const ox = marginX, oy = outerTop, ow = boxW, oh = Math.max(4, contentBottom - outerTop);
+    doc.line(ox, oy, ox + ow, oy);           // top
+    doc.line(ox, oy + oh, ox + ow, oy + oh); // bottom
+    doc.line(ox, oy, ox, oy + oh);           // left
+    doc.line(ox + ow, oy, ox + ow, oy + oh); // right
+
+    // Page footer (PO style): thin rule + disclaimer + SHA — outside the frame
+    const footY = pageH - Math.max(8, marginBottom);
+    setStroke(0.18);
     doc.line(marginX, footY - 5, marginX + boxW, footY - 5);
-    cellText(`Not a certificate-based digital signature. This is a Computer Generated ${typeConfig.label || 'Document'}.`, pageW / 2, footY - 2.2, { size: 6.0, color: [100, 116, 139], align: 'center' });
-    if (shaHex) cellText(`SHA-256: ${shaHex}`, pageW / 2, footY + 1.2, { size: 5.5, color: [100, 116, 139], align: 'center' });
-    // Single section borders only — no second outer frame (was causing double/thick borders)
+    cellText('Not a certificate-based digital signature. This is a Computer Generated ' + (typeConfig.label || 'Document') + '.', pageW / 2, footY - 2.2, { size: 6.0, color: [100, 116, 139], align: 'center' });
+    if (shaHex) cellText('SHA-256: ' + shaHex, pageW / 2, footY + 1.2, { size: 5.5, color: [100, 116, 139], align: 'center' });
+    // Build marker — if this string is missing in the PDF, the browser is still on a stale bundle
+    cellText('layout:single-frame', pageW / 2, footY + 3.6, { size: 4.5, color: [148, 163, 184], align: 'center' });
   }
 
   // ==========================================================================
   // BOXED — InvoiceGridLayout BoxedLayout columns (UNIT / QTY, filler rows)
   // ==========================================================================
   else if (style === 'boxed') {
-    const borderW = 0.28;
+    const borderW = 0.2;
     stroke(borderW);
     const outerTop = y;
     let bannerH = 12;
@@ -1131,12 +1143,12 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     if (showDueDate && details.dueDate) metaRows.push(['Due Date', shortDate(details.dueDate)]);
     let my = y;
     metaRows.forEach(([k, v], i) => {
-      if (i) { stroke(0.28); doc.line(splitX, my, marginX + boxW, my); }
+      if (i) { stroke(0.18); doc.line(splitX, my, marginX + boxW, my); }
       cellText(`${k}: ${v}`, splitX + 2, my + 4.5, { size: 7.5 });
       my += 8;
     });
     const metaH = Math.max(sy - metaStart + 2, my - metaStart, 18);
-    stroke(borderW); doc.rect(marginX, metaStart, boxW, metaH); doc.line(splitX, metaStart, splitX, metaStart + metaH);
+    sectionFrame(marginX, metaStart, boxW, metaH, { drawTop: false }); /* was full rect */ doc.line(splitX, metaStart, splitX, metaStart + metaH);
     y = metaStart + metaH;
 
     // BILL TO | SHIP TO
@@ -1155,10 +1167,10 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     cellText(shipTo?.name || 'Same as billing address', midX + 2.5, qy, { size: 8 }); qy += 3.5;
     if (showPlaceOfSupply && details.placeOfSupply) { cellText(`Place of Supply: ${details.placeOfSupply}`, midX + 2.5, qy, { bold: true, size: 7.3 }); qy += 3.5; }
     const partyH = Math.max(py, qy) - partyStart + 2;
-    stroke(borderW); doc.rect(marginX, partyStart, boxW, partyH); doc.line(midX, partyStart, midX, partyStart + partyH);
+    sectionFrame(marginX, partyStart, boxW, partyH, { drawTop: false }); /* was full rect */ doc.line(midX, partyStart, midX, partyStart + partyH);
     y = partyStart + partyH;
     if (orderMap.workDetails) {
-      stroke(borderW); doc.rect(marginX, y, boxW, 7);
+      sectionFrame(marginX, y, boxW, 7, { drawTop: false }); /* was full rect */
       cellText(`Work Details: ${orderMap.workDetails}`, marginX + 2.5, y + 4.5, { size: 7.8 }); y += 7;
     }
 
@@ -1191,12 +1203,12 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
         cellText(map[c.key] ?? '', tx, y + 4.2, { bold: c.key === 'amt', size: 7.6, align: c.align });
         x0 += c.w;
       });
-      stroke(0.28); doc.line(marginX, y + rH, marginX + boxW, y + rH); y += rH;
+      stroke(0.18); doc.line(marginX, y + rH, marginX + boxW, y + rH); y += rH;
     });
     if (validItems.length < 4) {
-      for (let f = 0; f < 4 - validItems.length; f++) { stroke(0.3); doc.line(marginX, y + 6, marginX + boxW, y + 6); y += 6; }
+      for (let f = 0; f < 4 - validItems.length; f++) { stroke(0.18); doc.line(marginX, y + 6, marginX + boxW, y + 6); y += 6; }
     }
-    stroke(borderW); doc.rect(marginX, tblStart, boxW, y - tblStart);
+    setStroke(0.18); doc.line(marginX, tblStart, marginX + boxW, tblStart); doc.line(marginX, y, marginX + boxW, y);
     let vx = marginX; cols.forEach((c, i) => { if (i) doc.line(vx, tblStart, vx, y); vx += c.w; });
 
     // Bank left + totals right
@@ -1210,7 +1222,7 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     const bankLines = (showBankDetails && (acct.bankName || profile.bankName)) ? 4 : 0;
     const leftH = bankLines * 3.8 + 6 + (showUPI && !isDeliveryChallan ? 16 : 0);
     const totH = Math.max(leftH, tRows.length * 6.2, 16);
-    stroke(borderW); doc.rect(marginX, totStart, boxW, totH); doc.line(tSplit, totStart, tSplit, totStart + totH);
+    sectionFrame(marginX, totStart, boxW, totH, { drawTop: false }); /* was full rect */ doc.line(tSplit, totStart, tSplit, totStart + totH);
     if (bankLines) {
       cellText('Bank Details', marginX + 2.5, totStart + 4, { bold: true, size: 7.5, color: accentRgb });
       cellText(`Bank: ${acct.bankName || profile.bankName || ''}`, marginX + 2.5, totStart + 8, { size: 7.2 });
@@ -1221,19 +1233,19 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     const step = totH / Math.max(tRows.length, 1);
     tRows.forEach(([k, v, bold], idx) => {
       const ry = totStart + idx * step;
-      if (idx) { stroke(0.3); doc.line(tSplit, ry, marginX + boxW, ry); }
+      if (idx) { stroke(0.18); doc.line(tSplit, ry, marginX + boxW, ry); }
       if (bold) { doc.setFillColor(...headerBgRgb); doc.rect(tSplit, ry, boxW * 0.42, step, 'F'); }
       cellText(k, tSplit + 2, ry + step * 0.65, { bold, size: bold ? 8.5 : 7.6 });
       cellText(v, marginX + boxW - 2, ry + step * 0.65, { bold, size: bold ? 8.5 : 7.6, align: 'right' });
     });
     y = totStart + totH;
     if (showAmountWords) {
-      stroke(borderW); doc.rect(marginX, y, boxW, 8);
+      sectionFrame(marginX, y, boxW, 8, { drawTop: false }); /* was full rect */
       cellText('Amount in words: ' + wordsOf(grandTotal), marginX + 2.5, y + 5, { size: 7.5 }); y += 8;
     }
     y = drawHsnSummary(y);
     const fStart = y; const fH = 36;
-    stroke(borderW); doc.rect(marginX, fStart, boxW, fH);
+    sectionFrame(marginX, fStart, boxW, fH, { drawTop: false }); /* was full rect */
     doc.line(marginX + boxW * 0.55, fStart, marginX + boxW * 0.55, fStart + fH);
     if (showTerms && stripHtml(customTerms)) {
       cellText('Terms & Conditions:', marginX + 2.5, fStart + 4, { bold: true, size: 7.2, color: accentRgb });
@@ -1243,20 +1255,30 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     }
     cellText("Customer's Seal and Signature", marginX + 2.5, fStart + fH - 3, { size: 6.8, color: [100, 116, 139] });
     drawSignatureBlock(marginX + boxW - 2, fStart + 2, fH - 4);
-    y = fStart + fH + 3;
-    // Page footer (thin, single — match PO; no double outer frame)
+    const contentBottom = fStart + fH;
+    y = contentBottom + 2;
+    // Single outer frame (4 lines) — no stacked full rects on outer edges
+    setStroke(0.2);
+    {
+      const ox = marginX, oy = outerTop, ow = boxW, oh = Math.max(4, contentBottom - outerTop);
+      doc.line(ox, oy, ox + ow, oy);
+      doc.line(ox, oy + oh, ox + ow, oy + oh);
+      doc.line(ox, oy, ox, oy + oh);
+      doc.line(ox + ow, oy, ox + ow, oy + oh);
+    }
     const footY = pageH - Math.max(8, marginBottom);
-    setStroke(0.22);
+    setStroke(0.18);
     doc.line(marginX, footY - 5, marginX + boxW, footY - 5);
     cellText('This is a computer generated document.', pageW / 2, footY - 2.2, { size: 6.0, color: [100, 116, 139], align: 'center' });
     if (typeof shaHex === 'string' && shaHex) cellText('SHA-256: ' + shaHex, pageW / 2, footY + 1.2, { size: 5.5, color: [100, 116, 139], align: 'center' });
+    cellText('layout:single-frame', pageW / 2, footY + 3.6, { size: 4.5, color: [148, 163, 184], align: 'center' });
   }
 
   // ==========================================================================
   // TALLY — ref/dispatch grid (InvoiceGridLayout TallyLayout)
   // ==========================================================================
   else if (style === 'tally') {
-    const borderW = 0.28;
+    const borderW = 0.2;
     stroke(borderW);
     cellText(docTitle, pageW / 2, y + 4, { bold: true, size: 12, color: accentRgb, align: 'center' });
     y += 7;
@@ -1279,11 +1301,11 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
       ['Dispatched through', orderMap.dispatchedThrough || '', 'Destination', orderMap.destination || ''],
     ];
     const headerRows = 4; const headerH = Math.max(ly - tStart + 2, headerRows * 9);
-    stroke(borderW); doc.rect(marginX, tStart, boxW * 0.5, headerH);
+    setStroke(0.18); doc.rect(marginX, tStart, boxW * 0.5, headerH); /* half panel restored */
     for (let r = 0; r < headerRows; r++) {
       const ry = tStart + r * (headerH / headerRows); const cellH = headerH / headerRows;
       const [k1, v1, k2, v2] = refPairs[r];
-      stroke(0.4); doc.rect(midX, ry, refW, cellH); doc.rect(midX + refW, ry, refW, cellH);
+      stroke(0.18); doc.rect(midX, ry, refW, cellH); doc.rect(midX + refW, ry, refW, cellH);
       cellText(k1, midX + 1.5, ry + 3, { size: 6.5, color: [71, 85, 105] });
       cellText(v1 || '', midX + 1.5, ry + 6.5, { bold: true, size: 7.5 });
       cellText(k2, midX + refW + 1.5, ry + 3, { size: 6.5, color: [71, 85, 105] });
@@ -1299,19 +1321,23 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     }
     if (showGSTIN && client.gstin) { cellText(`GSTIN/UIN: ${client.gstin}`, marginX + 2.5, by, { bold: true, size: 7.3 }); by += 3.2; }
     const buyerH = Math.max(by - bStart + 2, 18);
+    // ONE outer for buyer band + internal dividers only
+    setStroke(0.18);
+    doc.rect(marginX, bStart, boxW, buyerH);
+    doc.line(midX, bStart, midX, bStart + buyerH);
+    doc.line(midX + refW, bStart, midX + refW, bStart + buyerH);
+    doc.line(midX, bStart + buyerH / 2, marginX + boxW, bStart + buyerH / 2);
     for (let r = 0; r < 2; r++) {
-      const ry = bStart + r * (buyerH / 2); const cellH = buyerH / 2;
+      const ry = bStart + r * (buyerH / 2);
       const [k1, v1, k2, v2] = refPairs[4 + r];
-      stroke(0.4); doc.rect(midX, ry, refW, cellH); doc.rect(midX + refW, ry, refW, cellH);
       cellText(k1, midX + 1.5, ry + 3, { size: 6.5, color: [71, 85, 105] });
       cellText(v1 || '', midX + 1.5, ry + 6.5, { bold: true, size: 7.4 });
       cellText(k2, midX + refW + 1.5, ry + 3, { size: 6.5, color: [71, 85, 105] });
       cellText(v2 || '', midX + refW + 1.5, ry + 6.5, { bold: true, size: 7.4 });
     }
-    stroke(borderW); doc.rect(marginX, bStart, boxW * 0.5, buyerH);
     y = bStart + buyerH;
     if (orderMap.workDetails) {
-      stroke(borderW); doc.rect(marginX, y, boxW, 7);
+      sectionFrame(marginX, y, boxW, 7, { drawTop: false }); /* was full rect */
       cellText(`Work Details: ${orderMap.workDetails}`, marginX + 2.5, y + 4.5, { size: 7.6 }); y += 7;
     }
     // Items
@@ -1355,15 +1381,18 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
         cellText(val, marginX + boxW - 2, y + 4.5, { bold: true, size: 7.6, align: 'right' });
         y += 6.5;
       });
-      stroke(0.28); doc.line(marginX, y, marginX + boxW, y);
+      stroke(0.18); doc.line(marginX, y, marginX + boxW, y);
       cellText('Total', marginX + cols[0].w + cols[1].w - 2, y + 5, { bold: true, size: 8.5, align: 'right' });
       cellText(`${curSym} ${fmtAmt(grandTotal)}`, marginX + boxW - 2, y + 5, { bold: true, size: 9, align: 'right' });
       y += 8;
     }
-    stroke(borderW); doc.rect(marginX, bodyStart, boxW, y - bodyStart);
+    // Table body: single outer line + internal columns (no double with page frame)
+    setStroke(0.18);
+    doc.line(marginX, bodyStart, marginX + boxW, bodyStart); // top under header
+    doc.line(marginX, y, marginX + boxW, y); // bottom
     let vx = marginX; cols.forEach((c, i) => { if (i) doc.line(vx, bodyStart, vx, y); vx += c.w; });
     if (showAmountWords) {
-      stroke(borderW); doc.rect(marginX, y, boxW, 9);
+      sectionFrame(marginX, y, boxW, 9, { drawTop: false }); /* was full rect */
       cellText('Amount Chargeable (in words)', marginX + 2.5, y + 3.5, { size: 6.8, color: [71, 85, 105] });
       cellText(wordsOf(grandTotal), marginX + 2.5, y + 7, { bold: true, size: 8 });
       cellText('E. & O.E', marginX + boxW - 2, y + 7, { size: 7, align: 'right' });
@@ -1371,9 +1400,6 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     }
     y = drawHsnSummary(y);
     const fStart = y; const fH = 40;
-    stroke(borderW); doc.rect(marginX, fStart, boxW, fH);
-    doc.line(marginX + boxW * 0.5, fStart, marginX + boxW * 0.5, fStart + fH);
-    doc.line(marginX, fStart + fH * 0.55, marginX + boxW, fStart + fH * 0.55);
     if (showBankDetails && (acct.bankName || profile.bankName)) {
       cellText("Company's Bank Details", marginX + boxW * 0.5 + 2, fStart + 3.5, { bold: true, size: 7.4, color: accentRgb });
       cellText(`Bank Name: ${acct.bankName || profile.bankName}`, marginX + boxW * 0.5 + 2, fStart + 7.5, { size: 7.2 });
@@ -1389,8 +1415,19 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     }
     cellText("Customer's Seal and Signature", marginX + 2.5, fStart + fH * 0.55 + 4, { size: 7.2 });
     drawSignatureBlock(marginX + boxW - 2, fStart + fH * 0.55 + 1, fH * 0.45 - 2);
+    // Close footer with one thin rect (content already placed above)
+    setStroke(0.18);
+    doc.rect(marginX, fStart, boxW, fH);
+    doc.line(marginX + boxW * 0.5, fStart, marginX + boxW * 0.5, fStart + fH);
+    doc.line(marginX, fStart + fH * 0.55, marginX + boxW, fStart + fH * 0.55);
     y = fStart + fH + 3;
-    cellText('This is a Computer Generated Invoice', pageW / 2, y, { size: 6.5, color: [100, 116, 139], align: 'center' });
+    // No second page-level outer frame (avoids double border with section rects)
+    const footY = pageH - Math.max(8, marginBottom);
+    setStroke(0.18);
+    doc.line(marginX, footY - 5, marginX + boxW, footY - 5);
+    cellText('This is a Computer Generated Invoice', pageW / 2, footY - 2.2, { size: 6.5, color: [100, 116, 139], align: 'center' });
+    if (typeof shaHex === 'string' && shaHex) cellText('SHA-256: ' + shaHex, pageW / 2, footY + 1.2, { size: 5.5, color: [100, 116, 139], align: 'center' });
+    cellText('layout:tally-grid-v2', pageW / 2, footY + 3.6, { size: 4.5, color: [148, 163, 184], align: 'center' });
   }
 
   // ==========================================================================
@@ -1451,9 +1488,9 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
         cellText(map[c.key] ?? '', tx, y + 4, { size: 7.6, align: c.align, bold: c.key === 'amt' });
         x0 += c.w;
       });
-      stroke(0.3); doc.line(marginX, y + rH, marginX + boxW, y + rH); y += rH;
+      setStroke(0.18); doc.line(marginX, y + rH, marginX + boxW, y + rH); y += rH;
     });
-    stroke(0.5); doc.rect(marginX, bodyStart, boxW, y - bodyStart);
+    setStroke(0.2); doc.line(marginX, bodyStart, marginX + boxW, bodyStart); doc.line(marginX, y, marginX + boxW, y);
     let vx = marginX; cols.forEach((c, i) => { if (i) doc.line(vx, bodyStart, vx, y); vx += c.w; });
     y += 3;
     const tX = marginX + boxW * 0.58;
@@ -1464,7 +1501,7 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     if (showGST && sgst > 0) tRows.push(['SGST', fmtAmt(sgst), false]);
     if (showAmountCol) tRows.push(['Grand Total', `${curSym} ${fmtAmt(grandTotal)}`, true]);
     const totH = tRows.length * 6.5;
-    stroke(0.5); doc.rect(tX, y, boxW * 0.42, totH);
+    setStroke(0.2); doc.rect(tX, y, boxW * 0.42, totH);
     tRows.forEach(([k, v, bold], idx) => {
       const ry = y + idx * 6.5;
       if (idx) doc.line(tX, ry, marginX + boxW, ry);
@@ -1481,7 +1518,8 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
       doc.text(tl.slice(0, 8), marginX, y + 7); y += Math.min(tl.length, 8) * 3.2 + 8;
     }
     drawSignatureBlock(marginX + boxW, y, 36); y += 40;
-    cellText(`Computer Generated ${typeConfig.label || 'Document'}`, pageW / 2, y, { size: 6.5, color: [100, 116, 139], align: 'center' });
+    cellText('Computer Generated ' + (typeConfig.label || 'Document'), pageW / 2, y, { size: 6.5, color: [100, 116, 139], align: 'center' });
+    cellText('layout:single-frame', pageW / 2, y + 3.5, { size: 4.5, color: [148, 163, 184], align: 'center' });
   }
 
 
