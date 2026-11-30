@@ -154,7 +154,7 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-SD-Session');
   }
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
@@ -1060,11 +1060,24 @@ const DEFAULT_PROFILE = {
 };
 
 app.get('/api/profile', (req, res) => {
-  res.json(readJSON(PROFILE_PATH, DEFAULT_PROFILE));
+  let p = readJSON(PROFILE_PATH, null);
+  // If root profile is empty, try SQLite profiles (multi-profile / migrated)
+  if (!p || (typeof p === 'object' && !p.businessName && !p.gstin && !p.pan)) {
+    try {
+      if (isSqliteReady()) {
+        const list = sqliteList('profiles', { includeDeleted: false }) || [];
+        const hit = list.find(x => x && (x.businessName || x.gstin || x.pan)) || list[0];
+        if (hit) p = hit;
+      }
+    } catch (_) { /* ignore */ }
+  }
+  res.json(p && typeof p === 'object' ? { ...DEFAULT_PROFILE, ...p } : DEFAULT_PROFILE);
 });
 
 app.post('/api/profile', (req, res) => {
-  writeJSON(PROFILE_PATH, req.body);
+  const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+  if (body.id == null) body.id = 'default';
+  writeJSON(PROFILE_PATH, body);
   res.json({ success: true });
 });
 

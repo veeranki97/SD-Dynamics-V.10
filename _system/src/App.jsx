@@ -832,7 +832,13 @@ function App() {
     let cancelled = false;
     const checkServer = async () => {
       try {
-        const res = await fetch('/api/profile', { signal: AbortSignal.timeout(3000) });
+        let _tok = '';
+        try { _tok = sessionStorage.getItem('sd_session_token') || ''; } catch (_) {}
+        const res = await fetch('/api/profile', {
+          signal: AbortSignal.timeout(3000),
+          credentials: 'same-origin',
+          headers: _tok ? { Authorization: 'Bearer ' + _tok, 'X-SD-Session': _tok } : {},
+        });
         if (res.ok) {
           if (cancelled) return;
           setServerDown(false);
@@ -1068,7 +1074,12 @@ function App() {
   if (appLockEnabled && !appUnlocked) {
     return (
       <PinLockGate
-        onUnlock={() => { setUnlocked(true); lastActivityRef.current = Date.now(); }}
+        onUnlock={() => {
+          try { sessionStorage.setItem(PIN_SESSION_KEY, '1'); } catch (_) {}
+          setUnlocked(true);
+          lastActivityRef.current = Date.now();
+          try { window.dispatchEvent(new CustomEvent('sd-data-refresh')); } catch (_) {}
+        }}
         autoLockMinutes={appLockPrefs.autoLockMinutes}
         autoLockEnabled={appLockPrefs.autoLockEnabled}
       />

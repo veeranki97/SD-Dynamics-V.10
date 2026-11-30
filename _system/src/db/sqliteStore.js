@@ -163,6 +163,8 @@ export function pathToCollectionId(filePath, dataDir) {
   // Singletons
   if (rel === 'meta') return { collection: 'meta', id: 'app' };
   if (rel === 'master-data') return { collection: 'master_data', id: 'default' };
+  // Root profile.json (company name / GST / PAN) — was file-only; blank UI after SQLite primary
+  if (rel === 'profile') return { collection: 'profiles', id: 'default' };
 
   // activity-logs/<file>
   if (rel.startsWith('activity-logs/')) {
@@ -219,6 +221,7 @@ function mirrorPath(collection, id) {
   if (!_dataDir) return null;
   if (collection === 'meta') return path.join(_dataDir, 'meta.json');
   if (collection === 'master_data') return path.join(_dataDir, 'master-data.json');
+  if (collection === 'profiles' && (id === 'default' || id === 'app')) return path.join(_dataDir, 'profile.json');
   if (collection === 'activity_logs') return path.join(_dataDir, 'activity-logs', `${id}.json`);
   if (collection === 'invoice_revisions') return path.join(_dataDir, 'invoice-revisions', `${id}.json`);
   if (collection === 'trash') {
@@ -475,6 +478,29 @@ function migrateFromDisk(dataDir, { force = false } = {}) {
         obj.id = 'app';
         if (sqliteUpsert('meta', obj, { mirror: false })) migrated++;
       } catch { /* */ }
+    }
+  }
+
+  // Root profile.json → profiles/default (company GST/PAN — fixes blank after PIN)
+  {
+    const fp = path.join(dataDir, 'profile.json');
+    if (fs.existsSync(fp)) {
+      let need = forceAll || sqliteCount('profiles', { includeDeleted: true }) === 0;
+      if (!need) {
+        try {
+          const existing = sqliteGet('profiles', 'default');
+          if (!existing || !(existing.businessName || existing.gstin || existing.pan)) need = true;
+        } catch { /* */ }
+      }
+      if (need) {
+        try {
+          const obj = JSON.parse(fs.readFileSync(fp, 'utf8'));
+          if (obj && typeof obj === 'object') {
+            obj.id = 'default';
+            if (sqliteUpsert('profiles', obj, { mirror: false })) migrated++;
+          }
+        } catch { /* */ }
+      }
     }
   }
 
