@@ -771,7 +771,10 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     doc.setTextColor(...(opts.color || [15, 23, 42]));
     const o = {};
     if (opts.align) o.align = opts.align;
-    doc.text(String(txt ?? ''), x, yy, Object.keys(o).length ? o : undefined);
+    // jsPDF accepts an array of strings as separate baselines. Do not coerce
+    // wrapped description/terms lines to a comma-separated string.
+    const lines = Array.isArray(txt) ? txt.map(line => String(line ?? '')) : [String(txt ?? '')];
+    doc.text(lines, x, yy, Object.keys(o).length ? o : undefined);
   };
   const shortDate = (d) => formatDate(d, ps);
   const shipTo = invoiceOptions.shipTo || details.shipTo || null;
