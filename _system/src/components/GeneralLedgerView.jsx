@@ -275,12 +275,24 @@ export default function GeneralLedgerView() {
           doc.text(fmt(Math.abs(run)), pageW - margin, y, { align: 'right' });
           y += rowH;
         } else {
-          const narrFull = String(r.narration || '');
+          // Wrap every text column to its measured cell width. Character-count
+          // truncation is font-dependent and allowed long party/ref values to
+          // run into Narration/amount columns in exported statements.
           doc.setFontSize(7);
-          const narrLines = doc.splitTextToSize(narrFull || '—', narrMaxW).slice(0, 3);
-          const rowH = Math.max(5, narrLines.length * 3.4 + 0.5);
-          // Need room for wrapped narration before page break
-          if (y + rowH > pageH - footerReserve) {
+          const cellWidths = [15, 34, 34, narrMaxW, 40];
+          const wrapCell = (value, width, maxLines = 3) =>
+            doc.splitTextToSize(String(value || '—'), Math.max(8, width - 2)).slice(0, maxLines);
+          const dateLines = wrapCell(r.date, cellWidths[0], 2);
+          const accountLines = wrapCell(r.account, cellWidths[1], 3);
+          const partyLines = wrapCell(r.party, cellWidths[2], 3);
+          const narrLines = wrapCell(r.narration, cellWidths[3], 4);
+          const refLines = wrapCell(r.refId, cellWidths[4], 2);
+          const lineCount = Math.max(dateLines.length, accountLines.length, partyLines.length, narrLines.length, refLines.length, 1);
+          const lineHeight = 3.2;
+          const rowH = Math.max(5.5, lineCount * lineHeight + 1.5);
+
+          // Keep a complete wrapped row together and reserve space for page totals.
+          if (y + rowH + 2 > pageH - footerReserve) {
             drawPageTotals();
             doc.addPage();
             y = margin;
@@ -288,13 +300,19 @@ export default function GeneralLedgerView() {
           }
           pageDr += dr;
           pageCr += cr;
-          doc.text(String(r.date || ''), colX[0], y);
-          doc.text(String(r.account || '').slice(0, 24), colX[1], y);
-          doc.text(String(r.party || '').slice(0, 20), colX[2], y);
-          narrLines.forEach((ln, i) => doc.text(ln, colX[3], y + i * 3.4));
-          doc.text(String(r.refId || '').slice(0, 18), colX[4], y);
+          const textCols = [dateLines, accountLines, partyLines, narrLines, refLines];
+          textCols.forEach((lines, col) => {
+            lines.forEach((line, lineIndex) => {
+              doc.text(line, colX[col] + 0.8, y + lineIndex * lineHeight);
+            });
+          });
           if (dr) doc.text(fmt(dr), pageW - margin - 38, y, { align: 'right' });
           if (cr) doc.text(fmt(cr), pageW - margin, y, { align: 'right' });
+
+          // Light row rule improves scanability without changing ledger values.
+          doc.setDrawColor(203, 213, 225);
+          doc.setLineWidth(0.12);
+          doc.line(margin, y + rowH - 1, pageW - margin, y + rowH - 1);
           y += rowH;
         }
       });
