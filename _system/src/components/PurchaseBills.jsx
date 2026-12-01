@@ -338,47 +338,74 @@ export default function PurchaseBills() {
       if (purchase.supplierGstin) { doc.text(`GSTIN: ${purchase.supplierGstin}`, marginL, y); y += 5; }
       y += 4;
 
-      // Items header
-      doc.setFontSize(9); doc.setFont('helvetica', 'bold');
-      doc.text('#', marginL, y);
-      doc.text('Description', marginL + 8, y);
-      doc.text('HSN', marginL + 80, y);
-      doc.text('Qty', marginL + 100, y, { align: 'right' });
-      doc.text('Rate', marginL + 122, y, { align: 'right' });
-      doc.text('GST%', marginL + 140, y, { align: 'right' });
-      doc.text('Amount', marginR, y, { align: 'right' });
-      y += 2; doc.setLineWidth(0.2); doc.line(marginL, y, marginR, y); y += 5;
+      // Repeat the table heading after a page break so continued pages remain
+      // understandable when a purchase bill contains many/long descriptions.
+      const drawItemsHeader = () => {
+        doc.setFontSize(9); doc.setFont('helvetica', 'bold');
+        doc.setTextColor(15, 23, 42);
+        doc.text('#', marginL, y);
+        doc.text('Description', marginL + 8, y);
+        doc.text('HSN', marginL + 80, y);
+        doc.text('Qty', marginL + 100, y, { align: 'right' });
+        doc.text('Rate', marginL + 122, y, { align: 'right' });
+        doc.text('GST%', marginL + 140, y, { align: 'right' });
+        doc.text('Amount', marginR, y, { align: 'right' });
+        y += 2;
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.25);
+        doc.line(marginL, y, marginR, y);
+        y += 5;
+        doc.setFont('helvetica', 'normal');
+      };
+      drawItemsHeader();
 
-      doc.setFont('helvetica', 'normal');
       (purchase.items || []).forEach((item, idx) => {
-        if (y > 265) { doc.addPage(); y = 20; }
         const lineTotal = (Number(item.quantity) || 0) * (Number(item.rate) || 0);
         const withTax = lineTotal * (1 + (Number(item.taxPercent) || 0) / 100);
-        // v1.10.30 — reported: "in purchase bill pdf long names got cut in
-        // pdf fix". Prior code used `.slice(0, 40)` which mid-word truncated
-        // "4 Copier Paper (Pack of..." → "4 Copier Paper (Pack o". Now we
-        // wrap the description into as many lines as needed (70mm column
-        // width). The row height grows to fit the wrapped text so nothing
-        // clips into the next line.
-        const nameCol = 70; // mm — width of description column
+        const nameCol = 70;
         const nameLines = doc.splitTextToSize(String(item.name || '-'), nameCol);
         const rowH = Math.max(6, nameLines.length * 4.5);
-        // Page break if this row won't fit.
-        if (y + rowH > 275) { doc.addPage(); y = 20; }
+        // Reserve bottom margin and repeat the column labels on continuation.
+        if (y + rowH > 270) {
+          doc.addPage();
+          y = 20;
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.text('PURCHASE BILL — CONTINUED', marginL, y);
+          y += 8;
+          drawItemsHeader();
+        }
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(15, 23, 42);
         doc.text(String(idx + 1), marginL, y);
-        // Description wraps top-aligned.
         nameLines.forEach((line, lineIdx) => {
           doc.text(line, marginL + 8, y + lineIdx * 4.5);
         });
-        // Everything else aligns to the top of the row (so it lines up
-        // with the first line of the wrapped description).
         doc.text(String(item.hsn || '-'), marginL + 80, y);
         doc.text(String(item.quantity || 0), marginL + 100, y, { align: 'right' });
         doc.text(fmt(item.rate), marginL + 122, y, { align: 'right' });
         doc.text(String(item.taxPercent || 0) + '%', marginL + 140, y, { align: 'right' });
         doc.text(fmt(withTax), marginR, y, { align: 'right' });
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.12);
+        doc.line(marginL, y + rowH - 1, marginR, y + rowH - 1);
         y += rowH;
       });
+
+      // Keep the totals block together instead of letting the final rows
+      // collide with the page footer on long purchase bills.
+      const summaryRows = 3 + (t.cess > 0.005 ? 1 : 0) + (Math.abs(t.roundOff) > 0.005 ? 1 : 0);
+      const summaryHeight = 4 + 6 + summaryRows * 5 + 2 + 6 + 8 + (purchase.note ? 16 : 0);
+      if (y + summaryHeight > 275) {
+        doc.addPage();
+        y = 20;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(15, 23, 42);
+        doc.text('PURCHASE BILL — SUMMARY', marginL, y);
+        y += 8;
+      }
 
       // Totals
       y += 4; doc.setDrawColor(...getAccentRGB()); doc.setLineWidth(0.4);
@@ -393,8 +420,21 @@ export default function PurchaseBills() {
       doc.text('TOTAL', marginL + 100, y); doc.text(fmt(t.finalTotal), marginR, y, { align: 'right' });
 
       if (purchase.note) {
-        y += 14; doc.setFontSize(9); doc.setFont('helvetica', 'italic'); doc.setTextColor(90);
-        doc.text('Note: ' + purchase.note, marginL, y);
+        const noteLines = doc.splitTextToSize('Note: ' + String(purchase.note), marginR - marginL);
+        const noteHeight = noteLines.length * 4;
+        if (y + 8 + noteHeight > 280) {
+          doc.addPage();
+          y = 20;
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(15, 23, 42);
+          doc.text('PURCHASE BILL — NOTES', marginL, y);
+          y += 8;
+        } else {
+          y += 8;
+        }
+        doc.setFontSize(9); doc.setFont('helvetica', 'italic'); doc.setTextColor(90);
+        doc.text(noteLines, marginL, y);
       }
 
       const safeInv = String(purchase.invoiceNumber || 'purchase').replace(/[^A-Za-z0-9._-]/g, '_');

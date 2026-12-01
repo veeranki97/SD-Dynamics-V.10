@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
-import { getAllBills, getAllReceipts, saveBill } from '../store';
-import { formatCurrency } from '../utils';
+import { getAllBills, getAllReceipts, saveBill, getProfile } from '../store';
+import { formatCurrency, belongsToProfile } from '../utils';
 import { isReceivableDocument } from '../utils/revenueFilter';
 import { downloadCsv } from '../utils/exportData';
 import { toast } from './Toast';
@@ -16,9 +16,9 @@ export default function PaymentReconView() {
   const [busy, setBusy] = useState(false);
 
   const load = () => {
-    Promise.all([getAllBills(), getAllReceipts()]).then(([b, r]) => {
-      setBills(b || []);
-      setReceipts(r || []);
+    Promise.all([getAllBills(), getAllReceipts(), getProfile().catch(() => null)]).then(([b, r, prof]) => {
+      setBills((b || []).filter(x => belongsToProfile(x, prof)));
+      setReceipts((r || []).filter(x => belongsToProfile(x, prof)));
     }).catch(() => toast('Load failed', 'error'));
   };
   useEffect(() => { load(); }, []);

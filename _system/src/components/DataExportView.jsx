@@ -1,9 +1,16 @@
 import { useState } from 'react';
-import { Download, FileSpreadsheet, FileText, ExternalLink } from 'lucide-react';
+import { Download, FileSpreadsheet, FileText, ExternalLink, Upload } from 'lucide-react';
 import { getAllBills, getAllPurchases, getProfile } from '../store';
 import { buildTallySalesXml, buildTallyPurchaseXml } from '../utils/tallyXml';
 import { buildBusySalesRegisterCsv, buildBusyPurchaseRegisterCsv } from '../utils/registerExport';
 import { toast } from './Toast';
+import { saveBill, savePurchase } from '../store';
+import {
+  salesTemplateCsv, purchaseTemplateCsv, billsToSalesCsv, purchasesToCsv,
+  salesCsvToBills, purchaseCsvToRecords,
+} from '../utils/bulkCsv';
+import { belongsToProfile } from '../utils';
+
 
 function downloadText(filename, text, mime = 'text/csv;charset=utf-8') {
   const blob = new Blob([text], { type: mime });
@@ -193,8 +200,121 @@ export default function DataExportView() {
           })}
         />
       </div>
+
+      <h3 style={{ margin: '1.5rem 0 0.5rem', fontSize: '0.95rem' }}>Bulk CSV (line items)</h3>
+      <p style={{ margin: '0 0 0.75rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+        One row per line item. Same invoice/bill number groups into one document. Export → edit in Excel → import. Existing numbers are skipped.
+      </p>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '0.75rem' }}>
+        <Card
+          title="Sales CSV template"
+          desc="Download empty template with sample row."
+          icon={Download}
+          busy={busy === 'stpl'}
+          onClick={() => run('stpl', async () => {
+            downloadText('sales-import-template.csv', salesTemplateCsv());
+            toast('Sales template downloaded', 'success');
+          })}
+        />
+        <Card
+          title="Export sales (line CSV)"
+          desc="All sales invoices as one-row-per-item CSV (this company)."
+          icon={FileSpreadsheet}
+          busy={busy === 'sline'}
+          onClick={() => run('sline', async () => {
+            const [list, prof] = await Promise.all([getAllBills(), getProfile()]);
+            const mine = (list || []).filter(b => belongsToProfile(b, prof));
+            downloadText('sales-lines-export.csv', billsToSalesCsv(mine));
+            toast(`Sales lines: ${mine.length} invoices`, 'success');
+          })}
+        />
+        <Card
+          title="Import sales CSV"
+          desc="Choose a CSV file. Existing invoice numbers are not overwritten."
+          icon={Upload}
+          busy={busy === 'simp'}
+          onClick={() => run('simp', async () => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.csv,text/csv';
+            const file = await new Promise((resolve) => {
+              input.onchange = () => resolve(input.files?.[0] || null);
+              input.click();
+            });
+            if (!file) return;
+            const text = await file.text();
+            const prof = await getProfile().catch(() => ({}));
+            const existing = await getAllBills();
+            const ids = new Set((existing || []).flatMap(b => [b.id, b.invoiceNumber].filter(Boolean).map(String)));
+            const { bills, warnings, count } = salesCsvToBills(text, { profile: prof || {}, existingIds: ids });
+            let saved = 0;
+            for (const bill of bills) {
+              try {
+                await saveBill(bill);
+                saved++;
+              } catch (e) {
+                warnings.push(`${bill.invoiceNumber}: ${e.message || 'save failed'}`);
+              }
+            }
+            toast(`Imported ${saved}/${count} sales invoices` + (warnings.length ? ` (${warnings.length} notes)` : ''), saved ? 'success' : 'warning');
+            if (warnings.length) console.warn('[sales CSV import]', warnings);
+          })}
+        />
+        <Card
+          title="Purchase CSV template"
+          desc="Download empty purchase template."
+          icon={Download}
+          busy={busy === 'ptpl'}
+          onClick={() => run('ptpl', async () => {
+            downloadText('purchase-import-template.csv', purchaseTemplateCsv());
+            toast('Purchase template downloaded', 'success');
+          })}
+        />
+        <Card
+          title="Export purchases (line CSV)"
+          desc="Purchase bills as one-row-per-item (this company)."
+          icon={FileSpreadsheet}
+          busy={busy === 'pline'}
+          onClick={() => run('pline', async () => {
+            const [list, prof] = await Promise.all([getAllPurchases(), getProfile()]);
+            const mine = (list || []).filter(p => belongsToProfile(p, prof));
+            downloadText('purchase-lines-export.csv', purchasesToCsv(mine));
+            toast(`Purchase lines: ${mine.length} bills`, 'success');
+          })}
+        />
+        <Card
+          title="Import purchase CSV"
+          desc="Choose a CSV file. Existing bill numbers are skipped."
+          icon={Upload}
+          busy={busy === 'pimp'}
+          onClick={() => run('pimp', async () => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.csv,text/csv';
+            const file = await new Promise((resolve) => {
+              input.onchange = () => resolve(input.files?.[0] || null);
+              input.click();
+            });
+            if (!file) return;
+            const text = await file.text();
+            const [prof, existing] = await Promise.all([getProfile().catch(() => ({})), getAllPurchases()]);
+            const { purchases, warnings, count } = purchaseCsvToRecords(text, { profile: prof || {}, existing: existing || [] });
+            let saved = 0;
+            for (const row of purchases) {
+              try {
+                await savePurchase(row);
+                saved++;
+              } catch (e) {
+                warnings.push(`${row.billNo}: ${e.message || 'save failed'}`);
+              }
+            }
+            toast(`Imported ${saved}/${count} purchase bills` + (warnings.length ? ` (${warnings.length} notes)` : ''), saved ? 'success' : 'warning');
+            if (warnings.length) console.warn('[purchase CSV import]', warnings);
+          })}
+        />
+      </div>
       <p style={{ margin: '1rem 0 0', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-        <ExternalLink size={12} style={{ verticalAlign: 'middle' }} /> Tip: For full GSTR JSON with period filters, always finish export inside <strong>Compliance → GST Returns</strong>.
+        <ExternalLink size={12} style={{ verticalAlign: 'middle' }} /> Tip: For full GSTR JSON with period filters, always finish export inside <strong>Compliance → GST Returns</strong>. Existing simple Sales/Purchases CSV and Tally/Busy exports above are unchanged.
       </p>
     </div>
   );

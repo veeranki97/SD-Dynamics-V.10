@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { getAllJournals, saveJournal, getAllBills, getAllExpenses, getAllWorkOrders, getAllCostCenters, getProfile, getAllAccounts } from '../store';
-import { formatCurrency } from '../utils';
+import { formatCurrency, belongsToProfile } from '../utils';
 import {
   trialBalance, balanceSheet, computeTradingPnL, siteWisePnL,
   woWisePnL, costCenterWisePnL, filterJournalsByProfile,
@@ -53,8 +53,10 @@ export default function FinancialBooksView() {
   };
   useEffect(() => { load(); }, []);
   useEffect(() => {
-    getAllBills().then(setBillRows).catch(() => setBillRows([]));
-    getAllExpenses().then(setExpRows).catch(() => setExpRows([]));
+    Promise.all([getAllBills(), getAllExpenses(), getProfile().catch(() => null)]).then(([b, e, prof]) => {
+      setBillRows((b || []).filter(x => belongsToProfile(x, prof)));
+      setExpRows((e || []).filter(x => belongsToProfile(x, prof)));
+    }).catch(() => { setBillRows([]); setExpRows([]); });
     getAllWorkOrders().then(setWoRows).catch(() => setWoRows([]));
     getAllCostCenters().then(setCostCenters).catch(() => setCostCenters([]));
   }, []);

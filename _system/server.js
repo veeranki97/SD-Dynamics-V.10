@@ -2789,10 +2789,19 @@ function ensureDir(p) { if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true
 function copyDirRecursive(src, dst) {
   if (!fs.existsSync(dst)) fs.mkdirSync(dst, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, entry.name);
-    const d = path.join(dst, entry.name);
-    if (entry.isDirectory()) copyDirRecursive(s, d);
-    else fs.copyFileSync(s, d);
+    const name = entry.name;
+    // Skip locked SQLite sidecars and noise (fixes UNKNOWN copyfile on restore)
+    if (/\.sqlite-(shm|wal)$/i.test(name) || /-(shm|wal)$/i.test(name)) continue;
+    if (name === 'port.txt' || name === 'errors.log') continue;
+    const s = path.join(src, name);
+    const d = path.join(dst, name);
+    if (entry.isDirectory()) {
+      if (name === 'backups') continue;
+      copyDirRecursive(s, d);
+    } else {
+      try { fs.copyFileSync(s, d); }
+      catch (e) { console.warn('[copyDirRecursive] skip', s, e.message); }
+    }
   }
 }
 
@@ -3197,15 +3206,30 @@ app.post('/api/backups/:date/restore', (req, res) => {
     // Now do the restore. Track what we replaced so rollback knows
     // which dirs to nuke first.
     const backupEntries = fs.readdirSync(backupDir, { withFileTypes: true });
+    // Drop live SQLite sidecars so restore can replace the main .sqlite file
+    try {
+      for (const side of ['sd-dynamics.sqlite-shm', 'sd-dynamics.sqlite-wal']) {
+        const sp = path.join(DATA_DIR, side);
+        if (fs.existsSync(sp)) fs.unlinkSync(sp);
+      }
+    } catch (e) { console.warn('[restore] unlink sidecars', e.message); }
+
     for (const entry of backupEntries) {
       const src = path.join(backupDir, entry.name);
       const dst = path.join(DATA_DIR, entry.name);
       if (!isPathInside(dst, DATA_DIR)) continue;
+      // Never restore nested backups / lock files into live data
+      if (entry.name === 'backups' || entry.name === 'port.txt' || entry.name === 'errors.log') continue;
+      if (/\.sqlite-(shm|wal)$/i.test(entry.name)) continue;
       if (entry.isDirectory()) {
         if (fs.existsSync(dst)) fs.rmSync(dst, { recursive: true, force: true });
         copyDirRecursive(src, dst);
       } else {
-        fs.copyFileSync(src, dst);
+        try { fs.copyFileSync(src, dst); }
+        catch (ce) {
+          console.warn('[restore] skip file', entry.name, ce.message);
+          continue;
+        }
       }
       restoredDirs.push(entry.name);
     }
