@@ -6,19 +6,27 @@ import { activeGlJournals } from '../utils/glPosting';
 import { toast } from './Toast';
 import { sendMailSmart, loadEmailTemplates, resolveEmailTemplate, promptForEmail } from '../utils/openMail';
 
+/** Clean text so zero-width or control Unicode characters never render as spaced glyphs in PDF. */
+function cleanPdfText(value) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** Prefer human voucher (PUR/EXP/REC/SD) over internal ids. */
 function humanGlRef(j) {
   const label = j.refLabel || j.refId || '';
   const narr = String(j.narration || '');
   const fromNarr = narr.match(/\b((?:PUR|EXP|REC|PAY|SD|INV|PO|WO|CN|DC)\/[\d-]+\/\d+)\b/i);
-  if (label && !/^(pur_|exp_|pay_|rcpt_|jnl_|rcp_)/i.test(String(label))) return String(label);
-  if (fromNarr) return fromNarr[1];
-  return label || '';
+  if (label && !/^(pur_|exp_|pay_|rcpt_|jnl_|rcp_)/i.test(String(label))) return cleanPdfText(label);
+  if (fromNarr) return cleanPdfText(fromNarr[1]);
+  return cleanPdfText(label);
 }
 
 function fileStem(party) {
   if (party) {
-    return ('Statement-' + String(party).replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim()).slice(0, 48);
+    return ('Statement-' + cleanPdfText(party).replace(/[\\/:*?"<>|]+/g, '-')).slice(0, 48);
   }
   return 'General-Ledger';
 }
@@ -54,16 +62,16 @@ export default function GeneralLedgerView() {
                 ? e.accountCode + ' — ' + e.accountName
                 : e.accountId || '');
             flat.push({
-              date: j.date,
-              narration: j.narration,
-              account: accLabel,
+              date: cleanPdfText(j.date),
+              narration: cleanPdfText(j.narration),
+              account: cleanPdfText(accLabel),
               debit: e.debit,
               credit: e.credit,
               refId: humanGlRef(j),
-              party: j.party || j.clientName || e.partyId || '',
-              site: j.site || e.site || '',
-              workOrderId: j.workOrderId || e.workOrderId || '',
-              woNumber: j.woNumber || j.workOrderNo || '',
+              party: cleanPdfText(j.party || j.clientName || e.partyId || ''),
+              site: cleanPdfText(j.site || e.site || ''),
+              workOrderId: cleanPdfText(j.workOrderId || ''),
+              woNumber: cleanPdfText(j.woNumber || j.workOrderNo || ''),
             });
           });
         });
@@ -113,7 +121,7 @@ export default function GeneralLedgerView() {
   }, [filtered, party]);
 
   const companyName = () =>
-    profile?.businessName || profile?.name || 'SAI DURGA';
+    cleanPdfText(profile?.businessName || profile?.name || 'SAI DURGA');
 
   /** Direct download PDF with forced filename (jsPDF) — no print dialog name issue. */
   const buildLedgerPdf = () => {
@@ -134,18 +142,19 @@ export default function GeneralLedgerView() {
       const company = companyName();
       doc.setFontSize(14);
       doc.setFont('helvetica', 'bold');
-      doc.text(String(company).toUpperCase(), pageW / 2, y, { align: 'center' });
+      doc.setTextColor(17, 24, 39);
+      doc.text(company.toUpperCase(), pageW / 2, y, { align: 'center' });
       y += 6;
       doc.setFontSize(8);
       doc.setFont('helvetica', 'normal');
-      // Address on its own line(s) so GSTIN never overlaps the street block
       const addr = [profile?.address, profile?.city, profile?.state, profile?.pincode]
+        .map(cleanPdfText)
         .filter(Boolean)
         .join(', ');
       if (addr) {
         const addrLines = doc.splitTextToSize(addr, pageW - margin * 2);
         addrLines.slice(0, 3).forEach((line) => {
-          doc.text(line, pageW / 2, y, { align: 'center' });
+          doc.text(cleanPdfText(line), pageW / 2, y, { align: 'center' });
           y += 4;
         });
       }
@@ -153,7 +162,7 @@ export default function GeneralLedgerView() {
         y += 1;
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(9);
-        doc.text('GSTIN: ' + String(profile.gstin), pageW / 2, y, { align: 'center' });
+        doc.text('GSTIN: ' + cleanPdfText(profile.gstin), pageW / 2, y, { align: 'center' });
         y += 5;
         doc.setFont('helvetica', 'normal');
       }
@@ -164,10 +173,10 @@ export default function GeneralLedgerView() {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(9);
       if (party) {
-        doc.text('Party: ' + party, margin, y);
+        doc.text('Party: ' + cleanPdfText(party), margin, y);
         if (partyTotals) {
           const balTxt =
-            'Closing: ₹' +
+            'Closing: Rs. ' +
             Math.abs(partyTotals.bal).toLocaleString('en-IN', { minimumFractionDigits: 2 }) +
             (partyTotals.bal > 0 ? ' Due' : partyTotals.bal < 0 ? ' Credit' : ' Paid');
           doc.text(balTxt, pageW - margin, y, { align: 'right' });
@@ -179,11 +188,47 @@ export default function GeneralLedgerView() {
       doc.line(margin, y, pageW - margin, y);
       y += 5;
 
-      // Landscape GL: give Narration more width; Debit/Credit stay right-aligned
+      // Non-overlapping fixed column bands on A4 portrait (statement) and A4 landscape (ledger).
       const colX = party
-        ? [margin, margin + 22, margin + 100, margin + 132, margin + 162]
-        : [margin, margin + 16, margin + 52, margin + 88, margin + 168, margin + 210, margin + 248];
-      const narrMaxW = party ? 72 : 76; // mm available for narration before Ref
+        ? [margin, margin + 23, pageW - margin - 66, pageW - margin - 33, pageW - margin]
+        : [margin, margin + 21, margin + 62, margin + 106, margin + 194, pageW - margin - 34, pageW - margin];
+      const narrMaxW = party ? (pageW - margin - 68 - (margin + 23)) : 84;
+      const partyMaxW = 40;
+      const accountMaxW = 37;
+      const refMaxW = 34;
+
+      const fitSingleLine = (s, maxWMm, fontSize = 7) => {
+        const raw = cleanPdfText(s);
+        if (!raw) return '';
+        doc.setFontSize(fontSize);
+        if (doc.getTextWidth(raw) <= maxWMm) return raw;
+        let out = raw;
+        while (out.length > 1 && doc.getTextWidth(out + '…') > maxWMm) {
+          out = out.slice(0, -1);
+        }
+        return out.trim() + '…';
+      };
+
+      const wrapLines = (s, maxWMm, fontSize = 7, maxLines = 3) => {
+        const raw = cleanPdfText(s) || '—';
+        doc.setFontSize(fontSize);
+        const words = raw.split(' ');
+        const lines = [];
+        let cur = '';
+        for (const w of words) {
+          const candidate = cur ? cur + ' ' + w : w;
+          if (doc.getTextWidth(candidate) <= maxWMm) {
+            cur = candidate;
+          } else {
+            if (cur) lines.push(cur);
+            cur = fitSingleLine(w, maxWMm, fontSize);
+            if (lines.length >= maxLines) break;
+          }
+        }
+        if (lines.length < maxLines && cur) lines.push(cur);
+        return lines.slice(0, maxLines);
+      };
+
       const headers = party
         ? ['Date', 'Particulars', 'Debit', 'Credit', 'Balance']
         : ['Date', 'Account', 'Party', 'Narration', 'Ref', 'Debit', 'Credit'];
@@ -191,15 +236,17 @@ export default function GeneralLedgerView() {
       const drawHeader = () => {
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
+        doc.setTextColor(17, 24, 39);
         headers.forEach((h, i) => {
-          const align = i >= headers.length - (party ? 3 : 2) ? 'right' : 'left';
-          const x = align === 'right' ? (i === headers.length - 1 ? pageW - margin : colX[i] + 28) : colX[i];
-          doc.text(h, x, y, { align });
+          const isNumCol = i >= headers.length - (party ? 3 : 2);
+          const x = isNumCol ? colX[i] : colX[i];
+          doc.text(h, x, y, isNumCol ? { align: 'right' } : undefined);
         });
-        y += 4;
+        y += 3.5;
         doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.3);
         doc.line(margin, y, pageW - margin, y);
-        y += 4;
+        y += 4.2;
         doc.setFont('helvetica', 'normal');
       };
       drawHeader();
@@ -211,54 +258,43 @@ export default function GeneralLedgerView() {
       const fmt = (n) =>
         Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-      // Page + grand totals: earlier builds only printed Totals on the last page
-      // because ensureSpace never closed the previous page with running totals.
       let pageDr = 0;
       let pageCr = 0;
-      const footerReserve = 22;
+      const footerReserve = 24;
 
       const drawPageTotals = () => {
-        y += 1;
+        y += 1.5;
         doc.setDrawColor(148, 163, 184);
         doc.setLineWidth(0.3);
         doc.line(margin, y, pageW - margin, y);
-        y += 4;
+        y += 4.2;
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7);
+        doc.setFontSize(7.2);
+        doc.setTextColor(17, 24, 39);
         if (party) {
-          doc.text('Page subtotal', pageW - margin - 70, y, { align: 'right' });
-          doc.text(fmt(pageDr), pageW - margin - 55, y, { align: 'right' });
-          doc.text(fmt(pageCr), pageW - margin - 28, y, { align: 'right' });
-          y += 4;
-          doc.setFontSize(7);
-          doc.text('Balance carried forward: ' + fmt(Math.abs(run)) + (run > 0 ? ' Dr' : run < 0 ? ' Cr' : ''), pageW - margin, y, { align: 'right' });
+          doc.text('Page subtotal', colX[1], y);
+          doc.text(fmt(pageDr), colX[2], y, { align: 'right' });
+          doc.text(fmt(pageCr), colX[3], y, { align: 'right' });
+          y += 4.2;
+          doc.text('Balance carried forward: ' + fmt(Math.abs(run)) + (run > 0 ? ' Dr' : run < 0 ? ' Cr' : ''), colX[4], y, { align: 'right' });
+          y += 3;
         } else {
-          doc.text('Page totals', pageW - margin - 70, y, { align: 'right' });
-          doc.text(fmt(pageDr), pageW - margin - 35, y, { align: 'right' });
-          doc.text(fmt(pageCr), pageW - margin, y, { align: 'right' });
+          doc.text('Page totals', colX[4], y, { align: 'right' });
+          doc.text(fmt(pageDr), colX[5], y, { align: 'right' });
+          doc.text(fmt(pageCr), colX[6], y, { align: 'right' });
+          y += 3;
         }
         pageDr = 0;
         pageCr = 0;
-      };
-
-      const ensureSpace = () => {
-        if (y > pageH - footerReserve) {
-          drawPageTotals();
-          doc.addPage();
-          y = margin;
-          drawHeader();
-        }
       };
 
       sorted.forEach((r) => {
         const dr = Number(r.debit) || 0;
         const cr = Number(r.credit) || 0;
         if (party) {
-          // Determine wrapped row height first so the row and subtotal never split across pages.
-          const narrFull = String(r.narration || r.account || '');
-          const narrLines = doc.splitTextToSize(narrFull, narrMaxW).slice(0, 2);
-          const rowH = Math.max(5, narrLines.length * 3.6);
-          if (y + rowH + 10 > pageH - footerReserve) {
+          const narrLines = wrapLines(r.narration || r.account || '—', narrMaxW, 7.5, 2);
+          const rowH = Math.max(5.2, narrLines.length * 3.6 + 1.2);
+          if (y + rowH + 12 > pageH - footerReserve) {
             drawPageTotals();
             doc.addPage();
             y = margin;
@@ -267,32 +303,19 @@ export default function GeneralLedgerView() {
           pageDr += dr;
           pageCr += cr;
           run += dr - cr;
-          doc.setFontSize(8);
-          doc.text(String(r.date || ''), colX[0], y);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(7.5);
+          doc.setTextColor(17, 24, 39);
+          doc.text(fitSingleLine(r.date, 21, 7.5), colX[0], y);
           narrLines.forEach((ln, i) => doc.text(ln, colX[1], y + i * 3.6));
-          if (dr) doc.text(fmt(dr), pageW - margin - 55, y, { align: 'right' });
-          if (cr) doc.text(fmt(cr), pageW - margin - 28, y, { align: 'right' });
-          doc.text(fmt(Math.abs(run)), pageW - margin, y, { align: 'right' });
+          if (dr) doc.text(fmt(dr), colX[2], y, { align: 'right' });
+          if (cr) doc.text(fmt(cr), colX[3], y, { align: 'right' });
+          doc.text(fmt(Math.abs(run)), colX[4], y, { align: 'right' });
           y += rowH;
         } else {
-          // Wrap every text column to its measured cell width. Character-count
-          // truncation is font-dependent and allowed long party/ref values to
-          // run into Narration/amount columns in exported statements.
-          doc.setFontSize(7);
-          const cellWidths = [15, 34, 34, narrMaxW, 40];
-          const wrapCell = (value, width, maxLines = 3) =>
-            doc.splitTextToSize(String(value || '—'), Math.max(8, width - 2)).slice(0, maxLines);
-          const dateLines = wrapCell(r.date, cellWidths[0], 2);
-          const accountLines = wrapCell(r.account, cellWidths[1], 3);
-          const partyLines = wrapCell(r.party, cellWidths[2], 3);
-          const narrLines = wrapCell(r.narration, cellWidths[3], 4);
-          const refLines = wrapCell(r.refId, cellWidths[4], 2);
-          const lineCount = Math.max(dateLines.length, accountLines.length, partyLines.length, narrLines.length, refLines.length, 1);
-          const lineHeight = 3.2;
-          const rowH = Math.max(5.5, lineCount * lineHeight + 1.5);
-
-          // Keep a complete wrapped row together and reserve space for page totals.
-          if (y + rowH + 2 > pageH - footerReserve) {
+          const narrLines = wrapLines(r.narration || '—', narrMaxW, 7, 3);
+          const rowH = Math.max(5.2, narrLines.length * 3.5 + 1.5);
+          if (y + rowH > pageH - footerReserve) {
             drawPageTotals();
             doc.addPage();
             y = margin;
@@ -300,26 +323,24 @@ export default function GeneralLedgerView() {
           }
           pageDr += dr;
           pageCr += cr;
-          const textCols = [dateLines, accountLines, partyLines, narrLines, refLines];
-          textCols.forEach((lines, col) => {
-            lines.forEach((line, lineIndex) => {
-              doc.text(line, colX[col] + 0.8, y + lineIndex * lineHeight);
-            });
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(7);
+          doc.setTextColor(17, 24, 39);
+          doc.text(fitSingleLine(r.date, 19, 7), colX[0], y);
+          doc.text(fitSingleLine(r.account, accountMaxW, 7), colX[1], y);
+          doc.text(fitSingleLine(r.party, partyMaxW, 7), colX[2], y);
+          narrLines.forEach((ln, i) => {
+            doc.text(ln, colX[3], y + i * 3.5);
           });
-          if (dr) doc.text(fmt(dr), pageW - margin - 38, y, { align: 'right' });
-          if (cr) doc.text(fmt(cr), pageW - margin, y, { align: 'right' });
-
-          // Light row rule improves scanability without changing ledger values.
-          doc.setDrawColor(203, 213, 225);
-          doc.setLineWidth(0.12);
-          doc.line(margin, y + rowH - 1, pageW - margin, y + rowH - 1);
+          doc.text(fitSingleLine(r.refId, refMaxW, 7), colX[4], y);
+          if (dr) doc.text(fmt(dr), colX[5], y, { align: 'right' });
+          if (cr) doc.text(fmt(cr), colX[6], y, { align: 'right' });
           y += rowH;
         }
       });
 
-      // Close the final statement page with page subtotal and carried/closing balance.
       if (party) {
-        if (y + 12 > pageH - footerReserve) {
+        if (y + 14 > pageH - footerReserve) {
           doc.addPage();
           y = margin;
           drawHeader();
@@ -328,16 +349,15 @@ export default function GeneralLedgerView() {
         y += 2;
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
+        doc.setTextColor(17, 24, 39);
         doc.text(
           'Closing balance: ' + fmt(Math.abs(run)) + (run > 0 ? ' Dr' : run < 0 ? ' Cr' : ' Nil'),
-          pageW - margin,
+          colX[4],
           y,
           { align: 'right' },
         );
       }
 
-      // Final page: page totals + grand totals. Start a fresh page if the summary band
-      // would collide with the footer or with the final page's remaining rows.
       if (!party) {
         const grandTotalsReserve = 18;
         if (y + grandTotalsReserve > pageH - footerReserve) {
@@ -357,12 +377,12 @@ export default function GeneralLedgerView() {
         const sumCr = filtered.reduce((s, r) => s + (Number(r.credit) || 0), 0);
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
-        doc.text('Grand totals', pageW - margin - 70, y, { align: 'right' });
-        doc.text(fmt(sumDr), pageW - margin - 35, y, { align: 'right' });
-        doc.text(fmt(sumCr), pageW - margin, y, { align: 'right' });
+        doc.setTextColor(17, 24, 39);
+        doc.text('Grand totals', colX[4], y, { align: 'right' });
+        doc.text(fmt(sumDr), colX[5], y, { align: 'right' });
+        doc.text(fmt(sumCr), colX[6], y, { align: 'right' });
       }
 
-      // Footer on every page (page number + brand line)
       const pageCount = doc.internal.getNumberOfPages();
       const genLine =
         'Computer-generated from ' +
@@ -373,10 +393,10 @@ export default function GeneralLedgerView() {
         doc.setPage(p);
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7);
-        doc.setTextColor(148, 163, 184);
+        doc.setTextColor(100, 116, 139);
         doc.text(genLine, pageW / 2, pageH - 8, { align: 'center' });
         doc.text('Page ' + p + ' of ' + pageCount, pageW - margin, pageH - 8, { align: 'right' });
-        doc.setTextColor(0, 0, 0);
+        doc.setTextColor(17, 24, 39);
       }
 
       const name = stem + '.pdf';
@@ -444,7 +464,6 @@ export default function GeneralLedgerView() {
       subject: 'Account Statement – ' + party + ' | ' + (companyName || 'Company'),
       body: 'Dear ' + party + ',\n\nPlease find attached your account statement.\n\nBest regards,\n' + (companyName || ''),
     });
-    // fix body newlines
     const body = resolved.body.replace(/\\n/g, '\n');
     toast('Sending statement…', 'info', 2000);
     const result = await sendMailSmart({

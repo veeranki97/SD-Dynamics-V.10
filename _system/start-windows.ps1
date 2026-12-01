@@ -6,7 +6,7 @@
 # open the browser without spawning a duplicate node.exe.
 
 $ErrorActionPreference = 'Continue'
-$Host.UI.RawUI.WindowTitle = 'Free GST Billing - Server'
+$Host.UI.RawUI.WindowTitle = 'SD Dynamics - Server'
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SystemDir = $ScriptDir
@@ -125,9 +125,28 @@ $deadline = (Get-Date).AddSeconds(90)
 $announced = 0
 while ((Get-Date) -lt $deadline) {
   Start-Sleep -Milliseconds 400
+  # Server may have written a different port if preferred port was busy
+  if (Test-Path $portFile) {
+    try {
+      $np = (Get-Content $portFile -Raw).Trim()
+      if ($np -match '^\d+$') { $port = [int]$np }
+    } catch { }
+  }
   if (TestServerUp -p $port) {
+    Write-Host "  Server ready on port $port - opening browser..."
     Start-Process "http://localhost:$port/"
     exit 0
+  }
+  # Also probe a small range if preferred port stayed down (EADDRINUSE cascade)
+  for ($try = $port; $try -le ($port + 8); $try++) {
+    if ($try -eq $port) { continue }
+    if (TestServerUp -p $try) {
+      $port = $try
+      try { Set-Content -Path $portFile -Value $port -Encoding ascii } catch { }
+      Write-Host "  Server ready on port $port - opening browser..."
+      Start-Process "http://localhost:$port/"
+      exit 0
+    }
   }
   # Say something every 10s so a slow first start does not look like a hang.
   $waited = [int]((Get-Date) - $deadline.AddSeconds(-90)).TotalSeconds

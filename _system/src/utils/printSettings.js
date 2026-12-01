@@ -1,7 +1,6 @@
 // ============================================================================
-// Thermal Print Settings — app-wide defaults, stored in localStorage.
-// Consumed by InvoicePreview (as fallback under per-invoice options) and
-// PrintSettings.jsx (as the UI form state).
+// Print Settings & Native Vector PDF Builders — app-wide defaults and PDF
+// generation helpers for Invoices, Quotations, Proforma, Challans, and POs.
 // ============================================================================
 
 import { INVOICE_TYPES } from '../utils.js';
@@ -111,12 +110,12 @@ export const DEFAULT_PRINT_SETTINGS = {
 
   // ==== v1.9.2 — full user control over PDF colours + font scale ====
   userColorsEnabled: false,
-  pdfPrimaryText: '#0f172a',
-  pdfMutedText: '#334155',
-  pdfAccent: '#1e40af',
+  pdfPrimaryText: '#111827',
+  pdfMutedText: '#374151',
+  pdfAccent: '#111827',
   pdfAccentText: '#ffffff',
-  pdfHeaderBg: '#f8fafc',
-  pdfDividerColor: '#334155',
+  pdfHeaderBg: '#f3f4f6',
+  pdfDividerColor: '#111827',
   pdfFontScale: 1.0,
   pdfDarkenOnPrint: true,
 
@@ -456,19 +455,13 @@ export async function hydratePrintSettingsFromServer() {
   }
 }
 
-// ============================================================================
-// Multi-Template, Option-Reactive Native Vector PDF Builder
-// Supports: 'saidurga' | 'tally' | 'boxed' | 'classic' | 'modern' | 'minimal'
-// Honors every Customize toggle, accent color, paper size, and signature block.
-// ============================================================================
 function pdfCurrencySymbol(code) {
   const c = String(code || 'INR').toUpperCase();
   const map = { INR: 'Rs.', USD: '$', EUR: '\u20AC', GBP: '\u00A3', JPY: '\u00A5', AED: 'AED', SGD: 'S$', AUD: 'A$', CAD: 'C$' };
   return map[c] || c;
 }
 
-export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
-
+export async function buildVectorInvoicePdf({
   profile = {},
   client = {},
   details = {},
@@ -488,7 +481,6 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
 
   const ps = printSettings || getPrintSettings();
 
-  // Paper size & orientation mapping
   const pKey = String(invoiceOptions.paperSize || 'a4');
   const isLandscape = pKey.toLowerCase().includes('landscape');
   const isA5 = pKey.toLowerCase().startsWith('a5');
@@ -507,8 +499,6 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
   const boxW = pageW - marginX * 2;
   const fontFam = ['helvetica', 'times', 'courier'].includes(ps.pdfFontFamily) ? ps.pdfFontFamily : 'helvetica';
 
-  // Resolve active template style — each of the 6 UI templates maps to its own layout.
-  // Per-invoice Customize (pdfStyle) wins when set; else Print Settings pdfTemplate.
   const invStyle = String(invoiceOptions.pdfStyle || invoiceOptions.pdfTemplate || '').toLowerCase();
   const settingsStyle = String(ps.pdfTemplate || '').toLowerCase();
   const allKnown = ['saidurga', 'tally', 'tally-v2', 'boxed', 'boxed-grid', 'classic', 'modern', 'minimal', 'corporate', 'minimalist'];
@@ -519,7 +509,6 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     : (rawStyle === 'minimalist') ? 'minimal'
     : ['saidurga', 'classic', 'modern', 'minimal'].includes(rawStyle) ? rawStyle : 'saidurga';
 
-  // Resolve Customize option flags (matches InvoicePreview.jsx opt())
   const isDeliveryChallan = /challan|delivery/i.test(String(invoiceType || ''));
   const typeConfig = INVOICE_TYPES[invoiceType] || INVOICE_TYPES['tax-invoice'];
   const opt = (key, fallback = true) => invoiceOptions[key] !== undefined ? invoiceOptions[key] : fallback;
@@ -554,6 +543,8 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
   const showSignatoryText = opt('showSignatoryText', true);
   const showTerms = opt('showTerms', true);
   const showNotes = opt('showNotes', true);
+  const showCustomerSeal = opt('showCustomerSeal', true);
+  const showDeclaration = opt('showDeclaration', true);
 
   const isIndia = (profile?.country || 'India') === 'India';
   const businessState = (profile?.state || '').trim().toLowerCase();
@@ -565,20 +556,17 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
       || (details?.placeOfSupply && businessState && details.placeOfSupply.toLowerCase() !== businessState)
       || (businessState && clientState && businessState !== clientState));
 
-  const hexToRgb = (hex, fallback = [30, 64, 175]) => {
+  const hexToRgb = (hex, fallback = [17, 24, 39]) => {
     const m = String(hex || '').replace('#', '').match(/^([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
     return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : fallback;
   };
-  const typeDefaultColors = {
-    'tax-invoice': [30, 64, 175],
-    'proforma': [124, 58, 237],
-    'bill-of-supply': [15, 118, 110],
-    'credit-note': [190, 18, 60],
-  };
-  const accentRgb = invoiceOptions.accentColor
-    ? hexToRgb(invoiceOptions.accentColor)
-    : (ps.userColorsEnabled && ps.pdfAccent ? hexToRgb(ps.pdfAccent) : (typeDefaultColors[invoiceType] || [30, 64, 175]));
-  const headerBgRgb = ps.userColorsEnabled ? hexToRgb(ps.pdfHeaderBg, [241, 245, 249]) : [241, 245, 249];
+  const INK = ps.userColorsEnabled ? hexToRgb(ps.pdfPrimaryText, [17, 24, 39]) : [17, 24, 39];
+  const MUTED = ps.userColorsEnabled ? hexToRgb(ps.pdfMutedText, [55, 65, 81]) : [55, 65, 81];
+  const useAccent = Boolean(ps.userColorsEnabled || invoiceOptions.accentColor);
+  const headingRgb = useAccent
+    ? (invoiceOptions.accentColor ? hexToRgb(invoiceOptions.accentColor, INK) : hexToRgb(ps.pdfAccent, INK))
+    : INK;
+  const headerBgRgb = ps.userColorsEnabled ? hexToRgb(ps.pdfHeaderBg, [243, 244, 246]) : [243, 244, 246];
 
   const STATE_CODES = {
     'jammu and kashmir': '01', 'himachal pradesh': '02', 'punjab': '03', 'chandigarh': '04',
@@ -589,10 +577,12 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     'maharashtra': '27', 'karnataka': '29', 'goa': '30', 'kerala': '32', 'tamil nadu': '33',
     'puducherry': '34', 'telangana': '36', 'andhra pradesh': '37', 'ladakh': '38',
   };
-  const stateCodeOf = (st, gstin) => {
+  const stateWithCode = (st, gstin) => {
+    const s = String(st || '').trim();
+    if (!s) return '';
     const g = String(gstin || '').trim();
-    if (/^\d{2}/.test(g)) return g.slice(0, 2);
-    return STATE_CODES[String(st || '').trim().toLowerCase()] || '';
+    const code = /^\d{2}/.test(g) ? g.slice(0, 2) : (STATE_CODES[s.toLowerCase()] || '');
+    return code ? `${s} (Code: ${code})` : s;
   };
 
   const stripHtml = (html) => {
@@ -613,6 +603,7 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
 
   const fmtAmt = (n) => formatNumber(Number(n) || 0, { ...ps, decimalPlaces: ps.decimalPlaces ?? 2 });
   const curSym = pdfCurrencySymbol(invoiceOptions.currency);
+  const shortDate = (d) => formatDate(d, ps);
 
   const wordsOf = (num) => {
     const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
@@ -662,7 +653,6 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
       : null)
     || {};
 
-  // Compute SHA-256 fingerprint for digital verification
   let shaHex = '';
   try {
     const rawFp = JSON.stringify({
@@ -677,129 +667,158 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
     }
   } catch { /* fallback empty */ }
 
-  // Always reset stroke colour before any line/rect (jsPDF keeps last drawColour —
-  // signature block uses green and used to leave later borders invisible/wrong).
-  // PO-style thin rules (was 0.4–0.65 → looked double/thick on invoice)
-  const setStroke = (w = 0.28) => {
-    doc.setDrawColor(30, 41, 59);
-    doc.setLineWidth(Math.max(0.22, Math.min(0.4, Number(w) || 0.28)));
+  const setStroke = (w = 0.22) => {
+    doc.setDrawColor(...INK);
+    doc.setLineWidth(w);
+  };
+  const cellText = (txt, x, yy, opts = {}) => {
+    doc.setFont(fontFam, opts.bold ? 'bold' : (opts.italic ? 'italic' : 'normal'));
+    doc.setFontSize(opts.size || 7.6);
+    doc.setTextColor(...(opts.color || INK));
+    doc.text(String(txt ?? ''), x, yy, opts.align ? { align: opts.align } : undefined);
   };
 
-  // Helper: Draw Signature + Digital Verification Box
-  const drawSignatureBlock = (rightX, topY, boxHeight) => {
-    if (!showSignature || ps.signatureShow === false) return;
-    doc.setFont(fontFam, 'bold');
-    doc.setFontSize(7.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text(`For ${profile.businessName || 'Company'}`, rightX, topY + 4, { align: 'right' });
+  const shipTo = details?.shipToSameAsBilling === false
+    ? {
+        name: details.shippingName || client.name || '',
+        address: details.shippingAddress || '',
+        city: details.shippingCity || '',
+        pin: details.shippingPin || '',
+        state: details.shippingState || '',
+      }
+    : null;
+
+  const validItems = (items || []).filter(it => (it.name || '').trim() || (Number(it.quantity) || 0) * (Number(it.rate) || 0) > 0);
+  const subTotal = Number(totals.subtotal ?? totals.subTotal) || 0;
+  const totalDiscount = Number(totals.totalDiscount) || 0;
+  const cgst = Number(totals.cgst) || 0;
+  const sgst = Number(totals.sgst) || 0;
+  const utgst = Number(totals.utgst) || 0;
+  const igst = Number(totals.igst) || 0;
+  const cess = Number(totals.cess) || 0;
+  const tcsAmount = Number(totals.tcsAmount) || 0;
+  const tdsAmount = Number(totals.tdsAmount) || 0;
+  const roundOff = Number(totals.roundOff) || 0;
+  const grandTotal = Number(totals.total) || 0;
+  const netReceivable = Number(totals.netReceivable) || grandTotal;
+
+  const distinctRates = [...new Set(validItems.map(it => Number(it.taxPercent) || 0).filter(r => r > 0))];
+  const singleRate = distinctRates.length === 1 ? distinctRates[0] : null;
+  const taxRowsList = [];
+  if (showGST && !isDeliveryChallan) {
+    if (isIndia && isInterstate) {
+      taxRowsList.push([`IGST${singleRate != null ? ` (${singleRate}%)` : ''}`, fmtAmt(igst)]);
+    } else if (isIndia) {
+      const half = singleRate != null ? ` (${singleRate / 2}%)` : '';
+      taxRowsList.push([`CGST${half}`, fmtAmt(cgst)]);
+      taxRowsList.push([`${totals.isIntraUT ? 'UTGST' : 'SGST'}${half}`, fmtAmt(sgst + utgst)]);
+    } else {
+      const cc = getCountryConfig(profile?.country);
+      taxRowsList.push([`${cc.taxLabel || 'Tax'}${singleRate != null ? ` (${singleRate}%)` : ''}`, fmtAmt(cgst + sgst + igst)]);
+    }
+  }
+  if (cess > 0 && !isDeliveryChallan) taxRowsList.push(['GST Cess', fmtAmt(cess)]);
+  if (tcsAmount > 0 && !isDeliveryChallan) taxRowsList.push([`TCS (${invoiceOptions.tcsSection || ''} @${invoiceOptions.tcsRate || 0}%)`, fmtAmt(tcsAmount)]);
+  if (showRoundOff && Math.abs(roundOff) >= 0.005 && !isDeliveryChallan) taxRowsList.push(['Round Off', fmtAmt(roundOff)]);
+
+  const upiId = acct.upiId || profile.upiId || '';
+  let qrDataUrl = null;
+  if (QRCodeMod && showUPI && ps.showUPI !== false && upiId && grandTotal > 0 && !isDeliveryChallan) {
+    try {
+      const upiUri = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(profile.businessName || '')}&am=${grandTotal.toFixed(2)}&cu=INR`;
+      qrDataUrl = await QRCodeMod.toDataURL(upiUri, { errorCorrectionLevel: 'M', margin: 0, width: 180 });
+    } catch { qrDataUrl = null; }
+  }
+
+  const drawBankAndQr = (x, startY, maxW, tallyHeading = false) => {
+    let cy = startY;
+    const hasBank = showBankDetails && (acct.bankName || profile.bankName);
+    if (hasBank) {
+      cellText(tallyHeading ? "Company's Bank Details" : 'BANK DETAILS', x, cy + 3.2, { bold: true, size: 7.4, color: headingRgb });
+      cy += 4.2;
+      if (showAccountLabel && acct.label) {
+        cellText(`Pay via: ${acct.label}`, x, cy + 2.8, { italic: true, size: 6.8, color: MUTED });
+        cy += 3.5;
+      }
+      const bankLines = [
+        ['A/C Name', acct.accountHolderName || profile.businessName],
+        ['Bank Name', acct.bankName || profile.bankName],
+        ['A/c No.', `${acct.accountNumber || profile.accountNumber || ''}${acct.accountType ? ` (${acct.accountType.toUpperCase()})` : ''}`],
+        ['IFSC', [acct.branch, acct.ifsc || profile.ifsc].filter(Boolean).join(' · ')],
+        ['SWIFT', acct.swift || profile.swift],
+        ['PAN', isIndia ? profile.pan : ''],
+      ].filter(([, v]) => v);
+      bankLines.forEach(([k, v]) => {
+        const wrapped = doc.splitTextToSize(`${k}: ${v}`, maxW);
+        doc.setFont(fontFam, 'normal'); doc.setFontSize(7.1); doc.setTextColor(...INK);
+        doc.text(wrapped, x, cy + 2.8);
+        cy += wrapped.length * 3.3;
+      });
+      cy += 1.5;
+    }
+    if (qrDataUrl) {
+      const qrSize = 14;
+      const textX = x + qrSize + 2.5;
+      const textMaxW = Math.max(20, maxW - qrSize - 3);
+      doc.addImage(qrDataUrl, 'PNG', x, cy, qrSize, qrSize);
+      cellText('Scan to Pay (UPI)', textX, cy + 4.2, { bold: true, size: 6.8 });
+      const upiLines = doc.splitTextToSize(upiId, textMaxW);
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(6.5); doc.setTextColor(...MUTED);
+      doc.text(upiLines, textX, cy + 7.8);
+      cellText(`${curSym} ${fmtAmt(grandTotal)}`, textX, cy + 8.0 + upiLines.length * 3.1, { bold: true, size: 7.0 });
+      cy += Math.max(qrSize, 8.5 + upiLines.length * 3.1) + 2;
+    }
+    setStroke(0.22);
+    return cy;
+  };
+
+  const measureSignatureHeight = () => {
+    if (!showSignature || ps.signatureShow === false) return 0;
+    const sigImg = profile?.signature || ps.signatureImage;
+    const hasImg = sigImg && String(sigImg).startsWith('data:image/');
+    return 4.5 + (hasImg ? 10.5 : 4) + 14.5 + (showSignatoryText ? 4.5 : 1);
+  };
+
+  const drawSignatureStack = (rightX, topY) => {
+    if (!showSignature || ps.signatureShow === false) return topY;
+    let cy = topY + 3.5;
+    cellText(`For ${profile.businessName || 'Company'}`, rightX, cy, { bold: true, size: 7.4, align: 'right' });
+    cy += 2;
 
     const sigImg = profile?.signature || ps.signatureImage;
     if (sigImg && String(sigImg).startsWith('data:image/')) {
       try {
         const sFmt = String(sigImg).includes('png') ? 'PNG' : 'JPEG';
-        doc.addImage(sigImg, sFmt, rightX - 26, topY + 5.5, 25, 8.5);
-      } catch { /* skip */ }
+        doc.addImage(sigImg, sFmt, rightX - 26, cy, 25, 9);
+        cy += 10;
+      } catch { cy += 3; }
+    } else {
+      cy += 3;
     }
 
-    const sigBoxW = 46;
-    const sigBoxH = 14;
+    const sigBoxW = 48;
+    const sigBoxH = 13.5;
     const sigBoxX = rightX - sigBoxW;
-    const sigBoxY = topY + Math.max(15, boxHeight - sigBoxH - 5.5);
     doc.setDrawColor(22, 163, 74);
     doc.setFillColor(240, 253, 244);
-    doc.setLineWidth(0.25);
-    doc.rect(sigBoxX, sigBoxY, sigBoxW, sigBoxH, 'FD');
+    doc.setLineWidth(0.22);
+    doc.rect(sigBoxX, cy, sigBoxW, sigBoxH, 'FD');
 
-    doc.setFont(fontFam, 'bold');
-    doc.setFontSize(6.2);
-    doc.setTextColor(21, 128, 61);
-    doc.text('Signature Valid', sigBoxX + 1.8, sigBoxY + 3.1);
-
-    doc.setFont(fontFam, 'normal');
-    doc.setFontSize(5.4);
-    doc.setTextColor(51, 65, 85);
+    cellText('Signature Valid', sigBoxX + 1.8, cy + 3.0, { bold: true, size: 6.0, color: [21, 128, 61] });
     const stampDt = new Date().toLocaleString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    doc.text(`Digitally signed by: ${String(profile.businessName || '').slice(0, 24)}`, sigBoxX + 1.8, sigBoxY + 6.1);
-    doc.text(`Date: ${stampDt}`, sigBoxX + 1.8, sigBoxY + 9.0);
-    doc.text(`Location: ${profile.state || 'India'}`, sigBoxX + 1.8, sigBoxY + 11.8);
+    cellText(`Digitally signed by: ${String(profile.businessName || '').slice(0, 25)}`, sigBoxX + 1.8, cy + 6.0, { size: 5.3, color: MUTED });
+    cellText(`Date: ${stampDt}`, sigBoxX + 1.8, cy + 8.8, { size: 5.3, color: MUTED });
+    cellText(`Location: ${profile.state || 'India'}`, sigBoxX + 1.8, cy + 11.5, { size: 5.3, color: MUTED });
+    cy += sigBoxH + 3.5;
 
     if (showSignatoryText) {
-      doc.setFont(fontFam, 'bold');
-      doc.setFontSize(7.2);
-      doc.setTextColor(15, 23, 42);
-      doc.text(ps.signatureName || 'Authorised Signatory', rightX, sigBoxY + sigBoxH + 3.8, { align: 'right' });
+      cellText(ps.signatureName || 'Authorised Signatory', rightX, cy, { bold: true, size: 7.1, align: 'right' });
+      cy += 2;
     }
-    // Green digital-signature box leaves drawColour green; restore for following borders
-    setStroke(0.28);
+    setStroke(0.22);
+    return cy;
   };
 
-  // Helper: Draw UPI QR Code
-  const drawUpiQr = async (x, yPos, size = 15) => {
-    const upiId = acct.upiId || profile.upiId;
-    const grandTotal = Number(totals.total) || 0;
-    if (!QRCodeMod || !showUPI || ps.showUPI === false || !upiId || grandTotal <= 0 || isDeliveryChallan) return false;
-    try {
-      const upiUri = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(profile.businessName || '')}&am=${grandTotal.toFixed(2)}&cu=INR`;
-      const qrUrl = await QRCodeMod.toDataURL(upiUri, { errorCorrectionLevel: 'M', margin: 0, width: 180 });
-      doc.addImage(qrUrl, 'PNG', x, yPos, size, size);
-      doc.setFont(fontFam, 'normal');
-      doc.setFontSize(6.2);
-      doc.setTextColor(51, 65, 85);
-      doc.text(`UPI: ${upiId}`, x + size + 2, yPos + 5);
-      doc.text(`Scan to pay (${curSym} ${fmtAmt(grandTotal)})`, x + size + 2, yPos + 9);
-      setStroke(0.28);
-      return true;
-    } catch { return false; }
-  };
-
-  const validItems = (items || []).filter(it => (it.name || '').trim() || (Number(it.quantity) || 0) * (Number(it.rate) || 0) > 0);
-  const subTotal = Number(totals.subtotal ?? totals.subTotal) || 0;
-  const cgst = Number(totals.cgst) || 0;
-  const sgst = Number(totals.sgst) || 0;
-  const igst = Number(totals.igst) || 0;
-  const cess = Number(totals.cess) || 0;
-  const roundOff = Number(totals.roundOff) || 0;
-  const grandTotal = Number(totals.total) || 0;
-
-  let y = marginTop;
-
-  const LINE = [30, 41, 59];
-  const stroke = (w = 0.22) => { doc.setDrawColor(30, 41, 59); doc.setLineWidth(Math.max(0.16, Math.min(0.28, Number(w) || 0.22))); };
-  const cellText = (txt, x, yy, opts = {}) => {
-    doc.setFont(fontFam, opts.bold ? 'bold' : 'normal');
-    doc.setFontSize(opts.size || 7.6);
-    doc.setTextColor(...(opts.color || [15, 23, 42]));
-    const o = {};
-    if (opts.align) o.align = opts.align;
-    // jsPDF accepts an array of strings as separate baselines. Do not coerce
-    // wrapped description/terms lines to a comma-separated string.
-    const lines = Array.isArray(txt) ? txt.map(line => String(line ?? '')) : [String(txt ?? '')];
-    doc.text(lines, x, yy, Object.keys(o).length ? o : undefined);
-  };
-  const shortDate = (d) => formatDate(d, ps);
-  const shipTo = invoiceOptions.shipTo || details.shipTo || null;
-  const orderFields = [
-    ['deliveryNote', details.deliveryNote],
-    ['paymentTerms', details.paymentTerms || details.modeOfPayment],
-    ['referenceNo', details.referenceNo || details.reference],
-    ['otherReferences', details.otherReferences],
-    ['buyerOrderNo', details.buyerOrderNo || details.poNumber],
-    ['buyerOrderDate', details.buyerOrderDate || details.poDate],
-    ['dispatchDocNo', details.dispatchDocNo],
-    ['deliveryNoteDate', details.deliveryNoteDate],
-    ['dispatchedThrough', details.dispatchedThrough || details.transporterName],
-    ['destination', details.destination],
-    ['vehicleNo', details.vehicleNo],
-    ['workDetails', details.workDetails],
-    ['deliveryTerms', details.deliveryTerms],
-    ['periodFrom', details.periodStart || details.periodFrom],
-    ['periodTo', details.periodEnd || details.periodTo],
-  ].filter(([, v]) => v != null && String(v).trim() !== '');
-  const orderMap = Object.fromEntries(orderFields);
-
-  // isInterstate already resolved once at top of buildVectorInvoicePdf (do not redeclare)
-
-  // HSN summary (India GST) — matches InvoiceGridLayout HsnSummaryTable
   const drawHsnSummary = (startY) => {
     if (invoiceOptions.hideHsnSummary === true || !showHSN || !showGST || !isIndia || isDeliveryChallan) return startY;
     const map = {};
@@ -809,197 +828,234 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
       const qty = Number(it.quantity) || 0;
       const line = qty * (Number(it.rate) || 0);
       const taxable = totals.taxInclusive ? line / (1 + rate / 100) : line;
-      const tax = totals.taxInclusive ? line - taxable : taxable * rate / 100;
-      const key = hsn + '|' + rate;
+      const tax = totals.taxInclusive ? line - taxable : (taxable * rate) / 100;
+      const key = `${hsn}|${rate}`;
       if (!map[key]) map[key] = { hsn, rate, taxable: 0, tax: 0 };
       map[key].taxable += taxable;
       map[key].tax += tax;
     });
     const rows = Object.values(map);
     if (!rows.length) return startY;
+
     let yy = startY;
     const colW = isInterstate
       ? [boxW * 0.22, boxW * 0.22, boxW * 0.14, boxW * 0.20, boxW * 0.22]
       : [boxW * 0.18, boxW * 0.18, boxW * 0.10, boxW * 0.14, boxW * 0.10, boxW * 0.14, boxW * 0.16];
     const headers = isInterstate
-      ? ['HSN/SAC', 'Taxable Value', 'Rate', 'IGST Amt', 'Total Tax']
+      ? ['HSN/SAC', 'Taxable Value', 'IGST %', 'IGST Amt', 'Total Tax']
       : ['HSN/SAC', 'Taxable Value', 'CGST %', 'CGST Amt', 'SGST %', 'SGST Amt', 'Total Tax'];
-    const rh = 6.2;
-    stroke(0.28);
+    const rh = 5.8;
+
+    setStroke(0.22);
     doc.setFillColor(...headerBgRgb);
     doc.rect(marginX, yy, boxW, rh, 'FD');
     let x = marginX;
     headers.forEach((h, i) => {
       if (i > 0) doc.line(x, yy, x, yy + rh);
-      cellText(h, x + 1.2, yy + 4.2, { bold: true, size: 6.5 });
+      cellText(h, x + 1.5, yy + 4.0, { bold: true, size: 6.4 });
       x += colW[i];
     });
     yy += rh;
     const body0 = yy;
     rows.forEach((r) => {
-      stroke(0.3);
+      setStroke(0.18);
       doc.line(marginX, yy + rh, marginX + boxW, yy + rh);
       const vals = isInterstate
-        ? [r.hsn, fmtAmt(r.taxable), r.rate + '%', fmtAmt(r.tax), fmtAmt(r.tax)]
-        : [r.hsn, fmtAmt(r.taxable), (r.rate / 2) + '%', fmtAmt(r.tax / 2), (r.rate / 2) + '%', fmtAmt(r.tax / 2), fmtAmt(r.tax)];
+        ? [r.hsn, fmtAmt(r.taxable), `${r.rate}%`, fmtAmt(r.tax), fmtAmt(r.tax)]
+        : [r.hsn, fmtAmt(r.taxable), `${r.rate / 2}%`, fmtAmt(r.tax / 2), `${r.rate / 2}%`, fmtAmt(r.tax / 2), fmtAmt(r.tax)];
       x = marginX;
       vals.forEach((v, i) => {
-        cellText(v, x + 1.2, yy + 4.2, { size: 6.5 });
+        cellText(v, x + 1.5, yy + 4.0, { size: 6.4 });
         x += colW[i];
       });
       yy += rh;
     });
-    stroke(0.28);
+    setStroke(0.22);
     doc.rect(marginX, body0 - rh, boxW, yy - (body0 - rh));
     x = marginX;
     colW.forEach((w, i) => { if (i > 0) doc.line(x, body0 - rh, x, yy); x += w; });
-    return yy + 2;
+    return yy;
   };
 
-  // ==========================================================================
+  let y = marginTop;
+  const pageFooterReserve = 12;
 
-  // Single-edge boxes: avoid double lines where sections stack (shared edge drawn twice).
-  // Only internal horizontal rules. Outer left/right/top/bottom drawn once at end.
-  // Internal rules only — never draw left/right here (outer frame owns those edges).
-  // Thinner than 0.28 so stacked sections do not look like a double line.
-  const sectionFrame = (x, yy, w, h, { drawTop = false, drawBottom = true } = {}) => {
-    setStroke(0.18);
-    if (drawTop) doc.line(x, yy, x + w, yy);
-    if (drawBottom) doc.line(x, yy + h, x + w, yy + h);
-  };
-  const hRule = (yy, x0 = marginX, x1 = marginX + boxW) => { setStroke(0.18); doc.line(x0, yy, x1, yy); };
-  const vRule = (xx, y0, y1) => { setStroke(0.18); doc.line(xx, y0, xx, y1); };
-
-  // SAIDURGA — traditional Indian tax invoice (GST columns in items table)
-  // Matches InvoicePreview saidurga / live preview structure in QUO samples
-  // ==========================================================================
-  if (style === 'saidurga') {
-    const borderW = 0.28;
-    stroke(borderW);
+  if (style === 'saidurga' || style === 'boxed') {
+    const isBoxed = style === 'boxed';
     const outerTop = y;
+    setStroke(0.22);
 
-    // Banner
-    let bannerH = 14;
-    stroke(borderW);
-    doc.setFillColor(232, 240, 254);
-    doc.rect(marginX, y, boxW, bannerH, 'F'); // fill only — stroke from outer frame
-    if (showBusinessName) {
-      cellText(profile.businessName || 'Company', pageW / 2, y + 5.5, { bold: true, size: 13, color: accentRgb, align: 'center' });
+    let bannerH = 13;
+    if (showLogo && profile.logo && String(profile.logo).startsWith('data:image/')) bannerH = 17;
+    doc.setFillColor(...headerBgRgb);
+    doc.rect(marginX, y, boxW, bannerH, 'F');
+    let by = y + 5.5;
+    if (showLogo && profile.logo && String(profile.logo).startsWith('data:image/')) {
+      try {
+        const lFmt = String(profile.logo).includes('png') ? 'PNG' : 'JPEG';
+        doc.addImage(profile.logo, lFmt, marginX + 3, y + 2, 18, 12);
+      } catch { /* skip */ }
     }
-    cellText(docTitle, pageW / 2, y + 11, { bold: true, size: 10, color: accentRgb, align: 'center' });
+    if (showBusinessName) {
+      cellText(profile.businessName || 'Company', pageW / 2, by, { bold: true, size: 13.5, color: headingRgb, align: 'center' });
+      by += 5.2;
+    }
+    cellText(docTitle, pageW / 2, by, { bold: true, size: 9.5, color: MUTED, align: 'center' });
     y += bannerH;
-    hRule(y); // single line under banner
+    doc.line(marginX, y, marginX + boxW, y);
 
-    // Seller | Meta
     const metaStart = y;
-    const splitX = marginX + boxW * 0.58;
-    let sy = y + 4;
+    const splitX = marginX + boxW * 0.56;
+    let sy = y + 4.2;
     const sx = marginX + 2.5;
-    if (showBusinessName) { cellText(`M/s ${profile.businessName || ''}`, sx, sy, { bold: true, size: 9 }); sy += 3.6; }
+    if (showBusinessName) { cellText(`M/s ${profile.businessName || ''}`, sx, sy, { bold: true, size: 9.0 }); sy += 3.8; }
     if (showBusinessAddress) {
       const addr = [profile.address, [profile.city, profile.state, profile.pin].filter(Boolean).join(', ')].filter(Boolean).join(', ');
-      const al = doc.splitTextToSize(addr, boxW * 0.55 - 5);
-      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.setTextColor(15, 23, 42);
+      const al = doc.splitTextToSize(addr, boxW * 0.53);
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.setTextColor(...INK);
       doc.text(al, sx, sy); sy += al.length * 3.3;
     }
-    if (showGSTIN && profile.gstin) { cellText(`GSTIN: ${profile.gstin}`, sx, sy, { bold: true, size: 7.4 }); sy += 3.3; }
-    if (profile.pan && isIndia) { cellText(`PAN: ${profile.pan}`, sx, sy, { size: 7.4 }); sy += 3.3; }
-    if (showBusinessPhone && profile.phone) { cellText(`Mobile: ${profile.phone}`, sx, sy, { size: 7.3 }); sy += 3.2; }
-    if (showBusinessEmail && profile.email) { cellText(`E-Mail: ${profile.email}`, sx, sy, { size: 7.3 }); sy += 3.2; }
+    if (showGSTIN && profile.gstin) { cellText(`GSTIN: ${profile.gstin}`, sx, sy, { bold: true, size: 7.4 }); sy += 3.4; }
+    if (showState && profile.state) { cellText(`State: ${stateWithCode(profile.state, profile.gstin)}`, sx, sy, { size: 7.3 }); sy += 3.4; }
+    if (profile.pan && isIndia) { cellText(`PAN: ${profile.pan}`, sx, sy, { size: 7.3 }); sy += 3.4; }
+    if (showBusinessPhone && profile.phone) { cellText(`Mobile: ${profile.phone}`, sx, sy, { size: 7.3 }); sy += 3.3; }
+    if (showBusinessEmail && profile.email) { cellText(`E-Mail: ${profile.email}`, sx, sy, { size: 7.3 }); sy += 3.3; }
 
     const metaRows = [];
+    if (showInvoiceNumber) metaRows.push([`${typeConfig.label || 'Invoice'} No`, details.invoiceNumber || '']);
     if (showInvoiceDate) metaRows.push(['Date', shortDate(details.invoiceDate)]);
-    if (showInvoiceNumber) metaRows.push(['Invoice No', details.invoiceNumber || '']);
     if (showDueDate && details.dueDate) metaRows.push(['Due Date', shortDate(details.dueDate)]);
-    if (details.orderNo || details.workOrderNo) metaRows.push(['Order / Ref No', details.orderNo || details.workOrderNo]);
+    if (details.workOrderNo || details.buyerOrderNo) metaRows.push(['Order / WO No', details.workOrderNo || details.buyerOrderNo]);
+    if (details.periodStart || details.periodEnd) metaRows.push(['Bill Period', `${details.periodStart || '—'} to ${details.periodEnd || '—'}`]);
+    if (invoiceType === 'credit-note' && details.originalInvoiceRef) metaRows.push(['Against Invoice', details.originalInvoiceRef]);
+    if (isIndia && showGST && (invoiceType === 'tax-invoice' || invoiceType === 'credit-note')) {
+      metaRows.push(['Reverse Charge', invoiceOptions.reverseCharge ? 'Yes' : 'No']);
+    }
+
+    const metaRowH = Math.max(5.8, (sy - metaStart + 2) / Math.max(metaRows.length, 1));
     let my = y;
     metaRows.forEach(([k, v], i) => {
-      if (i > 0) { stroke(0.28); doc.line(splitX, my, marginX + boxW, my); }
-      cellText(k + ':', splitX + 2, my + 3.2, { bold: true, size: 7 });
-      cellText(String(v || ''), splitX + 2, my + 6.8, { size: 8 });
-      my += 9;
+      if (i > 0) { setStroke(0.18); doc.line(splitX, my, marginX + boxW, my); }
+      cellText(`${k}:`, splitX + 2, my + metaRowH * 0.68, { bold: true, size: 7.2 });
+      cellText(String(v || ''), marginX + boxW - 2, my + metaRowH * 0.68, { size: 7.5, align: 'right' });
+      my += metaRowH;
     });
-    const metaH = Math.max(sy - metaStart + 2, my - metaStart, 20);
-    sectionFrame(marginX, metaStart, boxW, metaH, { drawTop: false }); // shared top edge skipped
+    const metaH = Math.max(sy - metaStart + 2, my - metaStart, 22);
+    setStroke(0.22);
     doc.line(splitX, metaStart, splitX, metaStart + metaH);
+    doc.line(marginX, metaStart + metaH, marginX + boxW, metaStart + metaH);
     y = metaStart + metaH;
 
-    // BILL TO | SHIP TO
     const partyStart = y;
-    const midX = marginX + boxW * 0.5;
-    stroke(borderW);
+    const midX = marginX + boxW * 0.50;
     doc.setFillColor(...headerBgRgb);
-    doc.rect(marginX, y, boxW * 0.5, 5, 'F');
-    doc.rect(midX, y, boxW * 0.5, 5, 'F');
-    cellText('BILL TO:', marginX + 2.5, y + 3.5, { bold: true, size: 7.5, color: accentRgb });
-    cellText('SHIP TO:', midX + 2.5, y + 3.5, { bold: true, size: 7.5, color: accentRgb });
-    let py = y + 8, qy = y + 8;
-    cellText(client.name || '', marginX + 2.5, py, { bold: true, size: 9 }); py += 3.5;
+    doc.rect(marginX, y, boxW, 5.2, 'F');
+    setStroke(0.22);
+    doc.line(marginX, y + 5.2, marginX + boxW, y + 5.2);
+    cellText('BILL TO', marginX + 2.5, y + 3.6, { bold: true, size: 7.5, color: headingRgb });
+    cellText('SHIP TO', midX + 2.5, y + 3.6, { bold: true, size: 7.5, color: headingRgb });
+
+    let py = y + 8.8, qy = y + 8.8;
+    cellText(client.name || '', marginX + 2.5, py, { bold: true, size: 8.8 }); py += 3.7;
     if (showClientAddress && client.address) {
-      const cl = doc.splitTextToSize(String(client.address), boxW * 0.48 - 4);
-      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.text(cl, marginX + 2.5, py); py += cl.length * 3.2;
+      const cl = doc.splitTextToSize(String(client.address), boxW * 0.47);
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.text(cl, marginX + 2.5, py); py += cl.length * 3.3;
     }
-    if (client.city || client.pin) { cellText([client.city, client.pin].filter(Boolean).join(' - '), marginX + 2.5, py, { size: 7.4 }); py += 3.2; }
-    if (showState && client.state) { cellText(`State: ${client.state}`, marginX + 2.5, py, { size: 7.3 }); py += 3.2; }
-    if (showGSTIN && client.gstin) { cellText(`GSTIN: ${client.gstin}`, marginX + 2.5, py, { bold: true, size: 7.3 }); py += 3.2; }
+    if (client.city || client.pin) { cellText([client.city, client.pin].filter(Boolean).join(' - '), marginX + 2.5, py, { size: 7.4 }); py += 3.3; }
+    if (showState && client.state) { cellText(`State: ${stateWithCode(client.state, client.gstin)}`, marginX + 2.5, py, { size: 7.3 }); py += 3.3; }
+    if (showGSTIN && client.gstin) { cellText(`GSTIN: ${client.gstin}`, marginX + 2.5, py, { bold: true, size: 7.3 }); py += 3.3; }
+    if (showClientPhone && client.phone) { cellText(`Ph: ${client.phone}`, marginX + 2.5, py, { size: 7.2 }); py += 3.2; }
+    if (showClientEmail && client.email) { cellText(`E-Mail: ${client.email}`, marginX + 2.5, py, { size: 7.2 }); py += 3.2; }
 
     if (shipTo && (shipTo.name || shipTo.address)) {
-      cellText(shipTo.name || client.name || '', midX + 2.5, qy, { bold: true, size: 8.5 }); qy += 3.5;
+      cellText(shipTo.name || client.name || '', midX + 2.5, qy, { bold: true, size: 8.5 }); qy += 3.7;
       if (shipTo.address) {
-        const sl = doc.splitTextToSize(String(shipTo.address), boxW * 0.48 - 4);
-        doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.text(sl, midX + 2.5, qy); qy += sl.length * 3.2;
+        const sl = doc.splitTextToSize(String(shipTo.address), boxW * 0.47);
+        doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.text(sl, midX + 2.5, qy); qy += sl.length * 3.3;
       }
-      if (shipTo.state) { cellText(`State: ${shipTo.state}`, midX + 2.5, qy, { size: 7.3 }); qy += 3.2; }
+      if (shipTo.city || shipTo.pin) { cellText([shipTo.city, shipTo.pin].filter(Boolean).join(' - '), midX + 2.5, qy, { size: 7.4 }); qy += 3.3; }
+      if (shipTo.state) { cellText(`State: ${stateWithCode(shipTo.state, '')}`, midX + 2.5, qy, { size: 7.3 }); qy += 3.3; }
     } else {
-      cellText('Same as billing address', midX + 2.5, qy, { size: 7.5 }); qy += 3.5;
+      cellText(client.name || 'Same as billing address', midX + 2.5, qy, { bold: Boolean(client.name), size: 8.2 }); qy += 3.7;
+      if (showClientAddress && client.address) {
+        const sl = doc.splitTextToSize(String(client.address), boxW * 0.47);
+        doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.text(sl, midX + 2.5, qy); qy += sl.length * 3.3;
+      }
     }
-    if (showPlaceOfSupply && details.placeOfSupply) {
-      cellText(`Place of Supply: ${details.placeOfSupply}`, midX + 2.5, qy, { bold: true, size: 7.3 }); qy += 3.5;
+    if (showPlaceOfSupply && (details.placeOfSupply || client.state)) {
+      cellText(`Place of Supply: ${stateWithCode(details.placeOfSupply || client.state, client.gstin)}`, midX + 2.5, qy, { bold: true, size: 7.3 }); qy += 3.5;
     }
     const partyH = Math.max(py, qy) - partyStart + 2;
-    sectionFrame(marginX, partyStart, boxW, partyH, { drawTop: false }); // shared top edge skipped
+    setStroke(0.22);
     doc.line(midX, partyStart, midX, partyStart + partyH);
+    doc.line(marginX, partyStart + partyH, marginX + boxW, partyStart + partyH);
     y = partyStart + partyH;
 
-    if (orderMap.workDetails) {
-      sectionFrame(marginX, y, boxW, 7, { drawTop: false }); // shared top edge skipped
-      cellText(`Work Details: ${orderMap.workDetails}`, marginX + 2.5, y + 4.5, { size: 7.8 });
-      y += 7;
+    if (details.workDetails && String(details.workDetails).trim()) {
+      const wdLines = doc.splitTextToSize(`Work Details: ${details.workDetails}`, boxW - 5);
+      const wdH = Math.max(6.5, wdLines.length * 3.4 + 2.5);
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.5); doc.setTextColor(...INK);
+      doc.text(wdLines, marginX + 2.5, y + 4.2);
+      setStroke(0.22);
+      doc.line(marginX, y + wdH, marginX + boxW, y + wdH);
+      y += wdH;
     }
 
-    // GST item columns (saidurga hallmark)
-    const cols = [{ key: 'sno', label: '#', w: 8, align: 'center' }, { key: 'desc', label: 'Description of Goods / Services', w: 48, align: 'left' }];
-    if (showHSN) cols.push({ key: 'hsn', label: 'HSN/SAC', w: 16, align: 'center' });
-    if (showItemQty) cols.push({ key: 'qty', label: 'Qty', w: 14, align: 'right' });
-    if (showRateColumn) cols.push({ key: 'rate', label: 'Rate', w: 16, align: 'right' });
-    if (showAmountCol) cols.push({ key: 'taxable', label: 'Taxable', w: 18, align: 'right' });
-    if (showGST && showAmountCol) {
+    const cols = [{ key: 'sno', label: 'SI', w: 9, align: 'center' }, { key: 'desc', label: 'Description of Goods / Services', w: isBoxed ? 72 : 52, align: 'left' }];
+    if (showHSN) cols.push({ key: 'hsn', label: 'HSN/SAC', w: 18, align: 'center' });
+    if (isBoxed && showItemQty && showItemUnit) cols.push({ key: 'unit', label: 'UNIT', w: 14, align: 'center' });
+    if (showItemQty) cols.push({ key: 'qty', label: 'QTY', w: 15, align: isBoxed ? 'center' : 'right' });
+    if (showRateColumn) cols.push({ key: 'rate', label: 'Rate', w: 18, align: 'right' });
+    if (!isBoxed && showAmountCol) cols.push({ key: 'taxable', label: 'Taxable', w: 20, align: 'right' });
+    if (!isBoxed && showGST && showAmountCol) {
       if (isInterstate) {
         cols.push({ key: 'igstPct', label: 'IGST%', w: 12, align: 'center' });
-        cols.push({ key: 'igstAmt', label: 'IGST Amt', w: 16, align: 'right' });
+        cols.push({ key: 'igstAmt', label: 'IGST Amt', w: 18, align: 'right' });
       } else {
         cols.push({ key: 'cgstPct', label: 'CGST%', w: 11, align: 'center' });
-        cols.push({ key: 'cgstAmt', label: 'CGST', w: 14, align: 'right' });
+        cols.push({ key: 'cgstAmt', label: 'CGST', w: 15, align: 'right' });
         cols.push({ key: 'sgstPct', label: 'SGST%', w: 11, align: 'center' });
-        cols.push({ key: 'sgstAmt', label: 'SGST', w: 14, align: 'right' });
+        cols.push({ key: 'sgstAmt', label: 'SGST', w: 15, align: 'right' });
       }
     }
-    if (showAmountCol) cols.push({ key: 'amt', label: 'Amount', w: 18, align: 'right' });
+    if (showAmountCol) cols.push({ key: 'amt', label: 'Amount', w: 22, align: 'right' });
     const sumW = cols.reduce((s, c) => s + c.w, 0);
     cols.forEach(c => { c.w = (c.w / sumW) * boxW; });
 
-    const hH = 7;
+    const hH = 7.0;
     doc.setFillColor(...headerBgRgb);
     doc.rect(marginX, y, boxW, hH, 'F');
+    setStroke(0.22);
+    doc.line(marginX, y + hH, marginX + boxW, y + hH);
     let cx = marginX;
     cols.forEach((c, i) => {
       if (i > 0) doc.line(cx, y, cx, y + hH);
-      const tx = c.align === 'right' ? cx + c.w - 1.2 : (c.align === 'center' ? cx + c.w / 2 : cx + 1.2);
-      cellText(c.label, tx, y + 4.6, { bold: true, size: 6.5, color: accentRgb, align: c.align });
+      const tx = c.align === 'right' ? cx + c.w - 1.5 : (c.align === 'center' ? cx + c.w / 2 : cx + 1.5);
+      cellText(c.label, tx, y + 4.7, { bold: true, size: 6.8, color: headingRgb, align: c.align });
       cx += c.w;
     });
     y += hH;
     const tblStart = y;
+
+    const totalsBlockRows = (showSubtotal ? 1 : 0) + taxRowsList.length + (showAmountCol ? 1 : 0) + (tdsAmount > 0 ? 1 : 0);
+    const estTotalsH = isDeliveryChallan ? 0 : Math.max(totalsBlockRows * 6.0, showAmountWords ? 14 : 8);
+    const estWordsH = (!isBoxed && showAmountWords && !isDeliveryChallan) ? 8 : 0;
+    const leftBankLines = (showBankDetails && (acct.bankName || profile.bankName)) ? 5 : 0;
+    const estBankQrH = (leftBankLines * 3.4 + (leftBankLines ? 5 : 0)) + (qrDataUrl ? 17 : 0);
+    const termsText = showTerms ? stripHtml(customTerms) : '';
+    const notesText = showNotes ? stripHtml(customNotes) : '';
+    const termsLines = termsText ? doc.splitTextToSize(termsText, boxW * 0.54) : [];
+    const notesLines = notesText ? doc.splitTextToSize(notesText, boxW * 0.54) : [];
+    const estLeftFooterH = Math.max(
+      28,
+      (termsLines.length ? Math.min(termsLines.length, 9) * 3.1 + 6 : 0) +
+      (notesLines.length ? Math.min(notesLines.length, 4) * 3.1 + 5 : 0) +
+      (showDeclaration && isIndia ? 11 : 0) +
+      (showCustomerSeal ? 12 : 0)
+    );
+    const estRightFooterH = Math.max(estBankQrH + measureSignatureHeight() + 6, 40);
+    const estFooterH = Math.max(estLeftFooterH, estRightFooterH);
+    const targetTableBottom = pageH - marginBottom - pageFooterReserve - estTotalsH - estWordsH - estFooterH - 2;
 
     validItems.forEach((it, idx) => {
       const qty = Number(it.quantity) || 0;
@@ -1007,551 +1063,461 @@ export async function buildVectorInvoicePdf({ // SD_VECTOR_GRID_V3
       const taxRate = Number(it.taxPercent) || 0;
       const line = qty * rate;
       const taxable = totals.taxInclusive && showGST ? line / (1 + taxRate / 100) : line;
-      const taxAmt = totals.taxInclusive && showGST ? line - taxable : taxable * taxRate / 100;
-      const lineTot = taxable + (showGST ? taxAmt : 0);
+      const taxAmt = totals.taxInclusive && showGST ? line - taxable : (taxable * taxRate) / 100;
+      const lineTot = isBoxed ? taxable : (taxable + (showGST ? taxAmt : 0));
       const dCol = cols.find(c => c.key === 'desc');
       const full = it.description ? `${it.name || ''}\n${it.description}` : String(it.name || '');
-      const dLines = doc.splitTextToSize(full, dCol.w - 2.5);
-      const rH = Math.max(6.5, dLines.length * 3.4 + 2);
+      const dLines = doc.splitTextToSize(full, dCol.w - 3);
+      const rH = Math.max(6.8, dLines.length * 3.5 + 2.2);
+
       const map = {
-        sno: String(idx + 1), desc: dLines, hsn: String(it.hsn || ''),
-        qty: `${qty}${showItemUnit && it.unit ? ` ${it.unit}` : ''}`,
-        rate: fmtAmt(rate), taxable: fmtAmt(taxable),
-        igstPct: `${taxRate}%`, igstAmt: fmtAmt(taxAmt),
-        cgstPct: `${taxRate / 2}%`, cgstAmt: fmtAmt(taxAmt / 2),
-        sgstPct: `${taxRate / 2}%`, sgstAmt: fmtAmt(taxAmt / 2),
+        sno: String(idx + 1),
+        desc: dLines,
+        hsn: String(it.hsn || ''),
+        unit: String(it.unit || ''),
+        qty: isBoxed ? String(qty) : `${qty}${showItemUnit && it.unit ? ` ${it.unit}` : ''}`,
+        rate: fmtAmt(rate),
+        taxable: fmtAmt(taxable),
+        igstPct: `${taxRate}%`,
+        igstAmt: fmtAmt(taxAmt),
+        cgstPct: `${taxRate / 2}%`,
+        cgstAmt: fmtAmt(taxAmt / 2),
+        sgstPct: `${taxRate / 2}%`,
+        sgstAmt: fmtAmt(taxAmt / 2),
         amt: fmtAmt(lineTot),
       };
       let x0 = marginX;
       cols.forEach(c => {
-        const tx = c.align === 'right' ? x0 + c.w - 1.2 : (c.align === 'center' ? x0 + c.w / 2 : x0 + 1.2);
-        cellText(map[c.key] ?? '', tx, y + 4.2, { bold: c.key === 'amt', size: 7, align: c.align });
+        const tx = c.align === 'right' ? x0 + c.w - 1.5 : (c.align === 'center' ? x0 + c.w / 2 : x0 + 1.5);
+        cellText(map[c.key] ?? '', tx, y + 4.3, { bold: c.key === 'amt', size: 7.2, align: c.align });
         x0 += c.w;
       });
-      stroke(0.3);
+      setStroke(0.18);
       doc.line(marginX, y + rH, marginX + boxW, y + rH);
       y += rH;
     });
-    sectionFrame(marginX, tblStart, boxW, y - tblStart, { drawTop: false }); // shared top edge skipped
+
+    if (y < targetTableBottom) {
+      if (isBoxed) {
+        while (y + 6.5 <= targetTableBottom) {
+          setStroke(0.16);
+          doc.line(marginX, y + 6.5, marginX + boxW, y + 6.5);
+          y += 6.5;
+        }
+      }
+      y = Math.max(y, targetTableBottom);
+    }
+
+    setStroke(0.22);
+    doc.line(marginX, y, marginX + boxW, y);
     let vx = marginX;
     cols.forEach((c, i) => { if (i > 0) doc.line(vx, tblStart, vx, y); vx += c.w; });
 
-    // Amount words + totals
-    const totStart = y;
-    const tSplit = marginX + boxW * 0.55;
-    const tRows = [];
-    if (showSubtotal) tRows.push(['Taxable Value', fmtAmt(subTotal), false]);
-    if (showGST && igst > 0) tRows.push(['IGST', fmtAmt(igst), false]);
-    if (showGST && cgst > 0) tRows.push(['CGST', fmtAmt(cgst), false]);
-    if (showGST && sgst > 0) tRows.push(['SGST', fmtAmt(sgst), false]);
-    if (showAmountCol) tRows.push(['Grand Total', `${curSym} ${fmtAmt(grandTotal)}`, true]);
-    const wordsLines = showAmountWords ? doc.splitTextToSize(wordsOf(grandTotal), boxW * 0.52 - 4) : [];
-    const totH = Math.max((showAmountWords ? wordsLines.length * 3.5 + 8 : 6), tRows.length * 6.2, 14);
-    sectionFrame(marginX, totStart, boxW, totH, { drawTop: false }); // shared top edge skipped
-    doc.line(tSplit, totStart, tSplit, totStart + totH);
-    if (showAmountWords) {
-      cellText('AMOUNT IN WORDS:', marginX + 2.5, totStart + 4, { bold: true, size: 7 });
-      doc.setFont(fontFam, 'italic'); doc.setFontSize(7.5); doc.setTextColor(15, 23, 42);
-      doc.text(wordsLines, marginX + 2.5, totStart + 8);
-    }
-    const step = totH / Math.max(tRows.length, 1);
-    tRows.forEach(([k, v, bold], idx) => {
-      const ry = totStart + idx * step;
-      if (idx > 0) { stroke(0.3); doc.line(tSplit, ry, marginX + boxW, ry); }
-      if (bold) { doc.setFillColor(...headerBgRgb); doc.rect(tSplit, ry, boxW * 0.45, step, 'F'); }
-      cellText(k, tSplit + 2, ry + step * 0.65, { bold, size: bold ? 8.2 : 7.4 });
-      cellText(v, marginX + boxW - 2, ry + step * 0.65, { bold, size: bold ? 8.2 : 7.4, align: 'right' });
-    });
-    y = totStart + totH;
-    y = drawHsnSummary(y);
+    if (!isDeliveryChallan) {
+      const totStart = y;
+      const tSplit = marginX + boxW * 0.56;
+      const tRows = [];
+      if (showSubtotal) tRows.push([isBoxed ? 'Subtotal' : 'Taxable Value', fmtAmt(subTotal), false]);
+      if (totalDiscount > 0) tRows.push(['Discount', `- ${fmtAmt(totalDiscount)}`, false]);
+      taxRowsList.forEach(([k, v]) => tRows.push([k, v, false]));
+      if (showAmountCol) tRows.push([invoiceType === 'credit-note' ? 'Credit Amount' : 'Grand Total', `${curSym} ${fmtAmt(grandTotal)}`, true]);
+      if (tdsAmount > 0) tRows.push([`Less: TDS (${invoiceOptions.tdsSection || ''}) · Net Recv.`, `${curSym} ${fmtAmt(netReceivable)}`, false]);
 
-    // Bank
-    if (showBankDetails && (acct.bankName || profile.bankName)) {
-      const bH = 14;
-      sectionFrame(marginX, y, boxW, bH, { drawTop: false });
-      cellText('BANK DETAILS', marginX + 2.5, y + 4, { bold: true, size: 7.4, color: accentRgb });
-      cellText(`A/C Name: ${acct.accountHolderName || profile.businessName || ''}   Bank: ${acct.bankName || profile.bankName || ''}`, marginX + 2.5, y + 8, { size: 7.2 });
-      cellText(`A/C No: ${acct.accountNumber || profile.accountNumber || ''}   IFSC: ${acct.ifsc || profile.ifsc || ''}${profile.pan && isIndia ? `   PAN: ${profile.pan}` : ''}`, marginX + 2.5, y + 11.5, { size: 7.2 });
-      y += bH;
-    }
+      const wordsLines = showAmountWords ? doc.splitTextToSize(wordsOf(grandTotal), boxW * 0.53) : [];
+      const totH = Math.max((showAmountWords ? wordsLines.length * 3.6 + 8 : 8), tRows.length * 6.0, 15);
+      setStroke(0.22);
+      doc.line(tSplit, totStart, tSplit, totStart + totH);
+      doc.line(marginX, totStart + totH, marginX + boxW, totStart + totH);
 
-    // Terms | Signature + customer seal
-    const fStart = y;
-    const fH = 38;
-    sectionFrame(marginX, fStart, boxW, fH, { drawTop: false }); // shared top edge skipped
-    doc.line(marginX + boxW * 0.58, fStart, marginX + boxW * 0.58, fStart + fH);
-    if (showTerms && stripHtml(customTerms)) {
-      cellText('TERMS & CONDITIONS:', marginX + 2.5, fStart + 4, { bold: true, size: 7.2, color: accentRgb });
-      const tl = doc.splitTextToSize(stripHtml(customTerms), boxW * 0.55);
-      doc.setFont(fontFam, 'normal'); doc.setFontSize(6.5); doc.setTextColor(51, 65, 85);
-      doc.text(tl.slice(0, 8), marginX + 2.5, fStart + 8);
-    }
-    cellText("Customer's Seal and Signature", marginX + 2.5, fStart + fH - 4, { size: 6.8, color: [100, 116, 139] });
-    drawSignatureBlock(marginX + boxW - 2, fStart + 2, fH - 4);
-    if (showUPI && !isDeliveryChallan) {
-      await drawUpiQr(marginX + 2.5, fStart + fH - 18, 12);
-    }
-    // Content bottom = last section bottom (do not extend past footer block)
-    const contentBottom = fStart + fH;
-    y = contentBottom + 2;
-
-    // SINGLE outer frame: four thin lines (not doc.rect — rect stroke sits on the path
-    // and stacks with internal rules at the same X/Y to look like a double border).
-    // Never draw a second inset frame.
-    setStroke(0.22);
-    const ox = marginX, oy = outerTop, ow = boxW, oh = Math.max(4, contentBottom - outerTop);
-    doc.line(ox, oy, ox + ow, oy);           // top
-    doc.line(ox, oy + oh, ox + ow, oy + oh); // bottom
-    doc.line(ox, oy, ox, oy + oh);           // left
-    doc.line(ox + ow, oy, ox + ow, oy + oh); // right
-
-    // Page footer (PO style): thin rule + disclaimer + SHA — outside the frame
-    const footY = pageH - Math.max(8, marginBottom);
-    setStroke(0.18);
-    doc.line(marginX, footY - 5, marginX + boxW, footY - 5);
-    cellText('Not a certificate-based digital signature. This is a Computer Generated ' + (typeConfig.label || 'Document') + '.', pageW / 2, footY - 2.2, { size: 6.0, color: [100, 116, 139], align: 'center' });
-    if (shaHex) cellText('SHA-256: ' + shaHex, pageW / 2, footY + 1.2, { size: 5.5, color: [100, 116, 139], align: 'center' });
-    // Build marker — if this string is missing in the PDF, the browser is still on a stale bundle
-    cellText('layout:single-frame', pageW / 2, footY + 3.6, { size: 4.5, color: [148, 163, 184], align: 'center' });
-  }
-
-  // ==========================================================================
-  // BOXED — InvoiceGridLayout BoxedLayout columns (UNIT / QTY, filler rows)
-  // ==========================================================================
-  else if (style === 'boxed') {
-    const borderW = 0.2;
-    stroke(borderW);
-    const outerTop = y;
-    let bannerH = 12;
-    if (showBusinessName) bannerH += 4;
-    doc.setFillColor(...headerBgRgb);
-    doc.rect(marginX, y, boxW, bannerH, 'FD');
-    if (showBusinessName) cellText(profile.businessName || 'Company', pageW / 2, y + 5.5, { bold: true, size: 14, color: accentRgb, align: 'center' });
-    cellText(docTitle, pageW / 2, y + bannerH - 3, { bold: true, size: 10, align: 'center' });
-    y += bannerH;
-
-    // Seller | Meta (same structure as before)
-    const metaStart = y;
-    const splitX = marginX + boxW * 0.55;
-    let sy = y + 4;
-    if (showBusinessName) { cellText(profile.businessName || '', marginX + 2.5, sy, { bold: true, size: 9 }); sy += 3.5; }
-    if (showBusinessAddress) {
-      const al = doc.splitTextToSize([profile.address, profile.city, profile.pin].filter(Boolean).join(', '), boxW * 0.52);
-      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.text(al, marginX + 2.5, sy); sy += al.length * 3.2;
-    }
-    if (showGSTIN && profile.gstin) { cellText(`GSTIN: ${profile.gstin}`, marginX + 2.5, sy, { bold: true, size: 7.4 }); sy += 3.2; }
-    const metaRows = [];
-    if (showInvoiceDate) metaRows.push(['Date', shortDate(details.invoiceDate)]);
-    if (showInvoiceNumber) metaRows.push([`${typeConfig.label || 'Doc'} No`, details.invoiceNumber || '']);
-    if (showDueDate && details.dueDate) metaRows.push(['Due Date', shortDate(details.dueDate)]);
-    let my = y;
-    metaRows.forEach(([k, v], i) => {
-      if (i) { stroke(0.18); doc.line(splitX, my, marginX + boxW, my); }
-      cellText(`${k}: ${v}`, splitX + 2, my + 4.5, { size: 7.5 });
-      my += 8;
-    });
-    const metaH = Math.max(sy - metaStart + 2, my - metaStart, 18);
-    sectionFrame(marginX, metaStart, boxW, metaH, { drawTop: false }); /* was full rect */ doc.line(splitX, metaStart, splitX, metaStart + metaH);
-    y = metaStart + metaH;
-
-    // BILL TO | SHIP TO
-    const partyStart = y; const midX = marginX + boxW * 0.5;
-    stroke(borderW); doc.setFillColor(...headerBgRgb);
-    doc.rect(marginX, y, boxW * 0.5, 5, 'FD'); doc.rect(midX, y, boxW * 0.5, 5, 'FD');
-    cellText('Billing To:', marginX + 2.5, y + 3.5, { bold: true, size: 7.5, color: accentRgb });
-    cellText('Shipping To:', midX + 2.5, y + 3.5, { bold: true, size: 7.5, color: accentRgb });
-    let py = y + 8, qy = y + 8;
-    cellText(client.name || '', marginX + 2.5, py, { bold: true, size: 9 }); py += 3.5;
-    if (showClientAddress && client.address) {
-      const cl = doc.splitTextToSize(String(client.address), boxW * 0.48);
-      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.text(cl, marginX + 2.5, py); py += cl.length * 3.2;
-    }
-    if (showGSTIN && client.gstin) { cellText(`GSTIN: ${client.gstin}`, marginX + 2.5, py, { bold: true, size: 7.3 }); py += 3.2; }
-    cellText(shipTo?.name || 'Same as billing address', midX + 2.5, qy, { size: 8 }); qy += 3.5;
-    if (showPlaceOfSupply && details.placeOfSupply) { cellText(`Place of Supply: ${details.placeOfSupply}`, midX + 2.5, qy, { bold: true, size: 7.3 }); qy += 3.5; }
-    const partyH = Math.max(py, qy) - partyStart + 2;
-    sectionFrame(marginX, partyStart, boxW, partyH, { drawTop: false }); /* was full rect */ doc.line(midX, partyStart, midX, partyStart + partyH);
-    y = partyStart + partyH;
-    if (orderMap.workDetails) {
-      sectionFrame(marginX, y, boxW, 7, { drawTop: false }); /* was full rect */
-      cellText(`Work Details: ${orderMap.workDetails}`, marginX + 2.5, y + 4.5, { size: 7.8 }); y += 7;
-    }
-
-    // Columns: SI Description HSN UNIT QTY Rate Amount
-    const cols = [{ key: 'sno', label: 'SI', w: 10, align: 'center' }, { key: 'desc', label: 'Description', w: 70, align: 'left' }];
-    if (showHSN) cols.push({ key: 'hsn', label: 'HSN/SAC', w: 20, align: 'center' });
-    if (showItemQty) { cols.push({ key: 'unit', label: 'UNIT', w: 16, align: 'center' }); cols.push({ key: 'qty', label: 'QTY', w: 16, align: 'center' }); }
-    if (showRateColumn) cols.push({ key: 'rate', label: 'Rate', w: 22, align: 'right' });
-    if (showAmountCol) cols.push({ key: 'amt', label: 'Amount', w: 26, align: 'right' });
-    const sumW = cols.reduce((s, c) => s + c.w, 0); cols.forEach(c => { c.w = (c.w / sumW) * boxW; });
-    const hH = 7.5;
-    stroke(borderW); doc.setFillColor(...headerBgRgb); doc.rect(marginX, y, boxW, hH, 'FD');
-    let cx = marginX;
-    cols.forEach((c, i) => {
-      if (i) doc.line(cx, y, cx, y + hH);
-      const tx = c.align === 'right' ? cx + c.w - 1.5 : (c.align === 'center' ? cx + c.w / 2 : cx + 1.5);
-      cellText(c.label, tx, y + 5, { bold: true, size: 7.2, color: accentRgb, align: c.align });
-      cx += c.w;
-    });
-    y += hH; const tblStart = y;
-    validItems.forEach((it, idx) => {
-      const qty = Number(it.quantity) || 0, rate = Number(it.rate) || 0;
-      const dCol = cols.find(c => c.key === 'desc');
-      const dLines = doc.splitTextToSize(String(it.name || ''), dCol.w - 3);
-      const rH = Math.max(6.5, dLines.length * 3.5 + 2);
-      const map = { sno: String(idx + 1), desc: dLines, hsn: String(it.hsn || ''), unit: String(it.unit || ''), qty: String(qty), rate: fmtAmt(rate), amt: fmtAmt(qty * rate) };
-      let x0 = marginX;
-      cols.forEach(c => {
-        const tx = c.align === 'right' ? x0 + c.w - 1.5 : (c.align === 'center' ? x0 + c.w / 2 : x0 + 1.5);
-        cellText(map[c.key] ?? '', tx, y + 4.2, { bold: c.key === 'amt', size: 7.6, align: c.align });
-        x0 += c.w;
+      if (showAmountWords) {
+        cellText('AMOUNT IN WORDS:', marginX + 2.5, totStart + 4.2, { bold: true, size: 7.2 });
+        cellText(wordsLines, marginX + 2.5, totStart + 8.2, { italic: true, size: 7.6 });
+      }
+      const step = totH / Math.max(tRows.length, 1);
+      tRows.forEach(([k, v, bold], idx) => {
+        const ry = totStart + idx * step;
+        if (idx > 0) { setStroke(0.18); doc.line(tSplit, ry, marginX + boxW, ry); }
+        if (bold) { doc.setFillColor(...headerBgRgb); doc.rect(tSplit, ry, boxW * 0.44, step, 'F'); }
+        cellText(k, tSplit + 2, ry + step * 0.66, { bold, size: bold ? 8.3 : 7.4 });
+        cellText(v, marginX + boxW - 2, ry + step * 0.66, { bold, size: bold ? 8.3 : 7.4, align: 'right' });
       });
-      stroke(0.18); doc.line(marginX, y + rH, marginX + boxW, y + rH); y += rH;
-    });
-    if (validItems.length < 4) {
-      for (let f = 0; f < 4 - validItems.length; f++) { stroke(0.18); doc.line(marginX, y + 6, marginX + boxW, y + 6); y += 6; }
+      y = totStart + totH;
     }
-    setStroke(0.18); doc.line(marginX, tblStart, marginX + boxW, tblStart); doc.line(marginX, y, marginX + boxW, y);
-    let vx = marginX; cols.forEach((c, i) => { if (i) doc.line(vx, tblStart, vx, y); vx += c.w; });
 
-    // Bank left + totals right
-    const totStart = y; const tSplit = marginX + boxW * 0.58;
-    const tRows = [];
-    if (showSubtotal) tRows.push(['Subtotal', fmtAmt(subTotal), false]);
-    if (showGST && igst > 0) tRows.push(['IGST', fmtAmt(igst), false]);
-    if (showGST && cgst > 0) tRows.push(['CGST', fmtAmt(cgst), false]);
-    if (showGST && sgst > 0) tRows.push(['SGST', fmtAmt(sgst), false]);
-    if (showAmountCol) tRows.push(['Grand Total', `${curSym} ${fmtAmt(grandTotal)}`, true]);
-    const bankLines = (showBankDetails && (acct.bankName || profile.bankName)) ? 4 : 0;
-    const leftH = bankLines * 3.8 + 6 + (showUPI && !isDeliveryChallan ? 16 : 0);
-    const totH = Math.max(leftH, tRows.length * 6.2, 16);
-    sectionFrame(marginX, totStart, boxW, totH, { drawTop: false }); /* was full rect */ doc.line(tSplit, totStart, tSplit, totStart + totH);
-    if (bankLines) {
-      cellText('Bank Details', marginX + 2.5, totStart + 4, { bold: true, size: 7.5, color: accentRgb });
-      cellText(`Bank: ${acct.bankName || profile.bankName || ''}`, marginX + 2.5, totStart + 8, { size: 7.2 });
-      cellText(`A/C: ${acct.accountNumber || profile.accountNumber || ''}`, marginX + 2.5, totStart + 11.5, { size: 7.2 });
-      cellText(`IFSC: ${acct.ifsc || profile.ifsc || ''}`, marginX + 2.5, totStart + 15, { size: 7.2 });
-    }
-    if (showUPI && !isDeliveryChallan) await drawUpiQr(marginX + 2.5, totStart + totH - 15, 13);
-    const step = totH / Math.max(tRows.length, 1);
-    tRows.forEach(([k, v, bold], idx) => {
-      const ry = totStart + idx * step;
-      if (idx) { stroke(0.18); doc.line(tSplit, ry, marginX + boxW, ry); }
-      if (bold) { doc.setFillColor(...headerBgRgb); doc.rect(tSplit, ry, boxW * 0.42, step, 'F'); }
-      cellText(k, tSplit + 2, ry + step * 0.65, { bold, size: bold ? 8.5 : 7.6 });
-      cellText(v, marginX + boxW - 2, ry + step * 0.65, { bold, size: bold ? 8.5 : 7.6, align: 'right' });
-    });
-    y = totStart + totH;
-    if (showAmountWords) {
-      sectionFrame(marginX, y, boxW, 8, { drawTop: false }); /* was full rect */
-      cellText('Amount in words: ' + wordsOf(grandTotal), marginX + 2.5, y + 5, { size: 7.5 }); y += 8;
-    }
     y = drawHsnSummary(y);
-    const fStart = y; const fH = 36;
-    sectionFrame(marginX, fStart, boxW, fH, { drawTop: false }); /* was full rect */
-    doc.line(marginX + boxW * 0.55, fStart, marginX + boxW * 0.55, fStart + fH);
-    if (showTerms && stripHtml(customTerms)) {
-      cellText('Terms & Conditions:', marginX + 2.5, fStart + 4, { bold: true, size: 7.2, color: accentRgb });
-      const tl = doc.splitTextToSize(stripHtml(customTerms), boxW * 0.5);
-      doc.setFont(fontFam, 'normal'); doc.setFontSize(6.5); doc.setTextColor(51, 65, 85);
-      doc.text(tl.slice(0, 7), marginX + 2.5, fStart + 8);
-    }
-    cellText("Customer's Seal and Signature", marginX + 2.5, fStart + fH - 3, { size: 6.8, color: [100, 116, 139] });
-    drawSignatureBlock(marginX + boxW - 2, fStart + 2, fH - 4);
-    const contentBottom = fStart + fH;
-    y = contentBottom + 2;
-    // Single outer frame (4 lines) — no stacked full rects on outer edges
-    setStroke(0.2);
-    {
-      const ox = marginX, oy = outerTop, ow = boxW, oh = Math.max(4, contentBottom - outerTop);
-      doc.line(ox, oy, ox + ow, oy);
-      doc.line(ox, oy + oh, ox + ow, oy + oh);
-      doc.line(ox, oy, ox, oy + oh);
-      doc.line(ox + ow, oy, ox + ow, oy + oh);
-    }
-    const footY = pageH - Math.max(8, marginBottom);
-    setStroke(0.18);
-    doc.line(marginX, footY - 5, marginX + boxW, footY - 5);
-    cellText('This is a computer generated document.', pageW / 2, footY - 2.2, { size: 6.0, color: [100, 116, 139], align: 'center' });
-    if (typeof shaHex === 'string' && shaHex) cellText('SHA-256: ' + shaHex, pageW / 2, footY + 1.2, { size: 5.5, color: [100, 116, 139], align: 'center' });
-    cellText('layout:single-frame', pageW / 2, footY + 3.6, { size: 4.5, color: [148, 163, 184], align: 'center' });
-  }
 
-  // ==========================================================================
-  // TALLY — ref/dispatch grid (InvoiceGridLayout TallyLayout)
-  // ==========================================================================
-  else if (style === 'tally') {
-    const borderW = 0.2;
-    stroke(borderW);
-    cellText(docTitle, pageW / 2, y + 4, { bold: true, size: 12, color: accentRgb, align: 'center' });
-    y += 7;
-    const tStart = y; const midX = marginX + boxW * 0.5; const refW = boxW * 0.25;
-    let ly = y + 4;
-    if (showBusinessName) { cellText(profile.businessName || '', marginX + 2.5, ly, { bold: true, size: 10 }); ly += 4; }
-    if (showBusinessAddress && profile.address) {
-      const al = doc.splitTextToSize(String(profile.address), boxW * 0.48 - 4);
-      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.text(al, marginX + 2.5, ly); ly += al.length * 3.2;
+    const fStart = y;
+    const fSplit = marginX + boxW * 0.56;
+
+    let ry = fStart + 1.5;
+    ry = drawBankAndQr(fSplit + 2.5, ry, boxW * 0.44 - 5, false);
+    ry = drawSignatureStack(marginX + boxW - 2.5, ry + 1);
+
+    let ly = fStart + 4.0;
+    if (termsLines.length) {
+      cellText('TERMS & CONDITIONS:', marginX + 2.5, ly, { bold: true, size: 7.2, color: headingRgb });
+      ly += 3.6;
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(6.6); doc.setTextColor(...MUTED);
+      doc.text(termsLines.slice(0, 10), marginX + 2.5, ly);
+      ly += Math.min(termsLines.length, 10) * 3.1 + 2;
     }
-    if (showGSTIN && profile.gstin) { cellText(`GSTIN/UIN: ${profile.gstin}`, marginX + 2.5, ly, { bold: true, size: 7.4 }); ly += 3.2; }
-    if (showState && profile.state) { cellText(`State Name: ${profile.state}`, marginX + 2.5, ly, { size: 7.4 }); ly += 3.2; }
-    if (showBusinessPhone && profile.phone) { cellText(`Mobile: ${profile.phone}${profile.pan ? ` | PAN: ${profile.pan}` : ''}`, marginX + 2.5, ly, { size: 7.3 }); ly += 3.2; }
+    if (notesLines.length) {
+      cellText('NOTES:', marginX + 2.5, ly, { bold: true, size: 7.2, color: headingRgb });
+      ly += 3.6;
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(6.6); doc.setTextColor(...MUTED);
+      doc.text(notesLines.slice(0, 5), marginX + 2.5, ly);
+      ly += Math.min(notesLines.length, 5) * 3.1 + 2;
+    }
+    if (showDeclaration && isIndia) {
+      cellText('Declaration:', marginX + 2.5, ly, { bold: true, size: 7.0 });
+      ly += 3.3;
+      const declLines = doc.splitTextToSize('Certified that the particulars given above are true and correct and the amount indicated represents the price actually charged.', boxW * 0.53);
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(6.4); doc.setTextColor(...MUTED);
+      doc.text(declLines, marginX + 2.5, ly);
+      ly += declLines.length * 3.0 + 3;
+    }
+    if (showCustomerSeal) {
+      ly = Math.max(ly + 4, ry - 8);
+      cellText("Customer's Seal and Signature", marginX + 2.5, ly, { bold: true, size: 7.0, color: MUTED });
+      ly += 3;
+    }
+
+    const fH = Math.max(ly - fStart + 2, ry - fStart + 2, 34);
+    setStroke(0.22);
+    doc.line(fSplit, fStart, fSplit, fStart + fH);
+    const contentBottom = fStart + fH;
+    doc.rect(marginX, outerTop, boxW, contentBottom - outerTop);
+  } else if (style === 'tally') {
+    setStroke(0.22);
+    cellText(docTitle, pageW / 2, y + 4.5, { bold: true, size: 11.5, color: headingRgb, align: 'center' });
+    y += 7;
+    const outerTop = y;
+    const midX = marginX + boxW * 0.50;
+    const refW = boxW * 0.25;
+
+    let ly = y + 4.2;
+    if (showBusinessName) { cellText(profile.businessName || '', marginX + 2.5, ly, { bold: true, size: 9.5 }); ly += 4.0; }
+    if (showBusinessAddress && profile.address) {
+      const al = doc.splitTextToSize([profile.address, profile.city, profile.pin].filter(Boolean).join(', '), boxW * 0.47);
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.setTextColor(...INK);
+      doc.text(al, marginX + 2.5, ly); ly += al.length * 3.3;
+    }
+    if (showGSTIN && profile.gstin) { cellText(`GSTIN/UIN: ${profile.gstin}`, marginX + 2.5, ly, { bold: true, size: 7.4 }); ly += 3.3; }
+    if (showState && profile.state) { cellText(`State Name: ${stateWithCode(profile.state, profile.gstin)}`, marginX + 2.5, ly, { size: 7.3 }); ly += 3.3; }
+    if (showBusinessPhone && profile.phone) { cellText(`Mobile: ${profile.phone}${profile.pan && isIndia ? ` | PAN: ${profile.pan}` : ''}`, marginX + 2.5, ly, { size: 7.3 }); ly += 3.3; }
+
     const refPairs = [
       ['Invoice No.', details.invoiceNumber || '', 'Dated', shortDate(details.invoiceDate)],
-      ['Delivery Note', orderMap.deliveryNote || '', 'Mode/Terms of Payment', orderMap.paymentTerms || ''],
-      ['Reference No. & Date.', orderMap.referenceNo || '', 'Other References', orderMap.otherReferences || ''],
-      ["Buyer's Order No.", orderMap.buyerOrderNo || '', 'Dated', orderMap.buyerOrderDate ? shortDate(orderMap.buyerOrderDate) : ''],
-      ['Dispatch Doc No.', orderMap.dispatchDocNo || '', 'Delivery Note Date', orderMap.deliveryNoteDate ? shortDate(orderMap.deliveryNoteDate) : ''],
-      ['Dispatched through', orderMap.dispatchedThrough || '', 'Destination', orderMap.destination || ''],
+      ['Delivery Note', details.deliveryNote || '', 'Mode/Terms of Payment', details.paymentTerms || ''],
+      ['Reference No. & Date.', details.referenceNo || '', 'Other References', details.otherReferences || ''],
+      ["Buyer's Order No.", details.workOrderNo || details.buyerOrderNo || '', 'Dated', details.buyerOrderDate ? shortDate(details.buyerOrderDate) : ''],
+      ['Dispatch Doc No.', details.dispatchDocNo || '', 'Delivery Note Date', details.deliveryNoteDate ? shortDate(details.deliveryNoteDate) : ''],
+      ['Dispatched through', details.dispatchedThrough || '', 'Destination', details.destination || ''],
     ];
-    const headerRows = 4; const headerH = Math.max(ly - tStart + 2, headerRows * 9);
-    setStroke(0.18); doc.rect(marginX, tStart, boxW * 0.5, headerH); /* half panel restored */
-    for (let r = 0; r < headerRows; r++) {
-      const ry = tStart + r * (headerH / headerRows); const cellH = headerH / headerRows;
+    const headerH = Math.max(ly - outerTop + 2, 34);
+    const cellH = headerH / 4;
+    for (let r = 0; r < 4; r++) {
+      const ry = outerTop + r * cellH;
       const [k1, v1, k2, v2] = refPairs[r];
-      stroke(0.18); doc.rect(midX, ry, refW, cellH); doc.rect(midX + refW, ry, refW, cellH);
-      cellText(k1, midX + 1.5, ry + 3, { size: 6.5, color: [71, 85, 105] });
-      cellText(v1 || '', midX + 1.5, ry + 6.5, { bold: true, size: 7.5 });
-      cellText(k2, midX + refW + 1.5, ry + 3, { size: 6.5, color: [71, 85, 105] });
-      cellText(v2 || '', midX + refW + 1.5, ry + 6.5, { bold: true, size: 7.5 });
+      setStroke(0.20);
+      doc.rect(midX, ry, refW, cellH);
+      doc.rect(midX + refW, ry, refW, cellH);
+      cellText(k1, midX + 1.5, ry + 3.0, { size: 6.4, color: MUTED });
+      cellText(v1, midX + 1.5, ry + 6.4, { bold: true, size: 7.4 });
+      cellText(k2, midX + refW + 1.5, ry + 3.0, { size: 6.4, color: MUTED });
+      cellText(v2, midX + refW + 1.5, ry + 6.4, { bold: true, size: 7.4 });
     }
-    y = tStart + headerH;
-    const bStart = y; let by = y + 4;
-    cellText('Buyer (Bill to)', marginX + 2.5, by, { bold: true, size: 7.5, color: accentRgb }); by += 3.5;
-    cellText(client.name || '', marginX + 2.5, by, { bold: true, size: 9 }); by += 3.5;
+    setStroke(0.22);
+    doc.rect(marginX, outerTop, boxW * 0.50, headerH);
+    y = outerTop + headerH;
+
+    const bStart = y;
+    let by = y + 4.0;
+    cellText('Buyer (Bill to)', marginX + 2.5, by, { bold: true, size: 7.4, color: headingRgb }); by += 3.6;
+    cellText(client.name || '', marginX + 2.5, by, { bold: true, size: 9.0 }); by += 3.6;
     if (showClientAddress && client.address) {
-      const cl = doc.splitTextToSize(String(client.address), boxW * 0.48 - 4);
-      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.text(cl, marginX + 2.5, by); by += cl.length * 3.2;
+      const cl = doc.splitTextToSize([client.address, client.city, client.pin].filter(Boolean).join(', '), boxW * 0.47);
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.text(cl, marginX + 2.5, by); by += cl.length * 3.3;
     }
-    if (showGSTIN && client.gstin) { cellText(`GSTIN/UIN: ${client.gstin}`, marginX + 2.5, by, { bold: true, size: 7.3 }); by += 3.2; }
+    if (showGSTIN && client.gstin) { cellText(`GSTIN/UIN: ${client.gstin}`, marginX + 2.5, by, { bold: true, size: 7.3 }); by += 3.3; }
+    if (showState && client.state) { cellText(`State Name: ${stateWithCode(client.state, client.gstin)}`, marginX + 2.5, by, { size: 7.3 }); by += 3.3; }
+    if (showPlaceOfSupply && (details.placeOfSupply || client.state)) {
+      cellText(`Place of Supply: ${stateWithCode(details.placeOfSupply || client.state, client.gstin)}`, marginX + 2.5, by, { size: 7.3 }); by += 3.3;
+    }
     const buyerH = Math.max(by - bStart + 2, 18);
-    // ONE outer for buyer band + internal dividers only
-    setStroke(0.18);
-    doc.rect(marginX, bStart, boxW, buyerH);
-    doc.line(midX, bStart, midX, bStart + buyerH);
-    doc.line(midX + refW, bStart, midX + refW, bStart + buyerH);
-    doc.line(midX, bStart + buyerH / 2, marginX + boxW, bStart + buyerH / 2);
+    const bCellH = buyerH / 2;
     for (let r = 0; r < 2; r++) {
-      const ry = bStart + r * (buyerH / 2);
+      const ry = bStart + r * bCellH;
       const [k1, v1, k2, v2] = refPairs[4 + r];
-      cellText(k1, midX + 1.5, ry + 3, { size: 6.5, color: [71, 85, 105] });
-      cellText(v1 || '', midX + 1.5, ry + 6.5, { bold: true, size: 7.4 });
-      cellText(k2, midX + refW + 1.5, ry + 3, { size: 6.5, color: [71, 85, 105] });
-      cellText(v2 || '', midX + refW + 1.5, ry + 6.5, { bold: true, size: 7.4 });
+      setStroke(0.20);
+      doc.rect(midX, ry, refW, bCellH);
+      doc.rect(midX + refW, ry, refW, bCellH);
+      cellText(k1, midX + 1.5, ry + 3.0, { size: 6.4, color: MUTED });
+      cellText(v1, midX + 1.5, ry + 6.4, { bold: true, size: 7.4 });
+      cellText(k2, midX + refW + 1.5, ry + 3.0, { size: 6.4, color: MUTED });
+      cellText(v2, midX + refW + 1.5, ry + 6.4, { bold: true, size: 7.4 });
     }
+    setStroke(0.22);
+    doc.rect(marginX, bStart, boxW * 0.50, buyerH);
     y = bStart + buyerH;
-    if (orderMap.workDetails) {
-      sectionFrame(marginX, y, boxW, 7, { drawTop: false }); /* was full rect */
-      cellText(`Work Details: ${orderMap.workDetails}`, marginX + 2.5, y + 4.5, { size: 7.6 }); y += 7;
+
+    if (details.workDetails) {
+      doc.rect(marginX, y, boxW, 6.8);
+      cellText(`Work Details: ${details.workDetails}`, marginX + 2.5, y + 4.5, { size: 7.5 });
+      y += 6.8;
     }
-    // Items
-    const cols = [{ key: 'sno', label: 'Sl No.', w: 12, align: 'center' }, { key: 'desc', label: 'Description of Services / Goods', w: 72, align: 'left' }];
+
+    const cols = [{ key: 'sno', label: 'Sl No.', w: 12, align: 'center' }, { key: 'desc', label: 'Description of Services / Goods', w: 74, align: 'left' }];
     if (showHSN) cols.push({ key: 'hsn', label: 'HSN/SAC', w: 22, align: 'center' });
     if (showItemQty) cols.push({ key: 'qty', label: 'Quantity', w: 22, align: 'right' });
     if (showRateColumn) cols.push({ key: 'rate', label: 'Rate', w: 24, align: 'right' });
     if (showAmountCol) cols.push({ key: 'amt', label: 'Amount', w: 28, align: 'right' });
-    const sumW = cols.reduce((s, c) => s + c.w, 0); cols.forEach(c => { c.w = (c.w / sumW) * boxW; });
-    const hH = 7.5;
-    stroke(borderW); doc.setFillColor(...headerBgRgb); doc.rect(marginX, y, boxW, hH, 'FD');
+    const sumW = cols.reduce((s, c) => s + c.w, 0);
+    cols.forEach(c => { c.w = (c.w / sumW) * boxW; });
+
+    const hH = 7.2;
+    doc.setFillColor(...headerBgRgb);
+    doc.rect(marginX, y, boxW, hH, 'FD');
     let cx = marginX;
     cols.forEach((c, i) => {
       if (i) doc.line(cx, y, cx, y + hH);
       const tx = c.align === 'right' ? cx + c.w - 1.5 : (c.align === 'center' ? cx + c.w / 2 : cx + 1.5);
-      cellText(c.label, tx, y + 5, { bold: true, size: 7.2, align: c.align });
+      cellText(c.label, tx, y + 4.8, { bold: true, size: 7.1, align: c.align });
       cx += c.w;
     });
-    y += hH; const bodyStart = y;
+    y += hH;
+    const bodyStart = y;
+
     validItems.forEach((it, idx) => {
       const qty = Number(it.quantity) || 0, rate = Number(it.rate) || 0;
       const dCol = cols.find(c => c.key === 'desc');
       const dLines = doc.splitTextToSize(String(it.name || ''), dCol.w - 3);
-      const rH = Math.max(7, dLines.length * 3.5 + 2.5);
+      const rH = Math.max(6.8, dLines.length * 3.5 + 2.2);
       const map = { sno: String(idx + 1), desc: dLines, hsn: String(it.hsn || ''), qty: `${qty}${showItemUnit && it.unit ? ` ${it.unit}` : ''}`, rate: fmtAmt(rate), amt: fmtAmt(qty * rate) };
       let x0 = marginX;
       cols.forEach(c => {
         const tx = c.align === 'right' ? x0 + c.w - 1.5 : (c.align === 'center' ? x0 + c.w / 2 : x0 + 1.5);
-        cellText(map[c.key] ?? '', tx, y + 4.5, { bold: c.key === 'amt' || c.key === 'desc', size: 7.6, align: c.align });
+        cellText(map[c.key] ?? '', tx, y + 4.4, { bold: c.key === 'amt' || c.key === 'desc', size: 7.4, align: c.align });
         x0 += c.w;
       });
       y += rH;
     });
+
     if (showAmountCol && !isDeliveryChallan) {
-      const taxLines = [['', fmtAmt(subTotal)]];
-      if (showGST && igst > 0) taxLines.push(['IGST', fmtAmt(igst)]);
-      if (showGST && cgst > 0) taxLines.push(['CGST', fmtAmt(cgst)]);
-      if (showGST && sgst > 0) taxLines.push(['SGST', fmtAmt(sgst)]);
-      taxLines.forEach(([lab, val]) => {
-        if (lab) cellText(lab, marginX + cols[0].w + cols[1].w - 2, y + 4.5, { bold: true, size: 7.5, align: 'right' });
-        cellText(val, marginX + boxW - 2, y + 4.5, { bold: true, size: 7.6, align: 'right' });
-        y += 6.5;
+      const descRightX = marginX + cols[0].w + cols[1].w - 2;
+      cellText(fmtAmt(subTotal), marginX + boxW - 2, y + 4.4, { bold: true, size: 7.4, align: 'right' });
+      y += 6.2;
+      taxRowsList.forEach(([lab, val]) => {
+        cellText(lab, descRightX, y + 4.4, { bold: true, italic: true, size: 7.4, align: 'right' });
+        cellText(val, marginX + boxW - 2, y + 4.4, { bold: true, size: 7.4, align: 'right' });
+        y += 6.2;
       });
-      stroke(0.18); doc.line(marginX, y, marginX + boxW, y);
-      cellText('Total', marginX + cols[0].w + cols[1].w - 2, y + 5, { bold: true, size: 8.5, align: 'right' });
-      cellText(`${curSym} ${fmtAmt(grandTotal)}`, marginX + boxW - 2, y + 5, { bold: true, size: 9, align: 'right' });
-      y += 8;
     }
-    // Table body: single outer line + internal columns (no double with page frame)
-    setStroke(0.18);
-    doc.line(marginX, bodyStart, marginX + boxW, bodyStart); // top under header
-    doc.line(marginX, y, marginX + boxW, y); // bottom
-    let vx = marginX; cols.forEach((c, i) => { if (i) doc.line(vx, bodyStart, vx, y); vx += c.w; });
-    if (showAmountWords) {
-      sectionFrame(marginX, y, boxW, 9, { drawTop: false }); /* was full rect */
-      cellText('Amount Chargeable (in words)', marginX + 2.5, y + 3.5, { size: 6.8, color: [71, 85, 105] });
-      cellText(wordsOf(grandTotal), marginX + 2.5, y + 7, { bold: true, size: 8 });
-      cellText('E. & O.E', marginX + boxW - 2, y + 7, { size: 7, align: 'right' });
+
+    const tallyFooterH = Math.max(46, measureSignatureHeight() + (qrDataUrl ? 18 : 6) + 18);
+    const tallyWordsH = (!isDeliveryChallan && showAmountWords) ? 9 : 0;
+    const targetTallyTotalY = pageH - marginBottom - pageFooterReserve - tallyFooterH - tallyWordsH - 8;
+    if (y < targetTallyTotalY) y = targetTallyTotalY;
+
+    if (showAmountCol && !isDeliveryChallan) {
+      setStroke(0.22);
+      doc.line(marginX, y, marginX + boxW, y);
+      const descRightX = marginX + cols[0].w + cols[1].w - 2;
+      cellText('Total', descRightX, y + 5.0, { bold: true, size: 8.5, align: 'right' });
+      cellText(`${curSym} ${fmtAmt(grandTotal)}`, marginX + boxW - 2, y + 5.0, { bold: true, size: 8.8, align: 'right' });
+      y += 7.5;
+    }
+    setStroke(0.22);
+    doc.rect(marginX, bodyStart, boxW, y - bodyStart);
+    let vx = marginX;
+    cols.forEach((c, i) => { if (i) doc.line(vx, bodyStart, vx, y); vx += c.w; });
+
+    if (showAmountWords && !isDeliveryChallan) {
+      doc.rect(marginX, y, boxW, 9);
+      cellText('Amount Chargeable (in words)', marginX + 2.5, y + 3.4, { size: 6.7, color: MUTED });
+      cellText(wordsOf(grandTotal), marginX + 2.5, y + 7.1, { bold: true, size: 7.8 });
+      cellText('E. & O.E', marginX + boxW - 2, y + 7.1, { italic: true, size: 7.0, align: 'right' });
       y += 9;
     }
-    y = drawHsnSummary(y);
-    const fStart = y; const fH = 40;
-    if (showBankDetails && (acct.bankName || profile.bankName)) {
-      cellText("Company's Bank Details", marginX + boxW * 0.5 + 2, fStart + 3.5, { bold: true, size: 7.4, color: accentRgb });
-      cellText(`Bank Name: ${acct.bankName || profile.bankName}`, marginX + boxW * 0.5 + 2, fStart + 7.5, { size: 7.2 });
-      cellText(`A/c No.: ${acct.accountNumber || profile.accountNumber || ''}`, marginX + boxW * 0.5 + 2, fStart + 11, { size: 7.2 });
-      cellText(`Branch & IFS: ${acct.ifsc || profile.ifsc || ''}`, marginX + boxW * 0.5 + 2, fStart + 14.5, { size: 7.2 });
-    }
-    if (showUPI && !isDeliveryChallan) await drawUpiQr(marginX + boxW * 0.5 + 2, fStart + 17, 12);
-    if (showTerms && stripHtml(customTerms)) {
-      cellText('Terms & Conditions', marginX + 2.5, fStart + 3.5, { bold: true, size: 7.4, color: accentRgb });
-      const tl = doc.splitTextToSize(stripHtml(customTerms), boxW * 0.48 - 4);
-      doc.setFont(fontFam, 'normal'); doc.setFontSize(6.6); doc.setTextColor(51, 65, 85);
-      doc.text(tl.slice(0, 6), marginX + 2.5, fStart + 7.5);
-    }
-    cellText("Customer's Seal and Signature", marginX + 2.5, fStart + fH * 0.55 + 4, { size: 7.2 });
-    drawSignatureBlock(marginX + boxW - 2, fStart + fH * 0.55 + 1, fH * 0.45 - 2);
-    // Close footer with one thin rect (content already placed above)
-    setStroke(0.18);
-    doc.rect(marginX, fStart, boxW, fH);
-    doc.line(marginX + boxW * 0.5, fStart, marginX + boxW * 0.5, fStart + fH);
-    doc.line(marginX, fStart + fH * 0.55, marginX + boxW, fStart + fH * 0.55);
-    y = fStart + fH + 3;
-    // No second page-level outer frame (avoids double border with section rects)
-    const footY = pageH - Math.max(8, marginBottom);
-    setStroke(0.18);
-    doc.line(marginX, footY - 5, marginX + boxW, footY - 5);
-    cellText('This is a Computer Generated Invoice', pageW / 2, footY - 2.2, { size: 6.5, color: [100, 116, 139], align: 'center' });
-    if (typeof shaHex === 'string' && shaHex) cellText('SHA-256: ' + shaHex, pageW / 2, footY + 1.2, { size: 5.5, color: [100, 116, 139], align: 'center' });
-    cellText('layout:tally-grid-v2', pageW / 2, footY + 3.6, { size: 4.5, color: [148, 163, 184], align: 'center' });
-  }
 
-  // ==========================================================================
-  // CLASSIC / MODERN / MINIMAL
-  // ==========================================================================
-  else {
+    y = drawHsnSummary(y);
+
+    const fStart = y;
+    const fMid = marginX + boxW * 0.50;
+    const rightTopUsed = drawBankAndQr(fMid + 2.5, fStart + 1.5, boxW * 0.50 - 5, true);
+    const topBandH = Math.max(rightTopUsed - fStart + 2, 24);
+    const sigBottom = drawSignatureStack(marginX + boxW - 2.5, fStart + topBandH + 1);
+    const fH = Math.max(sigBottom - fStart + 2, topBandH + 22);
+
+    setStroke(0.22);
+    doc.rect(marginX, fStart, boxW, fH);
+    doc.line(fMid, fStart, fMid, fStart + fH);
+    doc.line(marginX, fStart + topBandH, marginX + boxW, fStart + topBandH);
+
+    if (showTerms && stripHtml(customTerms)) {
+      cellText('Terms & Conditions', marginX + 2.5, fStart + 3.8, { bold: true, size: 7.3 });
+      const tl = doc.splitTextToSize(stripHtml(customTerms), boxW * 0.47);
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(6.5); doc.setTextColor(...MUTED);
+      doc.text(tl.slice(0, 6), marginX + 2.5, fStart + 7.6);
+    }
+    if (showCustomerSeal) {
+      cellText("Customer's Seal and Signature", marginX + 2.5, fStart + topBandH + 4.2, { size: 7.1, color: MUTED });
+    }
+  } else {
     const isModern = style === 'modern';
     const isMinimal = style === 'minimal';
     if (isModern) {
-      doc.setFillColor(...accentRgb); doc.rect(0, 0, pageW, 28, 'F');
+      doc.setFillColor(...headingRgb);
+      doc.rect(0, 0, pageW, 28, 'F');
       cellText(docTitle, marginX, 12, { bold: true, size: 14, color: [255, 255, 255] });
       if (showBusinessName) cellText(profile.businessName || '', pageW - marginX, 10, { bold: true, size: 10, color: [255, 255, 255], align: 'right' });
-      y = 32;
+      if (showBusinessAddress) cellText([profile.address, profile.city, profile.pin].filter(Boolean).join(', '), pageW - marginX, 15, { size: 7.4, color: [255, 255, 255], align: 'right' });
+      if (showGSTIN && profile.gstin) cellText(`GSTIN: ${profile.gstin}`, pageW - marginX, 19.5, { size: 7.4, color: [255, 255, 255], align: 'right' });
+      y = 33;
     } else if (isMinimal) {
-      if (showBusinessName) cellText(profile.businessName || '', marginX, y + 4, { bold: true, size: 11 });
-      cellText(docTitle, marginX + boxW, y + 4, { bold: true, size: 11, color: accentRgb, align: 'right' });
-      y += 8; stroke(0.5); doc.line(marginX, y, marginX + boxW, y); y += 4;
+      if (showBusinessName) cellText(profile.businessName || '', marginX, y + 4, { bold: true, size: 11.5 });
+      cellText(docTitle, marginX + boxW, y + 4, { bold: true, size: 11, color: headingRgb, align: 'right' });
+      y += 8; setStroke(0.35); doc.line(marginX, y, marginX + boxW, y); y += 4.5;
     } else {
-      doc.setFillColor(...accentRgb); doc.rect(marginX, y, boxW, 2.2, 'F'); y += 5;
+      doc.setFillColor(...headingRgb);
+      doc.rect(marginX, y, boxW, 2.0, 'F');
+      y += 5.5;
       if (showBusinessName) cellText(profile.businessName || '', marginX, y + 3, { bold: true, size: 12 });
-      cellText(docTitle, marginX + boxW, y + 3, { bold: true, size: 11, color: accentRgb, align: 'right' });
+      cellText(docTitle, marginX + boxW, y + 3, { bold: true, size: 11, color: headingRgb, align: 'right' });
       y += 8;
-      if (showBusinessAddress) { cellText([profile.address, profile.city, profile.pin].filter(Boolean).join(', '), marginX, y, { size: 7.5 }); y += 4; }
+      if (showBusinessAddress) { cellText([profile.address, profile.city, profile.state, profile.pin].filter(Boolean).join(', '), marginX, y, { size: 7.5 }); y += 4; }
       if (showGSTIN && profile.gstin) { cellText(`GSTIN: ${profile.gstin}`, marginX, y, { size: 7.5 }); y += 4; }
-      y += 2; stroke(0.28); doc.line(marginX, y, marginX + boxW, y); y += 4;
+      y += 2; setStroke(0.22); doc.line(marginX, y, marginX + boxW, y); y += 4.5;
     }
+
     const metaBits = [];
     if (showInvoiceNumber) metaBits.push(`No: ${details.invoiceNumber || ''}`);
     if (showInvoiceDate) metaBits.push(`Date: ${shortDate(details.invoiceDate)}`);
-    cellText(metaBits.join('   ·   '), marginX, y + 3, { size: 8 }); y += 7;
-    cellText(`Bill To: ${client.name || ''}`, marginX, y + 3, { bold: true, size: 9 }); y += 6;
+    if (showDueDate && details.dueDate) metaBits.push(`Due: ${shortDate(details.dueDate)}`);
+    if (showPlaceOfSupply && (details.placeOfSupply || client.state)) metaBits.push(`Place of Supply: ${details.placeOfSupply || client.state}`);
+    cellText(metaBits.join('   ·   '), marginX, y + 3, { size: 7.8, color: MUTED });
+    y += 7;
+
+    cellText(`Bill To: ${client.name || ''}`, marginX, y + 3, { bold: true, size: 9.2 });
+    y += 5;
+    if (showClientAddress && client.address) {
+      const cl = doc.splitTextToSize([client.address, client.city, client.state, client.pin].filter(Boolean).join(', '), boxW * 0.65);
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.5); doc.text(cl, marginX, y + 2);
+      y += cl.length * 3.4 + 2;
+    }
+    if (showGSTIN && client.gstin) { cellText(`GSTIN: ${client.gstin}`, marginX, y + 2, { size: 7.5 }); y += 5; }
+
     const cols = [{ key: 'sno', label: 'SI', w: 10, align: 'center' }, { key: 'desc', label: 'Description', w: 80, align: 'left' }];
-    if (showHSN) cols.push({ key: 'hsn', label: 'HSN', w: 20, align: 'center' });
+    if (showHSN) cols.push({ key: 'hsn', label: 'HSN/SAC', w: 20, align: 'center' });
     if (showItemQty) cols.push({ key: 'qty', label: 'Qty', w: 20, align: 'right' });
     if (showRateColumn) cols.push({ key: 'rate', label: 'Rate', w: 24, align: 'right' });
     if (showAmountCol) cols.push({ key: 'amt', label: 'Amount', w: 26, align: 'right' });
-    const sumW = cols.reduce((s, c) => s + c.w, 0); cols.forEach(c => { c.w = (c.w / sumW) * boxW; });
-    stroke(0.5);
-    if (isModern) { doc.setFillColor(...accentRgb); doc.rect(marginX, y, boxW, 7, 'F'); }
+    const sumW = cols.reduce((s, c) => s + c.w, 0);
+    cols.forEach(c => { c.w = (c.w / sumW) * boxW; });
+
+    setStroke(0.22);
+    if (isModern) { doc.setFillColor(...headingRgb); doc.rect(marginX, y, boxW, 7, 'F'); }
     else { doc.setFillColor(...headerBgRgb); doc.rect(marginX, y, boxW, 7, 'FD'); }
     let cx = marginX;
     cols.forEach((c, i) => {
       if (i) doc.line(cx, y, cx, y + 7);
       const tx = c.align === 'right' ? cx + c.w - 1.5 : (c.align === 'center' ? cx + c.w / 2 : cx + 1.5);
-      cellText(c.label, tx, y + 4.6, { bold: true, size: 7.4, color: isModern ? [255, 255, 255] : accentRgb, align: c.align });
+      cellText(c.label, tx, y + 4.6, { bold: true, size: 7.4, color: isModern ? [255, 255, 255] : headingRgb, align: c.align });
       cx += c.w;
     });
-    y += 7; const bodyStart = y;
+    y += 7;
+    const bodyStart = y;
+
     validItems.forEach((it, idx) => {
       const qty = Number(it.quantity) || 0, rate = Number(it.rate) || 0;
       const dCol = cols.find(c => c.key === 'desc');
       const dLines = doc.splitTextToSize(String(it.name || ''), dCol.w - 3);
-      const rH = Math.max(6.5, dLines.length * 3.6 + 2);
-      const map = { sno: String(idx + 1), desc: dLines, hsn: String(it.hsn || ''), qty: String(qty), rate: fmtAmt(rate), amt: fmtAmt(qty * rate) };
+      const rH = Math.max(6.8, dLines.length * 3.6 + 2);
+      const map = { sno: String(idx + 1), desc: dLines, hsn: String(it.hsn || ''), qty: `${qty}${showItemUnit && it.unit ? ` ${it.unit}` : ''}`, rate: fmtAmt(rate), amt: fmtAmt(qty * rate) };
       let x0 = marginX;
       cols.forEach(c => {
         const tx = c.align === 'right' ? x0 + c.w - 1.5 : (c.align === 'center' ? x0 + c.w / 2 : x0 + 1.5);
-        cellText(map[c.key] ?? '', tx, y + 4, { size: 7.6, align: c.align, bold: c.key === 'amt' });
+        cellText(map[c.key] ?? '', tx, y + 4.2, { size: 7.6, align: c.align, bold: c.key === 'amt' });
         x0 += c.w;
       });
-      setStroke(0.18); doc.line(marginX, y + rH, marginX + boxW, y + rH); y += rH;
+      setStroke(0.18); doc.line(marginX, y + rH, marginX + boxW, y + rH);
+      y += rH;
     });
-    setStroke(0.2); doc.line(marginX, bodyStart, marginX + boxW, bodyStart); doc.line(marginX, y, marginX + boxW, y);
-    let vx = marginX; cols.forEach((c, i) => { if (i) doc.line(vx, bodyStart, vx, y); vx += c.w; });
+
+    const cleanFooterReserve = Math.max(68, measureSignatureHeight() + 34);
+    const targetCleanBottom = pageH - marginBottom - pageFooterReserve - cleanFooterReserve;
+    if (y < targetCleanBottom) y = targetCleanBottom;
+
+    setStroke(0.22);
+    doc.rect(marginX, bodyStart, boxW, y - bodyStart);
+    let vx = marginX;
+    cols.forEach((c, i) => { if (i) doc.line(vx, bodyStart, vx, y); vx += c.w; });
     y += 3;
-    const tX = marginX + boxW * 0.58;
-    const tRows = [];
-    if (showSubtotal) tRows.push(['Subtotal', fmtAmt(subTotal), false]);
-    if (showGST && igst > 0) tRows.push(['IGST', fmtAmt(igst), false]);
-    if (showGST && cgst > 0) tRows.push(['CGST', fmtAmt(cgst), false]);
-    if (showGST && sgst > 0) tRows.push(['SGST', fmtAmt(sgst), false]);
-    if (showAmountCol) tRows.push(['Grand Total', `${curSym} ${fmtAmt(grandTotal)}`, true]);
-    const totH = tRows.length * 6.5;
-    setStroke(0.2); doc.rect(tX, y, boxW * 0.42, totH);
-    tRows.forEach(([k, v, bold], idx) => {
-      const ry = y + idx * 6.5;
-      if (idx) doc.line(tX, ry, marginX + boxW, ry);
-      if (bold) { doc.setFillColor(...headerBgRgb); doc.rect(tX, ry, boxW * 0.42, 6.5, 'F'); }
-      cellText(k, tX + 2, ry + 4.3, { bold, size: bold ? 8.5 : 7.6 });
-      cellText(v, marginX + boxW - 2, ry + 4.3, { bold, size: bold ? 8.5 : 7.6, align: 'right' });
-    });
-    y += totH + 3;
-    if (showAmountWords) { cellText(`Amount in Words: ${wordsOf(grandTotal)}`, marginX, y + 3, { size: 7.5 }); y += 7; }
-    if (showTerms && stripHtml(customTerms)) {
-      cellText('Terms & Conditions', marginX, y + 3, { bold: true, size: 7.5, color: accentRgb });
-      const tl = doc.splitTextToSize(stripHtml(customTerms), boxW * 0.55);
-      doc.setFont(fontFam, 'normal'); doc.setFontSize(7); doc.setTextColor(51, 65, 85);
-      doc.text(tl.slice(0, 8), marginX, y + 7); y += Math.min(tl.length, 8) * 3.2 + 8;
+
+    if (!isDeliveryChallan) {
+      const tX = marginX + boxW * 0.58;
+      const tRows = [];
+      if (showSubtotal) tRows.push(['Subtotal', fmtAmt(subTotal), false]);
+      taxRowsList.forEach(([k, v]) => tRows.push([k, v, false]));
+      if (showAmountCol) tRows.push(['Grand Total', `${curSym} ${fmtAmt(grandTotal)}`, true]);
+      const totH = tRows.length * 6.5;
+      setStroke(0.22);
+      doc.rect(tX, y, boxW * 0.42, totH);
+      tRows.forEach(([k, v, bold], idx) => {
+        const ry = y + idx * 6.5;
+        if (idx) doc.line(tX, ry, marginX + boxW, ry);
+        if (bold) { doc.setFillColor(...headerBgRgb); doc.rect(tX, ry, boxW * 0.42, 6.5, 'F'); }
+        cellText(k, tX + 2, ry + 4.3, { bold, size: bold ? 8.5 : 7.6 });
+        cellText(v, marginX + boxW - 2, ry + 4.3, { bold, size: bold ? 8.5 : 7.6, align: 'right' });
+      });
+      if (showAmountWords) {
+        cellText('Amount in Words:', marginX, y + 4.0, { bold: true, size: 7.4 });
+        const wl = doc.splitTextToSize(wordsOf(grandTotal), boxW * 0.54);
+        doc.setFont(fontFam, 'italic'); doc.setFontSize(7.5); doc.text(wl, marginX, y + 8.0);
+      }
+      y += Math.max(totH, 14) + 3;
     }
-    drawSignatureBlock(marginX + boxW, y, 36); y += 40;
-    cellText('Computer Generated ' + (typeConfig.label || 'Document'), pageW / 2, y, { size: 6.5, color: [100, 116, 139], align: 'center' });
-    cellText('layout:single-frame', pageW / 2, y + 3.5, { size: 4.5, color: [148, 163, 184], align: 'center' });
+
+    const footBlockStart = y;
+    const leftEnd = drawBankAndQr(marginX, footBlockStart, boxW * 0.54, false);
+    if (showTerms && stripHtml(customTerms)) {
+      const ty = leftEnd + 2;
+      cellText('Terms & Conditions', marginX, ty + 3, { bold: true, size: 7.4 });
+      const tl = doc.splitTextToSize(stripHtml(customTerms), boxW * 0.54);
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(6.8); doc.setTextColor(...MUTED);
+      doc.text(tl.slice(0, 8), marginX, ty + 7);
+    }
+    drawSignatureStack(marginX + boxW, footBlockStart);
   }
 
-
-  // Extra sections on subsequent pages
   for (const sec of (extraSections || [])) {
     const body = stripHtml(sec?.content || '');
     if (!sec?.title && !body) continue;
     doc.addPage();
     let ey = marginTop + 8;
-    doc.setFont(fontFam, 'bold'); doc.setFontSize(11); doc.setTextColor(...accentRgb);
-    doc.text(String(sec.title || 'Annexure'), marginX, ey);
+    cellText(String(sec.title || 'Annexure'), marginX, ey, { bold: true, size: 11, color: headingRgb });
     ey += 6;
-    doc.setFont(fontFam, 'normal'); doc.setFontSize(8.5); doc.setTextColor(15, 23, 42);
+    doc.setFont(fontFam, 'normal'); doc.setFontSize(8.5); doc.setTextColor(...INK);
     doc.text(doc.splitTextToSize(body, boxW), marginX, ey);
   }
 
-  // Page-2+ Business Header & Page Numbers
   const totalPages = doc.getNumberOfPages() - startPage + 1;
   for (let p = startPage; p < startPage + totalPages; p++) {
     doc.setPage(p);
     if (p > startPage && ps.pageHeaderEnabled && profile.businessName) {
-      doc.setFont(fontFam, 'bold'); doc.setFontSize(8.5); doc.setTextColor(...accentRgb);
-      doc.text(`${profile.businessName} — ${docTitle} (${details.invoiceNumber || ''})`, marginX, 6.5);
-      doc.setDrawColor(...accentRgb); doc.setLineWidth(0.25);
+      cellText(`${profile.businessName} — ${docTitle} (${details.invoiceNumber || ''})`, marginX, 6.5, { bold: true, size: 8.5, color: headingRgb });
+      setStroke(0.20);
       doc.line(marginX, 8, pageW - marginX, 8);
     }
+    const footY = pageH - Math.max(7, marginBottom);
+    setStroke(0.18);
+    doc.line(marginX, footY - 4.5, marginX + boxW, footY - 4.5);
+    cellText(`Not a certificate-based digital signature. This is a Computer Generated ${typeConfig.label || 'Document'}.`, pageW / 2, footY - 1.8, { size: 6.0, color: [100, 116, 139], align: 'center' });
+    if (shaHex) {
+      cellText(`SHA-256: ${shaHex}`, pageW / 2, footY + 1.4, { size: 5.4, color: [100, 116, 139], align: 'center' });
+    }
     if (ps.pageNumbersEnabled && totalPages > 1) {
-      doc.setFont(fontFam, 'normal'); doc.setFontSize(7.5); doc.setTextColor(100, 116, 139);
-      doc.text(`Page ${p - startPage + 1} of ${totalPages}`, pageW - marginX, pageH - 4, { align: 'right' });
+      cellText(`Page ${p - startPage + 1} of ${totalPages}`, pageW - marginX, footY - 1.8, { size: 6.5, color: [100, 116, 139], align: 'right' });
     }
   }
 
@@ -1570,13 +1536,13 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   const fontFam = ['helvetica', 'times', 'courier'].includes(ps.pdfFontFamily) ? ps.pdfFontFamily : 'helvetica';
   const fmtAmt = (n) => formatNumber(Number(n) || 0, { ...ps, decimalPlaces: 2 });
 
-  const hexToRgb = (hex, fallback = [30, 64, 175]) => {
+  const hexToRgb = (hex, fallback = [17, 24, 39]) => {
     const m = String(hex || '').replace('#', '').match(/^([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
     return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : fallback;
   };
-  const accentHex = ps.userColorsEnabled ? ps.pdfAccent : '#1e40af';
-  const accentRgb = hexToRgb(accentHex, [30, 64, 175]);
-  const headerBgRgb = ps.userColorsEnabled ? hexToRgb(ps.pdfHeaderBg, [241, 245, 249]) : [241, 245, 249];
+  const accentHex = ps.userColorsEnabled ? ps.pdfAccent : '#111827';
+  const accentRgb = hexToRgb(accentHex, [17, 24, 39]);
+  const headerBgRgb = ps.userColorsEnabled ? hexToRgb(ps.pdfHeaderBg, [243, 244, 246]) : [243, 244, 246];
 
   let y = 10;
   doc.setFillColor(...accentRgb);
@@ -1584,7 +1550,7 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   y += 2.5;
   doc.setFillColor(...headerBgRgb);
   doc.rect(marginX, y, boxW, 8, 'F');
-  doc.setDrawColor(30, 41, 59);
+  doc.setDrawColor(17, 24, 39);
   doc.setLineWidth(0.28);
   doc.rect(marginX, y, boxW, 8);
   doc.setFont(fontFam, 'bold');
@@ -1595,17 +1561,17 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
 
   const topStart = y, midX = marginX + boxW * 0.54;
   let ly = y + 4.5;
-  doc.setFont(fontFam, 'bold'); doc.setFontSize(10); doc.setTextColor(15, 23, 42);
-  doc.text(String(profile.businessName || 'Buyer'), marginX + 2.5, ly);
+  doc.setFont(fontFam, 'bold'); doc.setFontSize(10); doc.setTextColor(17, 24, 39);
+  doc.text(cleanPdfText(profile.businessName || 'Buyer'), marginX + 2.5, ly);
   ly += 4.2;
   doc.setFont(fontFam, 'normal'); doc.setFontSize(8);
   const bAddr = [profile.address, [profile.city, profile.state, profile.pin].filter(Boolean).join(', ')].filter(Boolean).join(', ');
   if (bAddr) {
-    const lines = doc.splitTextToSize(bAddr, boxW * 0.54 - 5);
+    const lines = doc.splitTextToSize(cleanPdfText(bAddr), boxW * 0.54 - 5);
     doc.text(lines, marginX + 2.5, ly);
     ly += lines.length * 3.6;
   }
-  if (profile.gstin) { doc.setFont(fontFam, 'bold'); doc.text(`GSTIN: ${profile.gstin}`, marginX + 2.5, ly); ly += 3.6; doc.setFont(fontFam, 'normal'); }
+  if (profile.gstin) { doc.setFont(fontFam, 'bold'); doc.text(`GSTIN: ${cleanPdfText(profile.gstin)}`, marginX + 2.5, ly); ly += 3.6; doc.setFont(fontFam, 'normal'); }
   if (profile.phone || profile.email) { doc.text([profile.phone, profile.email].filter(Boolean).join(' · '), marginX + 2.5, ly); ly += 3.6; }
 
   const meta = [
@@ -1621,10 +1587,10 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   meta.forEach(([k, v], i) => {
     const ry = topStart + i * 6.5;
     if (i > 0) doc.line(midX, ry, marginX + boxW, ry);
-    doc.setFont(fontFam, 'normal'); doc.setFontSize(7.2); doc.setTextColor(71, 85, 105);
+    doc.setFont(fontFam, 'normal'); doc.setFontSize(7.2); doc.setTextColor(55, 65, 81);
     doc.text(k, midX + 2, ry + 4.3);
-    doc.setFont(fontFam, 'bold'); doc.setFontSize(8); doc.setTextColor(15, 23, 42);
-    doc.text(String(v), marginX + boxW - 2, ry + 4.3, { align: 'right' });
+    doc.setFont(fontFam, 'bold'); doc.setFontSize(8); doc.setTextColor(17, 24, 39);
+    doc.text(cleanPdfText(v), marginX + boxW - 2, ry + 4.3, { align: 'right' });
   });
   y = topStart + topH;
 
@@ -1634,9 +1600,9 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   doc.text('SUPPLIER DETAILS (TO)', marginX + 2.5, sy);
   doc.text('DELIVERY DETAILS (SHIP TO)', midX + 2.5, dy);
   sy += 4; dy += 4;
-  doc.setFont(fontFam, 'bold'); doc.setFontSize(9); doc.setTextColor(15, 23, 42);
-  doc.text(String(po.vendorName || po.supplierName || ''), marginX + 2.5, sy);
-  doc.text(String(po.shipToName || profile.businessName || ''), midX + 2.5, dy);
+  doc.setFont(fontFam, 'bold'); doc.setFontSize(9); doc.setTextColor(17, 24, 39);
+  doc.text(cleanPdfText(po.vendorName || po.supplierName || ''), marginX + 2.5, sy);
+  doc.text(cleanPdfText(po.shipToName || profile.businessName || ''), midX + 2.5, dy);
   sy += 4; dy += 4;
   doc.setFont(fontFam, 'normal'); doc.setFontSize(8);
   const sLines = doc.splitTextToSize([po.vendorAddress, po.vendorPhone ? `Phone: ${po.vendorPhone}` : '', po.vendorGstin ? `GSTIN: ${po.vendorGstin}` : ''].filter(Boolean).join('\n'), boxW * 0.54 - 5);
@@ -1651,7 +1617,7 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   if (po.subject) {
     doc.rect(marginX, y, boxW, 6.5);
     doc.setFont(fontFam, 'bold'); doc.setFontSize(8);
-    doc.text(`Subject: ${po.subject}`, marginX + 2.5, y + 4.3);
+    doc.text(`Subject: ${cleanPdfText(po.subject)}`, marginX + 2.5, y + 4.3);
     y += 6.5;
   }
 
@@ -1677,7 +1643,7 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     doc.text(c.label, tx, y + 4.8, { align: c.align });
     cx += c.w;
   });
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(17, 24, 39);
   y += 7.5;
   const bodyStart = y;
 
@@ -1685,9 +1651,9 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     const qty = Number(it.quantity ?? it.qty) || 0;
     const rate = Number(it.rate) || 0;
     const amt = Number(it.amount) || qty * rate;
-    const dLines = doc.splitTextToSize(String(it.description || it.name || ''), cols[1].w - 3);
+    const dLines = doc.splitTextToSize(cleanPdfText(it.description || it.name || ''), cols[1].w - 3);
     const rH = Math.max(6.5, dLines.length * 3.8 + 2.5);
-    const vals = [String(idx + 1), dLines, String(it.hsn || it.sac || ''), String(it.unit || 'Nos'), String(qty), fmtAmt(rate), fmtAmt(amt)];
+    const vals = [String(idx + 1), dLines, cleanPdfText(it.hsn || it.sac || ''), cleanPdfText(it.unit || 'Nos'), String(qty), fmtAmt(rate), fmtAmt(amt)];
     let x0 = marginX;
     cols.forEach((c, ci) => {
       doc.setFont(fontFam, ci === 1 || ci === 6 ? 'bold' : 'normal');
@@ -1735,7 +1701,7 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   doc.line(fMidX, fStart, fMidX, fStart + fH);
   doc.setFont(fontFam, 'bold'); doc.setFontSize(7.5); doc.setTextColor(...accentRgb);
   doc.text('Terms & Conditions', marginX + 2, fStart + 4);
-  doc.setFont(fontFam, 'normal'); doc.setFontSize(7.2); doc.setTextColor(51, 65, 85);
+  doc.setFont(fontFam, 'normal'); doc.setFontSize(7.2); doc.setTextColor(55, 65, 81);
   doc.text(tLines, marginX + 2, fStart + 8);
 
   totRows.forEach(([lbl, val, isBold], idx) => {
@@ -1748,7 +1714,7 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     }
     doc.setFont(fontFam, isBold ? 'bold' : 'normal');
     doc.setFontSize(isBold ? 8.5 : 8);
-    doc.setTextColor(isBold ? accentRgb[0] : 15, isBold ? accentRgb[1] : 23, isBold ? accentRgb[2] : 42);
+    doc.setTextColor(isBold ? accentRgb[0] : 17, isBold ? accentRgb[1] : 24, isBold ? accentRgb[2] : 39);
     doc.text(lbl, fMidX + 2, ry + actualStep * 0.68);
     doc.text(val, marginX + boxW - 2, ry + actualStep * 0.68, { align: 'right' });
   });
@@ -1757,8 +1723,8 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   if (ps.signatureShow !== false) {
     doc.setFont(fontFam, 'bold');
     doc.setFontSize(7.8);
-    doc.setTextColor(15, 23, 42);
-    doc.text(`For ${profile.businessName || ''}`, marginX + boxW - 2, y + 3, { align: 'right' });
+    doc.setTextColor(17, 24, 39);
+    doc.text(`For ${cleanPdfText(profile.businessName || '')}`, marginX + boxW - 2, y + 3, { align: 'right' });
 
     if (ps.signatureImage && String(ps.signatureImage).startsWith('data:image/')) {
       try {
@@ -1783,16 +1749,16 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
 
     doc.setFont(fontFam, 'normal');
     doc.setFontSize(5.5);
-    doc.setTextColor(51, 65, 85);
+    doc.setTextColor(55, 65, 81);
     const stampDt = new Date().toLocaleString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    doc.text(`Digitally signed by: ${String(profile.businessName || '').slice(0, 24)}`, sigBoxX + 1.8, sigBoxY + 6.3);
+    doc.text(`Digitally signed by: ${cleanPdfText(profile.businessName || '').slice(0, 24)}`, sigBoxX + 1.8, sigBoxY + 6.3);
     doc.text(`Date: ${stampDt}`, sigBoxX + 1.8, sigBoxY + 9.2);
-    doc.text(`Location: ${profile.state || 'India'}`, sigBoxX + 1.8, sigBoxY + 12.0);
+    doc.text(`Location: ${cleanPdfText(profile.state || 'India')}`, sigBoxX + 1.8, sigBoxY + 12.0);
 
     doc.setFont(fontFam, 'bold');
     doc.setFontSize(7.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text(ps.signatureName || 'Authorized Signatory', marginX + boxW - 2, sigBoxY + sigBoxH + 4, { align: 'right' });
+    doc.setTextColor(17, 24, 39);
+    doc.text(cleanPdfText(ps.signatureName || 'Authorised Signatory'), marginX + boxW - 2, sigBoxY + sigBoxH + 4, { align: 'right' });
   }
 
   const totalPages = doc.getNumberOfPages();
