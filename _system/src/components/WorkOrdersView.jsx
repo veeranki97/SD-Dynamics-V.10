@@ -124,12 +124,18 @@ function navigateLedgerForWo(wo) {
   if (!wo) return;
   try {
     sessionStorage.setItem('sd_ledger_wo_filter', JSON.stringify({
-      workOrderId: wo.id,
-      woNumber: wo.woNumber || '',
+      workOrderId: wo.id || '',
+      woNumber: wo.woNumber || wo.number || '',
+      // customer / site project codes sometimes stored only on invoices
+      altNumbers: [wo.projectCode, wo.customerWo, wo.externalRef].filter(Boolean),
     }));
   } catch { /* */ }
   sessionStorage.setItem('gst_currentView', 'generalledger');
-  window.dispatchEvent(new CustomEvent('sd-navigate', { detail: 'generalledger' }));
+  try {
+    window.dispatchEvent(new CustomEvent('sd-navigate', { detail: { view: 'generalledger' } }));
+  } catch {
+    window.dispatchEvent(new CustomEvent('sd-navigate', { detail: 'generalledger' }));
+  }
 }
 
 /** True if this WO already has at least one non-cancelled Purchase Order (one WO → one PO policy, like invoice convert). */

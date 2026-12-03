@@ -209,13 +209,19 @@ export function afterTaxInvoiceSaved(ctx, bill) {
   if (!lines) return { skipped: true };
   const invNo = bill.invoiceNumber || bill.id;
   const party = bill.clientName || bill.data?.client?.name || '';
-  const wo =
+  const woId =
     bill.workOrderId ||
     bill.data?.workOrderId ||
     bill.data?.details?.workOrderId ||
-    bill.woNumber ||
-    bill.data?.details?.woNumber ||
     null;
+  const woNo =
+    bill.data?.details?.workOrderNo ||
+    bill.data?.workOrderNo ||
+    bill.woNumber ||
+    bill.workOrderNo ||
+    null;
+  // Prefer stable internal id; keep human WO number for project dossier filters
+  const wo = woId || woNo || null;
   const site = bill.site || bill.data?.site || bill.data?.details?.site || null;
   return safePost(ctx, {
     sourceType: 'tax_invoice',
@@ -223,8 +229,10 @@ export function afterTaxInvoiceSaved(ctx, bill) {
     refId: invNo,
     refLabel: invNo,
     date: bill.invoiceDate || bill.data?.details?.invoiceDate || new Date().toISOString().slice(0, 10),
-    narration: 'Tax invoice ' + invNo + (party ? ' — ' + party : ''),
+    narration: 'Tax invoice ' + invNo + (party ? ' — ' + party : '') + (woNo ? ' · WO ' + woNo : ''),
     workOrderId: wo,
+    woNumber: woNo || null,
+    workOrderNo: woNo || null,
     site: site,
     costCenterId: bill.costCenterId || bill.data?.costCenterId || null,
     party: party || null,

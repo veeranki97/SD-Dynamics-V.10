@@ -27,6 +27,7 @@ import {
   registerGlMetaRoutes,
   afterTaxInvoiceSaved,
   afterBillDeleted,
+  afterBillDeleted,
   afterReceiptSaved,
   afterExpenseSaved,
   afterPurchaseSaved,
@@ -812,11 +813,30 @@ app.post('/api/bills', (req, res) => {
     }
     bill.docstatus = beforeBill.docstatus;
   }
-  // Cancel: keep row, set status cancelled (never delete)
+  // Cancel: keep row, set status cancelled (never delete) + reverse GL sales postings
+  const becomingCancelled =
+    String(bill.status || '').toLowerCase() === 'cancelled'
+    && beforeBill
+    && String(beforeBill.status || '').toLowerCase() !== 'cancelled';
   if (String(bill.status || '').toLowerCase() === 'cancelled' && beforeBill) {
     bill = { ...beforeBill, ...bill, status: 'cancelled', cancelledAt: bill.cancelledAt || new Date().toISOString() };
   }
   writeJSON(filePath, bill);
+  if (becomingCancelled) {
+    try {
+      const rev = afterBillDeleted(glCtx, beforeBill.id || bill.id, 'invoice cancelled ' + (bill.invoiceNumber || bill.id || ''));
+      if (rev && rev.ok) {
+        bill.glStatus = 'reversed';
+        bill.glCancelledAt = new Date().toISOString();
+        try { writeJSON(filePath, bill); } catch { /* */ }
+        console.log('[gl] cancelled invoice reversed', bill.invoiceNumber || bill.id, rev);
+      } else if (rev && !rev.skipped) {
+        console.warn('[gl] cancel reverse incomplete', rev);
+      }
+    } catch (e) {
+      console.warn('[gl] cancel reverse', e.message);
+    }
+  }
   // Invoice revision history (GAS InvoiceRevisions equivalent)
   try {
     const revDir = path.join(DATA_DIR, 'invoice-revisions');

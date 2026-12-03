@@ -88,14 +88,22 @@ export default function GeneralLedgerView() {
   const filtered = useMemo(() => {
     return rows.filter((r) => {
       if (woFilter) {
-        const wid = String(woFilter.workOrderId || '');
-        const wno = String(woFilter.woNumber || '');
-        const hit =
-          (wid && (String(r.workOrderId || '') === wid || (r.narration || '').includes(wid))) ||
-          (wno &&
-            ((r.woNumber || '') === wno ||
-              (r.narration || '').includes(wno) ||
-              (r.refId || '').includes(wno)));
+        const wid = String(woFilter.workOrderId || '').trim();
+        const wno = String(woFilter.woNumber || '').trim();
+        const rWid = String(r.workOrderId || '').trim();
+        const rWno = String(r.woNumber || '').trim();
+        const narr = String(r.narration || '');
+        const ref = String(r.refId || '');
+        // Match either internal WO id or human WO number on either journal field
+        // (invoices often stamp customer WO no. into workOrderId only).
+        const alts = Array.isArray(woFilter.altNumbers) ? woFilter.altNumbers.map(String) : [];
+        const tokens = [wid, wno, ...alts].filter(Boolean);
+        const hit = tokens.some((t) =>
+          rWid === t ||
+          rWno === t ||
+          narr.includes(t) ||
+          ref.includes(t)
+        );
         if (!hit) return false;
       }
       if (account && !(r.account || '').toLowerCase().includes(account.toLowerCase())) return false;
