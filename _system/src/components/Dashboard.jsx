@@ -2288,7 +2288,12 @@ const openPaymentModal = (bill) => {
                   const billCurrency = bill.currency || bill.data?.invoiceOptions?.currency || 'INR';
                   return (
                     <tr key={bill.id} className={isOverdue || status === 'overdue' ? 'row-overdue' : ''}
-                      style={selectedIds.has(bill.id) ? { background: 'var(--info-bg)' } : undefined}>
+                      style={{
+                        ...(selectedIds.has(bill.id) ? { background: 'var(--info-bg)' } : {}),
+                        ...(String(status).toLowerCase() === 'cancelled' || String(status).toLowerCase() === 'canceled'
+                          ? { opacity: 0.72, background: selectedIds.has(bill.id) ? 'var(--info-bg)' : 'rgba(100,116,139,0.06)' }
+                          : {}),
+                      }}>
                       <td style={{ padding: '0.5rem 0.25rem 0.5rem 0.75rem' }}>
                         <input type="checkbox" checked={selectedIds.has(bill.id)} onChange={() => toggleSelect(bill.id)}
                           style={{ width: 15, height: 15, accentColor: 'var(--primary)', cursor: 'pointer' }} />
@@ -2338,22 +2343,56 @@ const openPaymentModal = (bill) => {
                       {visibleColumns.printed && <td className="text-muted" style={{ textAlign: 'center' }}>{Number(bill.printedCount) || 0}×</td>}
                       <td className="text-muted">{(bill.paidAmount || 0) > 0 ? formatCurrency(bill.paidAmount, billCurrency) : <span className="cell-empty">—</span>}</td>
                       {visibleColumns.status && <td>
-                        {canRecordPayment(bill) ? (
-                          <>
-                            <select className="status-select" value={isOverdue && status !== 'overdue' ? 'overdue' : status}
-                              style={{ background: sc.bg, color: sc.color, borderColor: sc.color + '44' }}
-                              onChange={e => changeStatus(bill, e.target.value)}>
-                              {Object.entries(STATUS_CONFIG).map(([key, val]) => (
-                                <option key={key} value={key}>{val.label}</option>
-                              ))}
-                            </select>
-                            {daysOverdue > 0 && <span style={{ fontSize: '0.7rem', color: '#dc2626', display: 'block', marginTop: 2 }}>{daysOverdue}d overdue</span>}
-                          </>
-                        ) : (
-                          <span className="type-badge" style={{ background: sc.bg, color: sc.color }} title="Payment status only for Tax Invoice / Proforma">
-                            {(INVOICE_TYPES[bill.invoiceType || 'tax-invoice']?.label) || bill.invoiceType || '—'}
-                          </span>
-                        )}
+                        {(() => {
+                          const st = String(status || '').toLowerCase();
+                          // Standard ERP: Cancelled / Converted always show lifecycle status, never document type.
+                          if (st === 'cancelled' || st === 'canceled') {
+                            const cfg = STATUS_CONFIG.cancelled;
+                            return (
+                              <span className="type-badge" style={{ background: cfg.bg, color: cfg.color, fontWeight: 700 }}
+                                title="Cancelled — retained for GST audit; not part of sales turnover">
+                                Cancelled
+                              </span>
+                            );
+                          }
+                          if (st === 'converted') {
+                            const cfg = STATUS_CONFIG.converted;
+                            return (
+                              <span className="type-badge" style={{ background: cfg.bg, color: cfg.color, fontWeight: 700 }}
+                                title="Converted to another document">
+                                Converted
+                              </span>
+                            );
+                          }
+                          if (canRecordPayment(bill)) {
+                            return (
+                              <>
+                                <select className="status-select" value={isOverdue && status !== 'overdue' ? 'overdue' : status}
+                                  style={{ background: sc.bg, color: sc.color, borderColor: sc.color + '44' }}
+                                  onChange={e => changeStatus(bill, e.target.value)}>
+                                  {Object.entries(STATUS_CONFIG).filter(([key]) => !['converted'].includes(key)).map(([key, val]) => (
+                                    <option key={key} value={key}>{val.label}</option>
+                                  ))}
+                                </select>
+                                {daysOverdue > 0 && <span style={{ fontSize: '0.7rem', color: '#dc2626', display: 'block', marginTop: 2 }}>{daysOverdue}d overdue</span>}
+                              </>
+                            );
+                          }
+                          // Quotation / DC / other: show lifecycle status if known, else type label
+                          const cfg = STATUS_CONFIG[st];
+                          if (cfg && !['unpaid', 'partial', 'paid', 'overdue'].includes(st)) {
+                            return (
+                              <span className="type-badge" style={{ background: cfg.bg, color: cfg.color }} title={cfg.label}>
+                                {cfg.label}
+                              </span>
+                            );
+                          }
+                          return (
+                            <span className="type-badge" style={{ background: sc.bg, color: sc.color }} title="Document type (not a payment status)">
+                              {(INVOICE_TYPES[bill.invoiceType || 'tax-invoice']?.label) || bill.invoiceType || '—'}
+                            </span>
+                          );
+                        })()}
                       </td>}
                       {visibleColumns.actions && <td>
                         

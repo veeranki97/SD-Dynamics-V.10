@@ -784,8 +784,13 @@ export default function GSTReturns() {
     [expenses, filterMode, fyFilter, quarterFilter, monthFilter, yearFilter]);
 
   // ========== Classification ==========
-  const creditNotes = filteredBills.filter(b => (b.invoiceType || 'tax-invoice') === 'credit-note');
-  const regularBills = filteredBills.filter(b => (b.invoiceType || 'tax-invoice') !== 'credit-note');
+  const isCancelledBill = (b) => {
+    const s = String(b?.status || '').toLowerCase();
+    return s === 'cancelled' || s === 'canceled' || !!b?.deleted || !!b?.isDeleted;
+  };
+  const creditNotes = filteredBills.filter(b => (b.invoiceType || 'tax-invoice') === 'credit-note' && !isCancelledBill(b));
+  // Live non-CN docs for tax tables. Cancelled stay in document series only (doc_issue cancel count).
+  const regularBills = filteredBills.filter(b => (b.invoiceType || 'tax-invoice') !== 'credit-note' && !isCancelledBill(b));
   // v1.10.74 — HSN summary nets credit notes (subtract, do not add)
   const hsnSign = (bill) => ((bill.invoiceType || 'tax-invoice') === 'credit-note' ? -1 : 1);
   // v1.10.66 (#61) — exports. The tax engine now charges a client outside India
