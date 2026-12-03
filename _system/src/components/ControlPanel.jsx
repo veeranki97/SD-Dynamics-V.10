@@ -2,25 +2,14 @@ import { useState, useEffect } from 'react';
 import { Download, RefreshCw, Package, FolderOpen, HardDrive, StopCircle, Upload, AlertCircle, CheckCircle } from 'lucide-react';
 import PageHeader from './PageHeader';
 import { toast } from './Toast';
+import { confirmAction, promptAction } from './ConfirmModal';
 import { triggerBackup, getBackupsList, restoreBackup, logActivity } from '../store';
 
-// v1.10.44 — In-app Control Panel.
-//
-// Companion to the HTA / .command / .sh launcher: post-install
-// actions (Update / Backup / Restore / Move / Stop / Open folders)
-// live here so the user never has to open the extract folder or
-// remember any batch-file names. Buttons hit /api/control-panel/*
-// endpoints on the server, which shell out to platform-appropriate
-// scripts under `_system-scripts/`.
-//
-// Fallback behaviour: if the app was installed WITHOUT the launcher
-// (e.g. via `git clone && npm start` in dev mode), the server
-// reports `controlScriptsAvailable: false` and the buttons are
-// visibly disabled with an inline explanation. Nothing crashes.
+// Control Panel — works without HTA/_system-scripts (in-app backup/restore/move).
 
 export default function ControlPanel() {
   const [status, setStatus] = useState(null);
-  const [busy, setBusy] = useState(null); // action name currently in flight
+  const [busy, setBusy] = useState(null);
   const [lastResult, setLastResult] = useState(null);
 
   useEffect(() => {
@@ -30,25 +19,41 @@ export default function ControlPanel() {
       .catch(() => setStatus({ error: 'Could not reach server' }));
   }, []);
 
+  const prettyAction = (a) => ({
+    backup: 'Backup', update: 'Update', restore: 'Restore', move: 'Move export',
+    stop: 'Stop server', 'open-data-folder': 'Open data folder',
+    'open-backups-folder': 'Open backups folder', 'export-move': 'Move export',
+  })[a] || a;
+
+  const formatSize = (bytes) => {
+    if (!bytes) return '—';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+  };
+
   const runAction = async (action, method = 'POST') => {
     setBusy(action);
     setLastResult(null);
     try {
-      // Prefer in-app daily backup (always available) when launcher scripts fail / missing
       if (action === 'backup') {
         try {
           await triggerBackup();
           try {
-            await logActivity({ entityType: 'system', entityId: 'backup', action: 'create', diff: { note: 'Control Panel backup' } });
+            await logActivity({ entityType: 'system', entityId: 'backup', action: 'create', diff: { note: 'Control Panel backup → data/backups/YYYY-MM-DD' } });
           } catch (_) {}
-          setLastResult({ action, ok: true, message: 'Data snapshot written under data/backups/ (today).' });
-          toast('Backup completed — saved under data/backups/', 'success');
+          setLastResult({
+            action,
+            ok: true,
+            message: 'Snapshot saved under data/backups/ (today’s date folder). Use “Open Backups Folder” to see it.',
+          });
+          toast('Backup completed — data/backups/', 'success');
           return;
         } catch (e1) {
-          // fall through to launcher script path
-          console.warn('[backup] in-app failed, trying launcher', e1);
+          console.warn('[backup] in-app failed', e1);
         }
       }
+
       const r = await fetch(`/api/control-panel/${action}`, {
         method,
         headers: { 'Content-Type': 'application/json' },
@@ -57,15 +62,91 @@ export default function ControlPanel() {
       setLastResult({ action, ...data });
       if (data.ok) {
         toast(`${prettyAction(action)} completed.`, 'success');
-        try {
-          await logActivity({ entityType: 'system', entityId: action, action: action === 'backup' ? 'create' : 'update', diff: { note: 'Control Panel ' + action } });
-        } catch (_) {}
       } else {
         toast(`${prettyAction(action)} failed — ${data.error || 'see details below'}`, 'error');
       }
     } catch (e) {
       setLastResult({ action, ok: false, error: e.message });
       toast(`${prettyAction(action)} failed — ${e.message}`, 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRestore = async () => {
+    setBusy('restore');
+    setLastResult(null);
+    try {
+      let list = [];
+      try {
+        list = await getBackupsList();
+      } catch (_) {}
+      const dates = (Array.isArray(list) ? list : []).map((b) => b.date || b).filter(Boolean);
+      const hint = dates.length
+        ? `Available daily backups:\n${dates.slice(0, 12).join(', ')}${dates.length > 12 ? '…' : ''}\n\nEnter YYYY-MM-DD. (Does NOT restore from auto/ — only dated folders.)`
+        : 'No dated backups listed yet. Enter a folder name YYYY-MM-DD under data/backups/ if you know it.';
+      const date = await promptAction({
+        title: 'Restore backup',
+        message: hint,
+        placeholder: dates[0] || '2026-11-27',
+        defaultValue: dates[0] || '',
+        confirmLabel: 'Continue',
+      });
+      if (date == null) return;
+      const d = String(date).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+        toast('Enter a valid date like 2026-11-27', 'warning');
+        return;
+      }
+      const ok = await confirmAction({
+        title: 'Restore ' + d + '?',
+        message: 'Current data is snapshotted first as pre-restore-*. After restore, restart the app so SQLite reloads.',
+        confirmLabel: 'Restore',
+        tone: 'warning',
+      });
+      if (!ok) return;
+      await restoreBackup(d);
+      try {
+        await logActivity({ entityType: 'system', entityId: d, action: 'update', diff: { note: 'Restore daily backup ' + d } });
+      } catch (_) {}
+      setLastResult({ action: 'restore', ok: true, message: 'Restored ' + d + '. Restart the app (Stop Server → Open App).' });
+      toast('Restore completed — please restart the app', 'success');
+    } catch (e) {
+      setLastResult({ action: 'restore', ok: false, error: e.message || String(e) });
+      toast('Restore failed — ' + (e.message || e), 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleMove = async () => {
+    setBusy('move');
+    setLastResult(null);
+    try {
+      const ok = await confirmAction({
+        title: 'Export for another PC?',
+        message: 'Creates a ZIP of your data (excluding backup history) on the Desktop when possible. Copy the ZIP to the new PC, install SD Dynamics, then restore or replace the data folder.',
+        confirmLabel: 'Create ZIP',
+        tone: 'primary',
+      });
+      if (!ok) return;
+      const r = await fetch('/api/control-panel/export-move', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await r.json().catch(() => ({ ok: false, error: 'Invalid response' }));
+      setLastResult({ action: 'move', ...data });
+      if (data.ok) {
+        try {
+          await logActivity({ entityType: 'system', entityId: 'move-export', action: 'create', diff: { path: data.path } });
+        } catch (_) {}
+        toast('Move ZIP created' + (data.path ? (': ' + data.path) : ''), 'success');
+      } else {
+        toast('Move export failed — ' + (data.error || 'unknown'), 'error');
+      }
+    } catch (e) {
+      setLastResult({ action: 'move', ok: false, error: e.message });
+      toast('Move export failed — ' + e.message, 'error');
     } finally {
       setBusy(null);
     }
@@ -86,22 +167,10 @@ export default function ControlPanel() {
       else toast(`${prettyAction(action)} failed — ${data.error || 'see details below'}`, 'error');
     } catch (e) {
       setLastResult({ action, ok: false, error: e.message });
+      toast(`${prettyAction(action)} failed — ${e.message}`, 'error');
     } finally {
       setBusy(null);
     }
-  };
-
-  const prettyAction = (a) => ({
-    backup: 'Backup', update: 'Update', restore: 'Restore', move: 'Move export',
-    stop: 'Stop server', 'open-data-folder': 'Open data folder',
-    'open-backups-folder': 'Open backups folder',
-  })[a] || a;
-
-  const formatSize = (bytes) => {
-    if (!bytes) return '—';
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
   };
 
   const scriptsUnavailable = status && !status.controlScriptsAvailable;
@@ -119,20 +188,17 @@ export default function ControlPanel() {
         <div className="notice notice-warning" style={{ marginBottom: '1rem' }}>
           <AlertCircle size={18} />
           <div>
-            <strong>Launcher scripts not detected.</strong> This app appears to be running from a dev clone (npm start)
-            rather than an installer ZIP. Update / Backup / Restore / Move buttons need the launcher scripts under
-            <code> _system-scripts/</code>. Download the latest release from GitHub to unlock them, or use
-            <em> Settings → Backup & Restore</em> for a data-only backup.
+            <strong>Launcher scripts not detected.</strong> Update from GitHub may need an installer ZIP.
+            <em> Backup, Restore, Move, and Open folders work in-app</em> (data under this install’s <code>data/backups/</code>).
           </div>
         </div>
       )}
 
-      {/* Install info card */}
       {status && !status.error && (
         <div className="glass-panel p-6 mb-6" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem' }}>
-          <StatCell label="Platform"       value={status.platform} />
-          <StatCell label="Node version"   value={status.node} />
-          <StatCell label="Server port"    value={status.port} />
+          <StatCell label="Platform" value={status.platform} />
+          <StatCell label="Node version" value={status.node} />
+          <StatCell label="Server port" value={status.port} />
           <StatCell label="Data folder size" value={formatSize(status.dataSizeBytes)} />
         </div>
       )}
@@ -150,7 +216,7 @@ export default function ControlPanel() {
         <ActionCard
           icon={<Download size={22} />}
           title="Backup Data"
-          body="Creates a dated snapshot under data/backups/ (in-app). Also tries launcher ZIP backup when scripts are installed."
+          body="Creates a dated snapshot under data/backups/YYYY-MM-DD (same place Open Backups Folder opens)."
           buttonLabel={busy === 'backup' ? 'Backing up…' : 'Create Backup'}
           disabled={!!busy}
           onClick={() => runAction('backup')}
@@ -158,46 +224,23 @@ export default function ControlPanel() {
         <ActionCard
           icon={<Upload size={22} />}
           title="Restore Backup"
-          body="Restores from data/backups/YYYY-MM-DD (in-app). Enter the backup folder date below if launcher scripts are not installed."
+          body="Restores a daily folder data/backups/YYYY-MM-DD. Does not use backups/auto/ (scheduled). Current data is snapshotted first."
           buttonLabel={busy === 'restore' ? 'Restoring…' : 'Restore from date'}
           disabled={!!busy}
-          onClick={async () => {
-            const date = window.prompt('Backup date folder (YYYY-MM-DD) under data/backups/', new Date().toISOString().slice(0, 10));
-            if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
-              toast('Enter a valid date like 2026-11-27', 'warning');
-              return;
-            }
-            const ok = window.confirm('Restore backup ' + date.trim() + '? Current data is snapshotted first.');
-            if (!ok) return;
-            setBusy('restore');
-            setLastResult(null);
-            try {
-              await restoreBackup(date.trim());
-              try {
-                await logActivity({ entityType: 'system', entityId: date.trim(), action: 'update', diff: { note: 'Restore backup' } });
-              } catch (_) {}
-              setLastResult({ action: 'restore', ok: true, message: 'Restored ' + date.trim() + '. Restart the app.' });
-              toast('Restore completed — restart the app to reload data', 'success');
-            } catch (e) {
-              setLastResult({ action: 'restore', ok: false, error: e.message || String(e) });
-              toast('Restore failed — ' + (e.message || e), 'error');
-            } finally {
-              setBusy(null);
-            }
-          }}
+          onClick={handleRestore}
         />
         <ActionCard
           icon={<Package size={22} />}
           title="Move to Another PC"
-          body="Exports data + settings as one ZIP on your Desktop. Copy it to the new PC, install the app, then Restore."
+          body="Builds a ZIP of your live data (in-app, no launcher). Prefer Desktop; Explorer opens the file when ready."
           buttonLabel={busy === 'move' ? 'Exporting…' : 'Export for Move'}
-          disabled={!!busy || scriptsUnavailable}
-          onClick={() => launchScript('move')}
+          disabled={!!busy}
+          onClick={handleMove}
         />
         <ActionCard
           icon={<FolderOpen size={22} />}
           title="Open Data Folder"
-          body="Opens the folder where your bills, clients, products, and settings live as JSON files."
+          body="Opens the folder where bills, clients, products, SQLite and settings live."
           buttonLabel="Open"
           disabled={!!busy}
           onClick={() => runAction('open-data-folder')}
@@ -205,7 +248,7 @@ export default function ControlPanel() {
         <ActionCard
           icon={<FolderOpen size={22} />}
           title="Open Backups Folder"
-          body="Opens ~/Documents/FreeGSTBill Backups/ where every automatic and manual backup ZIP is stored."
+          body="Opens data/backups/ — daily YYYY-MM-DD folders + optional auto/ for scheduled snapshots."
           buttonLabel="Open"
           disabled={!!busy}
           onClick={() => runAction('open-backups-folder')}
@@ -213,7 +256,7 @@ export default function ControlPanel() {
         <ActionCard
           icon={<StopCircle size={22} />}
           title="Stop Server"
-          body="Shuts down the local Node server. The app will stop responding until you re-open it from the launcher / shortcut."
+          body="Shuts down the local Node server. Re-open from the launcher / shortcut to start again."
           buttonLabel={busy === 'stop' ? 'Stopping…' : 'Stop Server'}
           disabled={!!busy || scriptsUnavailable}
           onClick={() => launchScript('stop')}
@@ -221,36 +264,16 @@ export default function ControlPanel() {
         />
       </div>
 
-      {/* Last action result */}
       {lastResult && (
-        <div className="glass-panel p-6" style={{ marginTop: '1.5rem' }}>
-          <h3 style={{ margin: '0 0 0.6rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            {lastResult.ok
-              ? <CheckCircle size={18} color="#22c55e" />
-              : <AlertCircle size={18} color="#ef4444" />}
-            {prettyAction(lastResult.action)} — {lastResult.ok ? 'OK' : 'Failed'}
-          </h3>
-          {lastResult.stdout && (
-            <details open>
-              <summary style={{ cursor: 'pointer', fontSize: '0.85rem', color: 'var(--text-muted)' }}>Output</summary>
-              <pre style={{ fontSize: '0.75rem', background: 'var(--bg-secondary)', padding: '0.6rem', borderRadius: 6, overflow: 'auto', maxHeight: 200, marginTop: '0.4rem' }}>
-                {lastResult.stdout}
-              </pre>
-            </details>
-          )}
-          {lastResult.stderr && (
-            <details>
-              <summary style={{ cursor: 'pointer', fontSize: '0.85rem', color: 'var(--text-muted)' }}>Errors</summary>
-              <pre style={{ fontSize: '0.75rem', background: 'var(--bg-secondary)', padding: '0.6rem', borderRadius: 6, overflow: 'auto', maxHeight: 200, marginTop: '0.4rem', color: '#f87171' }}>
-                {lastResult.stderr}
-              </pre>
-            </details>
-          )}
-          {lastResult.error && (
-            <p style={{ margin: '0.4rem 0 0', fontSize: '0.85rem', color: '#f87171' }}>
-              {lastResult.error}
-            </p>
-          )}
+        <div className="glass-panel p-4 mt-6" style={{ borderLeft: `4px solid ${lastResult.ok ? '#16a34a' : '#dc2626'}` }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+            {lastResult.ok ? <CheckCircle size={18} color="#16a34a" /> : <AlertCircle size={18} color="#dc2626" />}
+            <strong>{prettyAction(lastResult.action)} — {lastResult.ok ? 'Completed' : 'Failed'}</strong>
+          </div>
+          {lastResult.message && <p style={{ margin: 0, fontSize: '0.9rem' }}>{lastResult.message}</p>}
+          {lastResult.path && <p style={{ margin: '0.4rem 0 0', fontSize: '0.85rem', wordBreak: 'break-all' }}>{lastResult.path}</p>}
+          {lastResult.error && <p style={{ margin: '0.4rem 0 0', fontSize: '0.85rem', color: '#f87171' }}>{lastResult.error}</p>}
+          {lastResult.note && <p style={{ margin: '0.4rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>{lastResult.note}</p>}
         </div>
       )}
     </div>
@@ -261,7 +284,7 @@ function StatCell({ label, value }) {
   return (
     <div>
       <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{label}</div>
-      <div style={{ fontSize: '0.95rem', fontWeight: 600, marginTop: '0.2rem', wordBreak: 'break-all' }}>{value}</div>
+      <div style={{ fontSize: '0.95rem', fontWeight: 600, marginTop: '0.2rem', wordBreak: 'break-all' }}>{value || '—'}</div>
     </div>
   );
 }
@@ -277,8 +300,9 @@ function ActionCard({ icon, title, body, buttonLabel, disabled, onClick, variant
       </div>
       <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-muted)', flex: 1 }}>{body}</p>
       <button
+        type="button"
         className="btn"
-        style={{ background: bg, color, alignSelf: 'flex-start', padding: '0.5rem 1rem', fontSize: '0.85rem', opacity: disabled ? 0.5 : 1, cursor: disabled ? 'not-allowed' : 'pointer' }}
+        style={{ background: bg, color, border: 'none', alignSelf: 'flex-start' }}
         disabled={disabled}
         onClick={onClick}
       >

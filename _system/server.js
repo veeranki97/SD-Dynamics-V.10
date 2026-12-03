@@ -2846,14 +2846,70 @@ app.post('/api/control-panel/open-data-folder', (req, res) => {
 });
 
 app.post('/api/control-panel/open-backups-folder', (req, res) => {
-  const backupsHome = path.join(process.env.USERPROFILE || process.env.HOME || '', 'Documents', 'FreeGSTBill Backups');
+  // In-app backups: data/backups/YYYY-MM-DD (daily) and data/backups/auto/ (scheduled).
+  // Restore-by-date uses only YYYY-MM-DD folders, not auto/.
+  const backupsHome = path.join(DATA_DIR, 'backups');
   try {
     if (!fs.existsSync(backupsHome)) fs.mkdirSync(backupsHome, { recursive: true });
     if (isWindows) spawn('explorer.exe', [backupsHome], { detached: true }).unref();
     else if (isMac) spawn('open', [backupsHome], { detached: true }).unref();
     else spawn('xdg-open', [backupsHome], { detached: true }).unref();
-    res.json({ ok: true, path: backupsHome });
+    res.json({
+      ok: true,
+      path: backupsHome,
+      note: 'Daily snapshots: YYYY-MM-DD. Scheduled (Settings): auto/. Restore uses dated folders only.',
+    });
   } catch (e) { res.json({ ok: false, error: e.message }); }
+});
+
+/** In-app "Move to another PC" — ZIP of data folder (no launcher scripts required). */
+app.post('/api/control-panel/export-move', async (req, res) => {
+  try {
+    const desktop = path.join(process.env.USERPROFILE || process.env.HOME || DATA_DIR, 'Desktop');
+    const outDir = fs.existsSync(desktop) ? desktop : path.join(DATA_DIR, 'backups');
+    if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const zipName = 'SD-Dynamics-Move-' + stamp + '.zip';
+    const zipPath = path.join(outDir, zipName);
+
+    // Prefer PowerShell Compress-Archive on Windows; zip CLI elsewhere
+    await new Promise((resolve, reject) => {
+      let child;
+      if (process.platform === 'win32') {
+        // Exclude nested backups to keep ZIP smaller (user can copy backups separately)
+        const ps = [
+          "$ErrorActionPreference='Stop'",
+          "$src = " + JSON.stringify(DATA_DIR),
+          "$dst = " + JSON.stringify(zipPath),
+          "if (Test-Path $dst) { Remove-Item $dst -Force }",
+          "$items = Get-ChildItem -LiteralPath $src -Force | Where-Object { $_.Name -notin @('backups','port.txt','errors.log') }",
+          "if (-not $items) { throw 'Data folder empty' }",
+          "Compress-Archive -Path ($items.FullName) -DestinationPath $dst -CompressionLevel Optimal",
+        ].join('; ');
+        child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { windowsHide: true });
+      } else {
+        child = spawn('zip', ['-r', '-q', zipPath, '.'], { cwd: DATA_DIR, windowsHide: true });
+      }
+      let err = '';
+      child.stderr.on('data', (d) => { err += String(d); });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0 && fs.existsSync(zipPath)) resolve();
+        else reject(new Error(err || ('zip exit ' + code)));
+      });
+    });
+
+    try {
+      if (process.platform === 'win32') spawn('explorer.exe', ['/select,', zipPath], { detached: true }).unref();
+      else if (process.platform === 'darwin') spawn('open', ['-R', zipPath], { detached: true }).unref();
+      else spawn('xdg-open', [outDir], { detached: true }).unref();
+    } catch (_) {}
+
+    res.json({ ok: true, path: zipPath, folder: outDir, message: 'ZIP created. Copy it to the new PC, install the app, then Restore or copy data folder.' });
+  } catch (e) {
+    console.warn('[export-move]', e.message);
+    res.status(500).json({ ok: false, error: e.message || String(e) });
+  }
 });
 
 app.post('/api/control-panel/launch-script', async (req, res) => {
