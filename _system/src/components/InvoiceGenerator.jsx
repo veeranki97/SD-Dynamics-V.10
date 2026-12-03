@@ -2794,7 +2794,7 @@ const printInvoiceViaIframe = async () => {
       printSettings,
     });
   }
-  const scalerEl = printRef.current.closest('.preview-scaler');
+  const scalerEl = printRef.current?.closest?.('.preview-scaler') || null;
     if (scalerEl) scalerEl.style.transform = 'none';
     try {
       return await __buildPDFInner(printSettings);

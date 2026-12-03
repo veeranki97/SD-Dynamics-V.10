@@ -17,6 +17,33 @@ function n(v) {
   return Math.round((Number(v) || 0) * 100) / 100;
 }
 
+/** Resolve work order id/number from bill/expense/purchase shapes (flat + nested). */
+function woOf(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  const d = doc.data && typeof doc.data === 'object' ? doc.data : {};
+  const det = (d.details && typeof d.details === 'object') ? d.details : (doc.details || {});
+  const cands = [
+    doc.workOrderId, d.workOrderId, det.workOrderId,
+    doc.workOrderNo, d.workOrderNo, det.workOrderNo,
+    doc.woNumber, d.woNumber, det.woNumber,
+    doc.workOrder, d.workOrder, det.workOrder,
+    doc.woId, d.woId, det.woId,
+  ];
+  for (const c of cands) {
+    if (c != null && String(c).trim()) return String(c).trim();
+  }
+  return null;
+}
+
+function siteOf(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  const d = doc.data || {};
+  const det = d.details || doc.details || {};
+  const c = doc.site || d.site || det.site || doc.siteName || d.siteName;
+  return c != null && String(c).trim() ? String(c).trim() : null;
+}
+
+
 /** Tax invoice (final): Dr Debtors · Cr Revenue · Cr Output tax · Round-off */
 export function linesTaxInvoice(bill, meta) {
   const data = bill.data || bill;
@@ -46,12 +73,14 @@ export function linesTaxInvoice(bill, meta) {
   }
 
   const party = bill.clientName || data.client?.name || '';
+  const wo = woOf(bill) || woOf(data);
+  const site = siteOf(bill) || siteOf(data);
   return lines.map((l) => ({
     ...l,
     partyType: 'client',
     partyId: party,
-    workOrderId: bill.workOrderId || data.workOrderId || null,
-    site: bill.site || data.site || null,
+    workOrderId: wo,
+    site: site,
     costCenterId: bill.costCenterId || data.costCenterId || null,
   }));
 }
@@ -74,9 +103,11 @@ export function linesReceipt(payment, meta) {
     || invType.includes('estimate')
     || payment.isAdvance === true;
   const creditId = isAdvance ? mapId(meta, 'advancesFromCustomers') : mapId(meta, 'receivables');
+  const wo = woOf(payment);
+  const site = siteOf(payment);
   return [
-    { accountId: bankId, debit: amt, credit: 0, partyType: 'client', partyId: party },
-    { accountId: creditId, debit: 0, credit: amt, partyType: 'client', partyId: party },
+    { accountId: bankId, debit: amt, credit: 0, partyType: 'client', partyId: party, workOrderId: wo, site: site },
+    { accountId: creditId, debit: 0, credit: amt, partyType: 'client', partyId: party, workOrderId: wo, site: site },
   ];
 }
 
@@ -98,7 +129,7 @@ export function linesExpense(exp, meta) {
   const base = n(amt - (exp.amountIncludesGst ? gst : 0));
   const netBase = exp.amountIncludesGst ? n(amt - gst) : amt;
   const expenseId = mapId(meta, 'projectExpense');
-  const lines = [{ accountId: expenseId, debit: netBase > 0 ? netBase : amt, credit: 0, costCenterId: exp.costCenterId, workOrderId: exp.workOrderId, site: exp.site }];
+  const lines = [{ accountId: expenseId, debit: netBase > 0 ? netBase : amt, credit: 0, costCenterId: exp.costCenterId, workOrderId: woOf(exp) || exp.workOrderId, site: siteOf(exp) || exp.site }];
   if (gst > 0) {
     if (exp.interstate) lines.push({ accountId: mapId(meta, 'inputIgst'), debit: gst, credit: 0 });
     else {
@@ -158,7 +189,7 @@ export function linesPurchase(purch, meta) {
   const tax = cgst + sgst + igst;
   const taxable = n(purch.taxable || purch.subTotal || total - tax);
   const lines = [
-    { accountId: mapId(meta, 'projectExpense'), debit: taxable, credit: 0, workOrderId: purch.workOrderId, site: purch.site, costCenterId: purch.costCenterId },
+    { accountId: mapId(meta, 'projectExpense'), debit: taxable, credit: 0, workOrderId: woOf(purch) || purch.workOrderId, site: siteOf(purch) || purch.site, costCenterId: purch.costCenterId },
   ];
   if (cgst > 0) lines.push({ accountId: mapId(meta, 'inputCgst'), debit: cgst, credit: 0 });
   if (sgst > 0) lines.push({ accountId: mapId(meta, 'inputSgst'), debit: sgst, credit: 0 });

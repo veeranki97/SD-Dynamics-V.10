@@ -203,6 +203,14 @@ export function afterTaxInvoiceSaved(ctx, bill) {
   if (!lines) return { skipped: true };
   const invNo = bill.invoiceNumber || bill.id;
   const party = bill.clientName || bill.data?.client?.name || '';
+  const wo =
+    bill.workOrderId ||
+    bill.data?.workOrderId ||
+    bill.data?.details?.workOrderId ||
+    bill.woNumber ||
+    bill.data?.details?.woNumber ||
+    null;
+  const site = bill.site || bill.data?.site || bill.data?.details?.site || null;
   return safePost(ctx, {
     sourceType: 'tax_invoice',
     sourceId: sourceId,
@@ -210,6 +218,10 @@ export function afterTaxInvoiceSaved(ctx, bill) {
     refLabel: invNo,
     date: bill.invoiceDate || bill.data?.details?.invoiceDate || new Date().toISOString().slice(0, 10),
     narration: 'Tax invoice ' + invNo + (party ? ' — ' + party : ''),
+    workOrderId: wo,
+    site: site,
+    costCenterId: bill.costCenterId || bill.data?.costCenterId || null,
+    party: party || null,
     lines,
   });
 }
@@ -234,6 +246,18 @@ export function afterReceiptSaved(ctx, receipt, bill) {
     recNo +
     (invNo ? ' against ' + invNo : '') +
     (party ? ' — ' + party : '');
+  const wo =
+    receipt.workOrderId ||
+    bill?.workOrderId ||
+    bill?.data?.workOrderId ||
+    bill?.data?.details?.workOrderId ||
+    null;
+  // Ensure receipt lines inherit WO when bill has it
+  const linesWithWo = (lines || []).map((l) => ({
+    ...l,
+    workOrderId: l.workOrderId || wo || null,
+    site: l.site || bill?.site || receipt.site || null,
+  }));
   return safePost(ctx, {
     sourceType: 'receipt',
     sourceId: sourceId,
@@ -241,7 +265,10 @@ export function afterReceiptSaved(ctx, receipt, bill) {
     refLabel: recNo,
     date: receipt.date || receipt.paymentDate || new Date().toISOString().slice(0, 10),
     narration: narr,
-    lines,
+    workOrderId: wo,
+    site: bill?.site || receipt.site || null,
+    party: party || null,
+    lines: linesWithWo,
   });
 }
 
@@ -270,6 +297,9 @@ export function afterExpenseSaved(ctx, exp) {
     refLabel: expLabel,
     date: exp.date || exp.expenseDate || new Date().toISOString().slice(0, 10),
     narration: 'Expense ' + expLabel + (exp.category ? ' — ' + exp.category : ''),
+    workOrderId: exp.workOrderId || exp.woNumber || null,
+    site: exp.site || null,
+    costCenterId: exp.costCenterId || null,
     lines,
   });
 }

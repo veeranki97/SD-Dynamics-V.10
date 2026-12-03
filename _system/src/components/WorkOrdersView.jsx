@@ -124,8 +124,10 @@ function navigateLedgerForWo(wo) {
   if (!wo) return;
   try {
     sessionStorage.setItem('sd_ledger_wo_filter', JSON.stringify({
-      workOrderId: wo.id,
-      woNumber: wo.woNumber || '',
+      workOrderId: String(wo.id || ''),
+      woNumber: String(wo.woNumber || wo.number || wo.id || ''),
+      // human label for chip
+      label: String(wo.woNumber || wo.number || wo.id || ''),
     }));
   } catch { /* */ }
   sessionStorage.setItem('gst_currentView', 'generalledger');
