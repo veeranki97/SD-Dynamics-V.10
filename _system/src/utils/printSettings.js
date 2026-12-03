@@ -1524,6 +1524,15 @@ export async function buildVectorInvoicePdf({
   return doc;
 }
 
+/** Strip control chars / collapse whitespace for jsPDF text. */
+export function cleanPdfText(value) {
+  if (value == null) return '';
+  return String(value)
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, printSettings = null }) {
   const { jsPDF } = await import('jspdf');
   const ps = printSettings || getPrintSettings();

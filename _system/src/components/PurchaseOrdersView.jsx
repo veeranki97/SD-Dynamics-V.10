@@ -141,9 +141,15 @@ async function downloadVectorPO(po, profile, clientsList) {
     totalAmount: t.total,
   };
 
-  const doc = await buildVectorPurchaseOrderPdf({ po: enrichedPo, profile: profile || {}, printSettings: getPrintSettings() });
-  const fileName = `${String(po.poNumber || po.id || 'PO').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`;
-  doc.save(fileName);
+  try {
+    const doc = await buildVectorPurchaseOrderPdf({ po: enrichedPo, profile: profile || {}, printSettings: getPrintSettings() });
+    if (!doc || typeof doc.save !== 'function') throw new Error('PDF engine returned no document');
+    const fileName = `${String(po.poNumber || po.id || 'PO').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`;
+    doc.save(fileName);
+  } catch (err) {
+    console.error('[PO PDF]', err);
+    throw err;
+  }
 }
 
 function printPO(po, profile, fingerprint, clientsList) {

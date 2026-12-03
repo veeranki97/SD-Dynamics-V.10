@@ -33,6 +33,42 @@ function writePrimary(keys, list) {
   } catch { /* */ }
 }
 
+
+const HSN_RATE_KEY = 'freegstbill_hsn_rates';
+
+/** Map of HSN/SAC code -> default GST % */
+export function getHsnRates() {
+  try {
+    const o = JSON.parse(localStorage.getItem(HSN_RATE_KEY) || '{}');
+    return o && typeof o === 'object' ? o : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getHsnRate(code) {
+  const c = String(code || '').trim();
+  if (!c) return null;
+  const rates = getHsnRates();
+  const n = Number(rates[c] ?? rates[c.toLowerCase()]);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function setHsnRate(code, rate) {
+  const c = String(code || '').trim();
+  if (!c) return getHsnRates();
+  const rates = getHsnRates();
+  const n = Number(rate);
+  if (!Number.isFinite(n) || n < 0) {
+    delete rates[c];
+  } else {
+    rates[c] = n;
+  }
+  try { localStorage.setItem(HSN_RATE_KEY, JSON.stringify(rates)); } catch { /* */ }
+  try { syncMasterDataToServer(); } catch { /* */ }
+  return rates;
+}
+
 export function getHsnMaster() {
   return readMerged(SAC_KEYS);
 }
@@ -131,6 +167,7 @@ export async function syncMasterDataToServer() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         hsn: getHsnMaster(),
+        hsnRates: getHsnRates(),
         units: getUnitMaster(),
         expenseCategories: getExpenseCategories(),
       }),

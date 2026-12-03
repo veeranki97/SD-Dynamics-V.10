@@ -25,18 +25,21 @@ export default function ServiceRevenueReport() {
   const rows = useMemo(() => {
     const map = {};
     for (const b of bills) {
-      const t = String(b.invoiceType || b.data?.invoiceType || '').toLowerCase();
-      if (t.includes('proforma') || t.includes('quotation') || t.includes('credit')) continue;
-      if (b.status === 'cancelled') continue;
-      const items = b.data?.items || b.items || [];
+      const typ = String(b.invoiceType || b.data?.invoiceType || b.type || '').toLowerCase();
+      // Only tax / sales invoices count as service revenue (not QUO / PI / CN / DC)
+      if (/proforma|quotation|quote|estimate|credit|challan|delivery|dc\b|pi\b|quo/.test(typ)) continue;
+      const st = String(b.status || '').toLowerCase();
+      if (st === 'cancelled' || st === 'canceled' || st === 'draft') continue;
+      const items = b.data?.items || b.items || b.lineItems || [];
       for (const it of items) {
-        const name = (it.name || it.description || 'Unnamed service').trim();
-        const hsn = (it.hsn || it.sac || '').trim();
+        if (!it) continue;
+        const name = String(it.name || it.description || it.particulars || 'Unnamed service').trim();
+        const hsn = String(it.hsn || it.sac || it.hsnSac || '').trim();
         const key = name.toLowerCase() + '|' + hsn;
         if (!map[key]) map[key] = { name, hsn, qty: 0, amount: 0, invoices: 0 };
-        const qty = Number(it.qty) || 0;
-        const rate = Number(it.rate) || 0;
-        const line = Number(it.amount) || qty * rate;
+        const qty = Number(it.quantity ?? it.qty ?? it.qtyNos) || 0;
+        const rate = Number(it.rate ?? it.unitPrice ?? it.price) || 0;
+        const line = Number(it.amount ?? it.lineTotal ?? it.taxableAmount ?? it.taxable) || (qty * rate);
         map[key].qty += qty;
         map[key].amount += line;
         map[key].invoices += 1;

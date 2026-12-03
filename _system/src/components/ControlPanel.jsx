@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Download, RefreshCw, Package, FolderOpen, HardDrive, StopCircle, Upload, AlertCircle, CheckCircle } from 'lucide-react';
 import PageHeader from './PageHeader';
 import { toast } from './Toast';
+import { triggerBackup, getBackupsList, restoreBackup, logActivity } from '../store';
 
 // v1.10.44 — In-app Control Panel.
 //
@@ -33,14 +34,35 @@ export default function ControlPanel() {
     setBusy(action);
     setLastResult(null);
     try {
+      // Prefer in-app daily backup (always available) when launcher scripts fail / missing
+      if (action === 'backup') {
+        try {
+          await triggerBackup();
+          try {
+            await logActivity({ entityType: 'system', entityId: 'backup', action: 'create', diff: { note: 'Control Panel backup' } });
+          } catch (_) {}
+          setLastResult({ action, ok: true, message: 'Data snapshot written under data/backups/ (today).' });
+          toast('Backup completed — saved under data/backups/', 'success');
+          return;
+        } catch (e1) {
+          // fall through to launcher script path
+          console.warn('[backup] in-app failed, trying launcher', e1);
+        }
+      }
       const r = await fetch(`/api/control-panel/${action}`, {
         method,
         headers: { 'Content-Type': 'application/json' },
       });
-      const data = await r.json();
+      const data = await r.json().catch(() => ({ ok: false, error: 'Invalid response' }));
       setLastResult({ action, ...data });
-      if (data.ok) toast(`${prettyAction(action)} completed.`, 'success');
-      else toast(`${prettyAction(action)} failed — ${data.error || 'see details below'}`, 'error');
+      if (data.ok) {
+        toast(`${prettyAction(action)} completed.`, 'success');
+        try {
+          await logActivity({ entityType: 'system', entityId: action, action: action === 'backup' ? 'create' : 'update', diff: { note: 'Control Panel ' + action } });
+        } catch (_) {}
+      } else {
+        toast(`${prettyAction(action)} failed — ${data.error || 'see details below'}`, 'error');
+      }
     } catch (e) {
       setLastResult({ action, ok: false, error: e.message });
       toast(`${prettyAction(action)} failed — ${e.message}`, 'error');
@@ -128,18 +150,41 @@ export default function ControlPanel() {
         <ActionCard
           icon={<Download size={22} />}
           title="Backup Data"
-          body="Zips your data folder into ~/Documents/FreeGSTBill Backups/ with a timestamp."
+          body="Creates a dated snapshot under data/backups/ (in-app). Also tries launcher ZIP backup when scripts are installed."
           buttonLabel={busy === 'backup' ? 'Backing up…' : 'Create Backup'}
-          disabled={!!busy || scriptsUnavailable}
+          disabled={!!busy}
           onClick={() => runAction('backup')}
         />
         <ActionCard
           icon={<Upload size={22} />}
           title="Restore Backup"
-          body="Pick a previous backup ZIP. Current data is snapshotted first as a safety net before restore."
-          buttonLabel={busy === 'restore' ? 'Restoring…' : 'Choose Backup ZIP'}
-          disabled={!!busy || scriptsUnavailable}
-          onClick={() => launchScript('restore')}
+          body="Restores from data/backups/YYYY-MM-DD (in-app). Enter the backup folder date below if launcher scripts are not installed."
+          buttonLabel={busy === 'restore' ? 'Restoring…' : 'Restore from date'}
+          disabled={!!busy}
+          onClick={async () => {
+            const date = window.prompt('Backup date folder (YYYY-MM-DD) under data/backups/', new Date().toISOString().slice(0, 10));
+            if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
+              toast('Enter a valid date like 2026-11-27', 'warning');
+              return;
+            }
+            const ok = window.confirm('Restore backup ' + date.trim() + '? Current data is snapshotted first.');
+            if (!ok) return;
+            setBusy('restore');
+            setLastResult(null);
+            try {
+              await restoreBackup(date.trim());
+              try {
+                await logActivity({ entityType: 'system', entityId: date.trim(), action: 'update', diff: { note: 'Restore backup' } });
+              } catch (_) {}
+              setLastResult({ action: 'restore', ok: true, message: 'Restored ' + date.trim() + '. Restart the app.' });
+              toast('Restore completed — restart the app to reload data', 'success');
+            } catch (e) {
+              setLastResult({ action: 'restore', ok: false, error: e.message || String(e) });
+              toast('Restore failed — ' + (e.message || e), 'error');
+            } finally {
+              setBusy(null);
+            }
+          }}
         />
         <ActionCard
           icon={<Package size={22} />}

@@ -330,6 +330,16 @@ export default function InventoryView({ embedded = false } = {}) {
         ) : (
           <div className="table-scroll" style={{ width: '100%', overflowX: 'auto' }}>
             <table className="data-table" style={{ width: '100%', tableLayout: 'fixed' }}>
+              <colgroup>
+                <col style={{ width: '32%' }} />
+                <col style={{ width: '12%' }} />
+                <col style={{ width: '14%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '12%' }} />
+              </colgroup>
+
               <thead>
                 <tr>
                   <th>Name</th>
@@ -344,8 +354,8 @@ export default function InventoryView({ embedded = false } = {}) {
               <tbody>
                 {filtered.map(product => (
                   <tr key={product.id}>
-                    <td className="font-medium" title={product.description || ''}>{product.name}</td>
-                    <td className="text-muted">{product.hsn || '-'}</td>
+                    <td className="font-medium" title={(product.name || '') + (product.description ? (' — ' + product.description) : '')} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 280 }}>{product.name}</td>
+                    <td className="text-muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{product.hsn || '-'}</td>
                     <td className="font-bold">{product.rate ? formatCurrency(product.rate, profileCurrency) : '-'}</td>
                     <td>{product.taxPercent ? `${product.taxPercent}%` : '-'}</td>
                     <td className="text-muted">{product.unit || 'Nos'}</td>

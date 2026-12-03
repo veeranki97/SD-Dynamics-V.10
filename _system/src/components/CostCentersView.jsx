@@ -4,6 +4,7 @@ import {
   getUnitMaster, addUnit as saveUnitMaster, removeUnit as deleteUnitMaster,
   getExpenseCategories, addExpenseCategory, removeExpenseCategory,
   loadMasterDataFromServer, syncMasterDataToServer,
+  getHsnRate, setHsnRate,
 } from '../utils/masterData';
 import { useState, useEffect, lazy, Suspense } from 'react';
 const InventoryViewLazy = lazy(() => import('./InventoryView'));
@@ -126,19 +127,35 @@ export default function CostCentersView() {
       title: 'Add HSN / SAC',
       message: 'Enter 2, 4, 6 or 8 digit code',
       placeholder: 'e.g. 998599',
-      confirmLabel: 'Save',
+      confirmLabel: 'Next',
     });
     if (v == null) return;
-    const t = String(v).trim();
-    if (!/^\d{2}$|^\d{4}$|^\d{6}$|^\d{8}$/.test(t)) {
+    const code = String(v).trim();
+    if (!/^\d{2}$|^\d{4}$|^\d{6}$|^\d{8}$/.test(code)) {
       toast('HSN/SAC must be 2, 4, 6 or 8 digits', 'error');
       return;
     }
-    const res = addHsnCode(t);
+    const suggested = (typeof suggestGstRate === 'function' ? suggestGstRate(code) : null);
+    const defRate = suggested?.rate != null ? String(suggested.rate) : (getHsnRate(code) != null ? String(getHsnRate(code)) : '18');
+    const rateStr = await promptAction({
+      title: 'GST % for ' + code,
+      message: 'Default GST rate for this HSN/SAC (0, 5, 12, 18, 28). Used as a suggestion on invoices.',
+      placeholder: defRate,
+      defaultValue: defRate,
+      confirmLabel: 'Save',
+    });
+    if (rateStr == null) return;
+    const rateNum = Number(String(rateStr).replace(/%/g, '').trim());
+    if (!Number.isFinite(rateNum) || rateNum < 0 || rateNum > 28) {
+      toast('Enter a valid GST % (0–28)', 'error');
+      return;
+    }
+    const res = addHsnCode(code);
     if (!res?.ok) { toast(res?.error || 'Duplicate HSN', 'error'); return; }
+    setHsnRate(code, rateNum);
     setHsnList(res.list);
     try { syncMasterDataToServer(); } catch (e) {}
-    toast(`HSN/SAC ${t} saved — available on Invoice, WO, PO`, 'success');
+    toast(`HSN/SAC ${code} @ ${rateNum}% saved`, 'success');
   };
 
   const editHsn = async (code) => {
@@ -147,26 +164,44 @@ export default function CostCentersView() {
       message: 'Enter 2, 4, 6 or 8 digit code',
       placeholder: code,
       defaultValue: code,
-      confirmLabel: 'Save',
+      confirmLabel: 'Next',
     });
     if (v == null) return;
-    const t = String(v).trim();
-    if (!/^\d{2}$|^\d{4}$|^\d{6}$|^\d{8}$/.test(t)) {
+    const nextCode = String(v).trim();
+    if (!/^\d{2}$|^\d{4}$|^\d{6}$|^\d{8}$/.test(nextCode)) {
       toast('HSN/SAC must be 2, 4, 6 or 8 digits', 'error');
       return;
     }
-    if (t === code) return;
-    removeHsnCode(code);
-    const res = addHsnCode(t);
-    if (!res?.ok) {
-      addHsnCode(code);
-      toast(res?.error || 'Duplicate HSN', 'error');
-      setHsnList(getHsnMaster());
+    const curRate = getHsnRate(code);
+    const suggested = (typeof suggestGstRate === 'function' ? suggestGstRate(nextCode) : null);
+    const defRate = curRate != null ? String(curRate) : (suggested?.rate != null ? String(suggested.rate) : '18');
+    const rateStr = await promptAction({
+      title: 'GST % for ' + nextCode,
+      message: 'Default GST rate (0–28). Leave as suggested or type a new %.',
+      placeholder: defRate,
+      defaultValue: defRate,
+      confirmLabel: 'Save',
+    });
+    if (rateStr == null) return;
+    const rateNum = Number(String(rateStr).replace(/%/g, '').trim());
+    if (!Number.isFinite(rateNum) || rateNum < 0 || rateNum > 28) {
+      toast('Enter a valid GST % (0–28)', 'error');
       return;
     }
-    setHsnList(res.list);
+    if (nextCode !== code) {
+      removeHsnCode(code);
+      const res = addHsnCode(nextCode);
+      if (!res?.ok) {
+        addHsnCode(code);
+        toast(res?.error || 'Duplicate HSN', 'error');
+        setHsnList(getHsnMaster());
+        return;
+      }
+      setHsnList(res.list);
+    }
+    setHsnRate(nextCode, rateNum);
     try { syncMasterDataToServer(); } catch (e) {}
-    toast(`Updated to ${t}`, 'success');
+    toast(`HSN ${nextCode} @ ${rateNum}% saved`, 'success');
   };
 
   const copyHsn = async (code) => {
@@ -365,6 +400,41 @@ export default function CostCentersView() {
                 Cancel
               </button>
             )}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              title="Rename random ids (cc_xxxx) to sequential CC-001, CC-002…"
+              onClick={async () => {
+                const random = (list || []).filter(c => !/^CC-\d+$/i.test(String(c.id || '')));
+                if (!random.length) { toast('All cost centres already use CC-### ids', 'info'); return; }
+                const ok = await confirmAction({
+                  title: 'Normalize cost centre IDs?',
+                  message: random.length + ' centre(s) have non-sequential ids (e.g. cc_mucl…). They will be renamed to CC-###. Names and parents stay the same. Existing documents keep the old id in history until re-saved.',
+                  confirmLabel: 'Normalize',
+                  tone: 'warning',
+                });
+                if (!ok) return;
+                let max = 0;
+                for (const c of list || []) {
+                  const m = String(c.id || '').match(/^CC-(\d+)$/i);
+                  if (m) max = Math.max(max, parseInt(m[1], 10));
+                }
+                for (const c of random) {
+                  max += 1;
+                  const newId = 'CC-' + String(max).padStart(3, '0');
+                  try {
+                    await saveCostCenter({ id: newId, name: c.name, parentId: c.parentId || null, active: c.active !== false });
+                    try { await deleteCostCenter(c.id); } catch (_) {}
+                  } catch (e) {
+                    toast(e.message || 'Failed on ' + c.name, 'error');
+                  }
+                }
+                load();
+                toast('Cost centre IDs normalized to CC-###', 'success');
+              }}
+            >
+              Normalize IDs
+            </button>
           </div>
           <div className="table-responsive" style={tableWrap}>
             <table className="data-table" style={tableFull}>
@@ -433,12 +503,15 @@ export default function CostCentersView() {
               <tbody>
                 {filteredHsn.map(code => {
                   const info = (() => {
-                    try {
-                      const s = suggestGstRate(code);
-                      if (s && (s.label || s.rate != null)) return s;
-                    } catch { /* */ }
+                    const custom = getHsnRate(code);
+                    let s = null;
+                    try { s = suggestGstRate(code); } catch { /* */ }
                     const isService = /^99/.test(String(code));
-                    return { label: isService ? 'Service (SAC)' : 'Goods (HSN)', rate: null, kind: isService ? 'service' : 'goods' };
+                    return {
+                      label: (s && s.label) || (isService ? 'Service (SAC)' : 'Goods (HSN)'),
+                      rate: custom != null ? custom : (s && s.rate != null ? s.rate : null),
+                      kind: isService ? 'service' : 'goods',
+                    };
                   })();
                   return (
                     <tr key={code}>
