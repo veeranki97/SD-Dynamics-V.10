@@ -237,17 +237,21 @@ export const saveBill = async (bill, { overwrite = false, force = false } = {}) 
   }
   const saved = await apiFetch(`${API}/bills${qs}`, { method: 'POST', body: JSON.stringify(bill) });
   try {
-    await logActivity({
-      entityType: 'invoice',
-      entityId: bill?.invoiceNumber || bill?.id || saved?.id,
-      action: overwrite ? 'update' : 'create',
-      diff: {
-        invoiceNumber: bill?.invoiceNumber,
-        totalAmount: bill?.totalAmount,
-        status: bill?.status,
-        invoiceType: bill?.invoiceType || bill?.data?.invoiceType,
-      },
-    });
+    {
+      const st = String(bill?.status || '').toLowerCase();
+      const isCancel = st === 'cancelled' || st === 'canceled';
+      await logActivity({
+        entityType: 'invoice',
+        entityId: bill?.invoiceNumber || bill?.id || saved?.id,
+        action: isCancel ? 'cancel' : (overwrite ? 'update' : 'create'),
+        diff: {
+          invoiceNumber: bill?.invoiceNumber,
+          totalAmount: bill?.totalAmount,
+          status: bill?.status,
+          invoiceType: bill?.invoiceType || bill?.data?.invoiceType,
+        },
+      });
+    }
   } catch { /* ignore */ }
   return saved;
 };
@@ -537,17 +541,29 @@ export const saveReceipt = async (receipt) => {
   if (res.id) receipt.id = res.id;
   try {
     const amt = Number(receipt.amount ?? receipt.paidAmount ?? 0) || 0;
-    await logActivity({
-      entityType: 'receipt',
-      entityId: receipt?.receiptNumber || receipt?.id || res?.id,
-      action: hadId ? 'update' : 'payment',
-      diff: {
-        amount: amt,
-        status: receipt?.status,
-        againstInvoice: receipt?.againstInvoice || receipt?.againstInvoiceId || receipt?.invoiceId,
-        partyName: receipt?.partyName || receipt?.clientName || receipt?.vendorName,
-      },
-    });
+    {
+      const recNo =
+        receipt?.receiptNumber ||
+        receipt?.receiptNo ||
+        res?.receiptNumber ||
+        res?.receiptNo ||
+        null;
+      const entityId = recNo || receipt?.id || res?.id;
+      await logActivity({
+        entityType: 'receipt',
+        entityId,
+        action: hadId ? 'update' : 'payment',
+        diff: {
+          amount: amt,
+          status: receipt?.status,
+          receiptNumber: recNo || undefined,
+          receiptNo: recNo || undefined,
+          receiptId: receipt?.id || res?.id,
+          againstInvoice: receipt?.againstInvoice || receipt?.againstInvoiceId || receipt?.invoiceId,
+          partyName: receipt?.partyName || receipt?.clientName || receipt?.vendorName,
+        },
+      });
+    }
   } catch { /* ignore */ }
   return receipt;
 };

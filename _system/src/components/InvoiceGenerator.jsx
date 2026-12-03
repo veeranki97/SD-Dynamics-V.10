@@ -3929,10 +3929,15 @@ const printInvoiceViaIframe = async () => {
             <button type="button" className="btn btn-secondary" style={{ borderColor: '#b91c1c', color: '#b91c1c' }}
               title="Mark this invoice cancelled (GST-safe). Line edits on locked invoices are not allowed — cancel then create a fresh document if needed."
               onClick={async () => {
+                const base = editingBill || {};
+                const paid = Number(base.paidAmount || base.paid || 0) || 0;
+                if (paid > 0.009) {
+                  toast('Cannot cancel: this invoice has payments recorded (₹' + paid.toLocaleString('en-IN') + '). Reverse/unpay receipts first, then cancel.', 'error');
+                  return;
+                }
                 const ok = window.confirm('Cancel this invoice? It will be marked Cancelled and kept for GST audit. Invoice number is retained.');
                 if (!ok) return;
                 try {
-                  const base = editingBill || {};
                   const updated = {
                     ...base,
                     status: 'cancelled',

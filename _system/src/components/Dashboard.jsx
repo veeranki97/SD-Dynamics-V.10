@@ -120,6 +120,11 @@ function ReceiptModal({ target, onClose }) {
       toast('Already cancelled', 'info');
       return;
     }
+    const paid = Number(bill.paidAmount || bill.paid || 0) || 0;
+    if (paid > 0.009) {
+      toast('Cannot cancel: invoice has payments (₹' + paid.toLocaleString('en-IN') + '). Reverse receipts first.', 'error');
+      return;
+    }
     const ok = await confirmAction({
       title: 'Cancel this invoice?',
       message: `Invoice ${bill.invoiceNumber} will be marked Cancelled (kept for audit; not deleted).`,
@@ -644,6 +649,11 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
       toast('Invoice is already cancelled', 'info');
       return;
     }
+    const paid = Number(bill.paidAmount || bill.paid || 0) || 0;
+    if (paid > 0.009) {
+      toast('Cannot cancel: invoice has payments (₹' + paid.toLocaleString('en-IN') + '). Reverse receipts first.', 'error');
+      return;
+    }
     const ok = await confirmAction({
       title: 'Cancel this invoice?',
       message: `Invoice ${bill.invoiceNumber} will be marked Cancelled (kept for GST audit). Numbers are never reused. Stock will be restored for linked products.`,
@@ -982,6 +992,11 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
       return; // avoid second "Marked as unpaid" toast below
 
 } else if (newStatus === 'cancelled') {
+      const paid = Number(bill.paidAmount || bill.paid || 0) || 0;
+      if (paid > 0.009) {
+        toast('Cannot cancel: invoice has payments (₹' + paid.toLocaleString('en-IN') + '). Reverse receipts first.', 'error');
+        return;
+      }
       const proceed = await confirmAction({
         title: 'Cancel this invoice?',
         message: 'Invoice will be marked Cancelled (kept for audit).',
@@ -1273,7 +1288,13 @@ const openPaymentModal = (bill) => {
     })) return;
     setBulkBusy(true);
     try {
-      const results = await Promise.allSettled(sel.map(b => saveBill({ ...b, status: 'cancelled', cancelledAt: new Date().toISOString() }, { overwrite: true })));
+      const paidOnes = sel.filter(b => (Number(b.paidAmount || b.paid || 0) || 0) > 0.009);
+      if (paidOnes.length) {
+        toast(paidOnes.length + ' invoice(s) have payments and were skipped. Reverse receipts before cancel.', 'warning');
+      }
+      const toCancel = sel.filter(b => (Number(b.paidAmount || b.paid || 0) || 0) <= 0.009);
+      if (!toCancel.length) return;
+      const results = await Promise.allSettled(toCancel.map(b => saveBill({ ...b, status: 'cancelled', cancelledAt: new Date().toISOString() }, { overwrite: true })));
       const failed = results.filter(r => r.status === 'rejected').length;
       if (failed > 0) toast(`${sel.length - failed} deleted, ${failed} failed`, 'warning');
       else toast(`Deleted ${sel.length} invoice${sel.length !== 1 ? 's' : ''}`, 'success');

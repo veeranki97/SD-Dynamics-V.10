@@ -32,6 +32,26 @@ function absoluteTime(iso) {
   return Number.isNaN(date.getTime()) ? String(iso) : date.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+/** Prefer human voucher (REC/SD/…) over internal pay_/bill_ ids. */
+function displayEntityId(row) {
+  const diff = row?.diff || {};
+  const candidates = [
+    diff.receiptNumber,
+    diff.receiptNo,
+    diff.invoiceNumber,
+    row?.entityId,
+  ];
+  for (const c of candidates) {
+    const s = String(c || '').trim();
+    if (s && /^(REC|SD|INV|TI|PI|QUO|CN|DC|PUR|EXP|PO|WO)\//i.test(s)) return s;
+  }
+  for (const c of candidates) {
+    const s = String(c || '').trim();
+    if (s && !/^pay_/i.test(s) && !/^rcpt_/i.test(s)) return s;
+  }
+  return String(row?.entityId || '').trim();
+}
+
 function formatMoney(value) {
   const amount = Number(value);
   return Number.isFinite(amount)
@@ -43,6 +63,8 @@ function normalizedAction(row) {
   const action = String(row?.action || '').toLowerCase();
   const diffStatus = String(row?.diff?.status || '').toLowerCase();
   if (['cancel', 'delete', 'soft_delete'].includes(action)) return 'cancel';
+  // Legacy: cancel was saved as update/edit with status cancelled
+  if (diffStatus === 'cancelled' || diffStatus === 'canceled') return 'cancel';
   if (['payment', 'payment_partial', 'record_payment', 'payment_paid', 'mark_paid', 'status_paid'].includes(action)) return 'payment';
   if (action === 'status_partial' || action === 'status_unpaid') return 'status';
   if (action === 'create') return 'create';
@@ -76,9 +98,10 @@ function actionTone(row) {
 function phraseFor(row) {
   const action = String(row.action || '').toLowerCase();
   const type = String(row.entityType || 'record').replace(/^bill$/i, 'invoice');
-  const id = row.entityId || '';
+  const id = displayEntityId(row);
   const who = row.user && row.user !== 'local' && row.user !== 'server' ? row.user : 'You';
   const diff = row.diff || {};
+  const diffStatus = String(diff.status || '').toLowerCase();
   const amt = diff.amount != null ? Number(diff.amount) : null;
   const amtStr = amt != null && Number.isFinite(amt) ? ` ${formatMoney(amt)}` : '';
   const reference = `${type}${id ? ` ${id}` : ''}`;
@@ -91,13 +114,14 @@ function phraseFor(row) {
   if (action === 'status_paid') return `${who} marked ${reference} paid`;
   if (action === 'status_partial') return `${who} marked ${reference} partially paid`;
   if (action === 'status_unpaid') return `${who} marked ${reference} unpaid`;
-  if (action === 'cancel' || action === 'delete' || action === 'soft_delete') return `${who} cancelled ${reference}`;
+  if (action === 'cancel' || action === 'delete' || action === 'soft_delete' || diffStatus === 'cancelled' || diffStatus === 'canceled') return `${who} cancelled ${reference}`;
   if (action === 'open' || action === 'view') return `${who} opened ${reference}`;
   if ((action === 'update' || action === 'save') && (diff.paidAmount != null || diff.payments != null) && diff.status) {
     const status = String(diff.status).toLowerCase();
     if (status === 'paid') return `${who} recorded payment${amtStr} and marked ${reference} paid`;
     if (status === 'partial') return `${who} recorded payment${amtStr} on ${reference}`;
   }
+  if ((action === 'update' || action === 'save') && (diffStatus === 'cancelled' || diffStatus === 'canceled')) return `${who} cancelled ${reference}`;
   if (action === 'update' || action === 'save') return `${who} edited ${reference}`;
   return `${who} ${action.replace(/[_-]+/g, ' ') || 'updated'} ${reference}`.trim();
 }
@@ -362,7 +386,7 @@ export default function ActivityLogView() {
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginTop: 9 }}>
-                        <div style={{ ...mutedStyle, fontSize: 12 }}>User: <strong style={{ color: 'var(--text-primary, inherit)', fontWeight: 650 }}>{row.user && row.user !== 'local' && row.user !== 'server' ? row.user : 'Not recorded'}</strong>{row.entityId ? <span> · Ref: <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>{row.entityId}</span></span> : null}</div>
+                        <div style={{ ...mutedStyle, fontSize: 12 }}>User: <strong style={{ color: 'var(--text-primary, inherit)', fontWeight: 650 }}>{row.user && row.user !== 'local' && row.user !== 'server' ? row.user : 'Not recorded'}</strong>{(displayEntityId(row) || row.entityId) ? <span> · Ref: <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>{displayEntityId(row) || row.entityId}</span></span> : null}</div>
                         {(details.length > 0 || row.file) && <button type="button" className="btn btn-secondary" style={{ padding: '4px 9px', fontSize: 11 }} aria-expanded={isExpanded} onClick={() => setExpanded(previous => ({ ...previous, [rowKey]: !previous[rowKey] }))}>{isExpanded ? 'Hide details −' : 'View details +'}</button>}
                       </div>
                       {isExpanded && <div style={{ marginTop: 12, padding: 12, borderRadius: 10, background: 'var(--subtle-bg, rgba(100,116,139,.07))', border: '1px solid var(--border-color, rgba(100,116,139,.15))' }}>

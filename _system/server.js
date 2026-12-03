@@ -27,7 +27,6 @@ import {
   registerGlMetaRoutes,
   afterTaxInvoiceSaved,
   afterBillDeleted,
-  afterBillDeleted,
   afterReceiptSaved,
   afterExpenseSaved,
   afterPurchaseSaved,
@@ -818,6 +817,16 @@ app.post('/api/bills', (req, res) => {
     String(bill.status || '').toLowerCase() === 'cancelled'
     && beforeBill
     && String(beforeBill.status || '').toLowerCase() !== 'cancelled';
+  if (becomingCancelled) {
+    const paid = Number(beforeBill.paidAmount || beforeBill.paid || bill.paidAmount || 0) || 0;
+    if (paid > 0.009) {
+      return res.status(400).json({
+        error: 'Cannot cancel invoice with recorded payments (₹' + paid.toFixed(2) + '). Reverse receipts / mark unpaid first.',
+        code: 'cancel-has-payments',
+        paidAmount: paid,
+      });
+    }
+  }
   if (String(bill.status || '').toLowerCase() === 'cancelled' && beforeBill) {
     bill = { ...beforeBill, ...bill, status: 'cancelled', cancelledAt: bill.cancelledAt || new Date().toISOString() };
   }
