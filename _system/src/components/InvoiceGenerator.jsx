@@ -3925,6 +3925,31 @@ const printInvoiceViaIframe = async () => {
               <Pencil size={18} /> Edit
             </button>
           ) : null}
+          {editingBill && String(editingBill.status || details?.status || '').toLowerCase() !== 'cancelled' ? (
+            <button type="button" className="btn btn-secondary" style={{ borderColor: '#b91c1c', color: '#b91c1c' }}
+              title="Mark this invoice cancelled (GST-safe). Line edits on locked invoices are not allowed — cancel then create a fresh document if needed."
+              onClick={async () => {
+                const ok = window.confirm('Cancel this invoice? It will be marked Cancelled and kept for GST audit. Invoice number is retained.');
+                if (!ok) return;
+                try {
+                  const base = editingBill || {};
+                  const updated = {
+                    ...base,
+                    status: 'cancelled',
+                    cancelledAt: new Date().toISOString(),
+                    data: base.data ? { ...base.data } : base.data,
+                  };
+                  await saveBill(updated, { overwrite: true });
+                  toast('Invoice cancelled (GST-safe). Number retained.', 'success');
+                  setFormLocked(true);
+                  try { if (typeof onBack === 'function') onBack(); } catch (_) {}
+                } catch (e) {
+                  toast(e?.message || 'Cancel failed', 'error');
+                }
+              }}>
+              Cancel invoice
+            </button>
+          ) : null}
           <button className="btn btn-primary" onClick={async () => {
             if (formLocked) { toast('Click Edit first to change a saved invoice', 'warning'); return; }
             const problem = validateForSave();

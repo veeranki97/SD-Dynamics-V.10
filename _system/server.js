@@ -2304,8 +2304,18 @@ globalThis.__sdEnforceAppLock = function sdEnforceAppLock(req, res, next) {
 app.post('/api/app-lock/logout', (req, res) => {
   const token = readSessionToken(req);
   if (token) SD_SESSIONS.delete(token);
+  // Rotate signing secret so durable sd1.* tokens cannot be reused after logout
+  try {
+    const meta = readJSON(META_PATH, {}) || {};
+    meta.sessionSecret = crypto.randomBytes(32).toString('hex');
+    meta.sessionRotatedAt = new Date().toISOString();
+    writeJSON(META_PATH, meta);
+    SD_SESSIONS.clear();
+  } catch (e) {
+    console.warn('[session] rotate on logout', e.message);
+  }
   res.setHeader('Set-Cookie', 'sd_session=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly');
-  res.json({ ok: true, note: 'PIN is a screen lock only. Data files are not encrypted.' });
+  res.json({ ok: true, note: 'PIN is a screen lock only. Data files are not encrypted. Session revoked.' });
 });
 
 app.get('/api/meta/:key', (req, res) => {

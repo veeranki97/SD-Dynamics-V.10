@@ -279,7 +279,21 @@ export const TDS_TCS_THRESHOLD = 5_000_000;
 
 // Sum of an array of numbers, coercing safely.
 const sum = (arr) => arr.reduce((s, n) => s + (Number(n) || 0), 0);
-const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+/** Money helpers — integer paise to reduce 1.005 float drift */
+export function toPaise(n) {
+  const x = Number(n);
+  if (!Number.isFinite(x)) return 0;
+  return Math.round((x + Number.EPSILON) * 100);
+}
+export function fromPaise(p) {
+  return (Number(p) || 0) / 100;
+}
+export function roundMoney(n) {
+  return fromPaise(toPaise(n));
+}
+
+const r2 = (n) => roundMoney(n);
 
 /** Strip ₹ / commas / Indian grouping and round to 2 dp. */
 export function parseMoney(v) {

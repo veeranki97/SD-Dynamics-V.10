@@ -2377,19 +2377,17 @@ const openPaymentModal = (bill) => {
                           { label: 'Duplicate', onClick: () => onDuplicate?.(bill) },
                           (bill.invoiceType === 'proforma' || bill.invoiceType === 'quotation' || bill.invoiceType === 'delivery-challan'
                             || String(bill.invoiceType||'').includes('proforma') || String(bill.invoiceType||'').includes('quot')
-                            || String(bill.invoiceType||'').includes('challan'))
+                            || String(bill.invoiceType||'').includes('challan') || String(bill.invoiceType||'').includes('estimate'))
                             && (bill.status || '') !== 'cancelled'
                             && (bill.status || '') !== 'converted'
                             && !bill.convertedToInvoiceId
                             && !bill.data?.convertedLocked
-                            && (!(String(bill.invoiceType||'').includes('quot')) || String(bill.status||'').toLowerCase() === 'accepted')
                             ? { label: 'Convert to Tax Invoice', onClick: () => onConvert?.(bill, 'tax-invoice') } : null,
-                          (bill.invoiceType === 'quotation' || String(bill.invoiceType||'').includes('quot'))
+                          (bill.invoiceType === 'quotation' || String(bill.invoiceType||'').includes('quot') || String(bill.invoiceType||'').includes('estimate'))
                             && (bill.status || '') !== 'cancelled'
                             && (bill.status || '') !== 'converted'
                             && !bill.convertedToInvoiceId
                             && !bill.data?.convertedLocked
-                            && String(bill.status||'').toLowerCase() === 'accepted'
                             ? { label: 'Convert to Proforma', onClick: () => onConvert?.(bill, 'proforma') } : null,
                           (bill.invoiceType === 'quotation' || bill.invoiceType === 'proforma'
                             || String(bill.invoiceType||'').includes('quot') || String(bill.invoiceType||'').includes('proforma'))
@@ -2421,7 +2419,18 @@ const openPaymentModal = (bill) => {
                               }
                             } catch (e) { toast(e.message || 'Could not create task', 'error'); }
                           } },
-                          { label: 'Cancel', onClick: () => handleDelete(bill), danger: true },
+                          (String(bill.invoiceType||'').includes('quot') || String(bill.invoiceType||'').includes('estimate'))
+                            && String(bill.status||'').toLowerCase() !== 'accepted'
+                            && String(bill.status||'').toLowerCase() !== 'cancelled'
+                            && String(bill.status||'').toLowerCase() !== 'converted'
+                            ? { label: 'Mark as Accepted', onClick: async () => {
+                                try {
+                                  await saveBill({ ...bill, status: 'accepted' }, { overwrite: true });
+                                  toast('Quotation marked Accepted', 'success');
+                                  loadBills();
+                                } catch (e) { toast(e.message || 'Failed', 'error'); }
+                              } } : null,
+                          { label: 'Cancel invoice', onClick: () => handleDelete(bill), danger: true },
                         ].filter(Boolean)} />
                       </td>}
                     </tr>

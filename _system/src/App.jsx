@@ -592,7 +592,7 @@ function App() {
     { id: 'budgets', icon: Target, label: 'Budgets', module: 'reports', group: 'Accounting' },
     { id: 'servicerev', icon: BarChart3, label: 'Service Revenue', module: 'reports', group: 'Accounting' },
     { id: 'reports', icon: BarChart3, label: 'Reports', module: 'reports', group: 'Tax & Compliance' },
-    { id: 'dataexport', icon: Download, label: 'Data export', module: 'reports', group: 'Tax & Compliance' },
+    // Data export lives under Reports (avoid duplicate sidebar entry)
     { id: 'filing', icon: BookOpen, label: 'GST Returns', module: 'gstReturns', group: 'Tax & Compliance' },
     { id: 'incometax', icon: Calculator, label: 'Income Tax', module: 'incomeTax', group: 'Tax & Compliance' },
     { id: 'hrm', icon: Users, label: 'HRMS', module: 'dashboard', group: 'HR & Payroll' },
