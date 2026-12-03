@@ -6,6 +6,7 @@ import { getAllBills, getAllExpenses, getProfile, getAllWorkOrders } from '../st
 import { formatCurrency, getFYOptions, belongsToProfile } from '../utils';
 import { toast } from './Toast';
 import { downloadCsv } from '../utils/exportData';
+const escHtml = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 import AuditReportView from './AuditReportView';
 import { isRevenueDocument, isCreditNote, isReceivableDocument, revenueSignedAmount, revenueSignedTaxable, revenueSignedTax } from '../utils/revenueFilter';
 
@@ -781,7 +782,7 @@ export default function ReportsView() {
           if (!w) { toast('Pop-up blocked', 'warning'); return; }
           const th = monthKeys.map(k => `<th style="padding:4px;border:1px solid #333;font-size:10px">${k.label}</th>`).join('');
           const body = rows.map(p => `<tr>
-            <td style="padding:4px;border:1px solid #333;text-align:left">${p.name}</td>
+            <td style="padding:4px;border:1px solid #333;text-align:left">${escHtml(p.name)}</td>
             <td style="padding:4px;border:1px solid #333;text-align:right">${p.earlier.toFixed(2)}</td>
             ${monthKeys.map(k => `<td style="padding:4px;border:1px solid #333;text-align:right">${(p.months[`${k.y}-${k.m}`]||0).toFixed(2)}</td>`).join('')}
             <td style="padding:4px;border:1px solid #333;text-align:right;font-weight:700">${p.total.toFixed(2)}</td>

@@ -152,15 +152,23 @@ export function createGlEngine(deps) {
   function assertBalanced(lines) {
     let dr = 0;
     let cr = 0;
-    for (const e of lines) {
-      dr += toPaise(e.debit);
-      cr += toPaise(e.credit);
+    for (const e of lines || []) {
+      const d = Math.round((Number(e.debit) || 0) * 100);
+      const c = Math.round((Number(e.credit) || 0) * 100);
+      if (d < 0 || c < 0) {
+        const err = new Error('GL line amounts must not be negative');
+        err.code = 'gl-negative-amount';
+        throw err;
+      }
+      dr += d;
+      cr += c;
     }
-    if (Math.abs(dr - cr) > 1) {
+    // Exact paise balance — no silent 1-paise tolerance
+    if (dr !== cr) {
       const err = new Error(
-        'Unbalanced journal: Dr ' + fromPaise(dr).toFixed(2) + ' vs Cr ' + fromPaise(cr).toFixed(2)
+        'Unbalanced journal: Dr ' + (dr / 100).toFixed(2) + ' Cr ' + (cr / 100).toFixed(2)
       );
-      err.code = 'UNBALANCED';
+      err.code = 'gl-unbalanced';
       err.debitPaise = dr;
       err.creditPaise = cr;
       throw err;
@@ -265,18 +273,57 @@ export function createGlEngine(deps) {
     const lineHash = hashGlLines(lines);
     const priors = priorActivePosts(payload.sourceType, payload.sourceId);
 
-    // SAME normalised lines already posted → skip (no reverse spam on re-save)
+    function backfillDims(j) {
+      if (!j) return j;
+      let headerWo = payload.workOrderId || payload.woNumber || payload.workOrderNo || null;
+      let headerSite = payload.site || null;
+      let headerCc = payload.costCenterId || null;
+      let headerParty = payload.party || null;
+      if (!headerWo) {
+        for (const e of lines) {
+          if (e.workOrderId) { headerWo = e.workOrderId; break; }
+        }
+      }
+      if (!headerWo && !headerSite && !headerCc && !headerParty) return j;
+      const needHeader =
+        (headerWo && !j.workOrderId) ||
+        (headerSite && !j.site) ||
+        (headerCc && !j.costCenterId) ||
+        (headerParty && !j.party);
+      const needLines = (j.entries || []).some((e) => headerWo && !e.workOrderId);
+      if (!needHeader && !needLines) return j;
+      const entries = (j.entries || []).map((e) => ({
+        ...e,
+        workOrderId: e.workOrderId || headerWo || null,
+        site: e.site || headerSite || null,
+        costCenterId: e.costCenterId || headerCc || null,
+      }));
+      const patched = {
+        ...j,
+        workOrderId: j.workOrderId || headerWo || null,
+        woNumber: j.woNumber || payload.woNumber || payload.workOrderNo || null,
+        site: j.site || headerSite || null,
+        costCenterId: j.costCenterId || headerCc || null,
+        party: j.party || headerParty || null,
+        entries,
+        lineHash: lineHash,
+        updatedAt: new Date().toISOString(),
+      };
+      try { deps.saveJournal(patched); } catch (_) { return j; }
+      return patched;
+    }
+
     const identical = priors.find((p) => p.lineHash && p.lineHash === lineHash);
     if (identical) {
+      const j = backfillDims(identical);
       return {
         ok: true,
         skipped: true,
         reason: 'unchanged',
-        journal: identical,
+        journal: j,
         reversedPrior: [],
       };
     }
-    // Also compare live lines if older posts lack lineHash
     if (!identical && priors.length) {
       const sameLive = priors.find((p) => {
         try {
@@ -287,15 +334,12 @@ export function createGlEngine(deps) {
         }
       });
       if (sameLive) {
-        // Backfill hash on existing post for next time
-        try {
-          deps.saveJournal({ ...sameLive, lineHash: lineHash, updatedAt: new Date().toISOString() });
-        } catch (_) { /* */ }
+        const j = backfillDims(sameLive);
         return {
           ok: true,
           skipped: true,
           reason: 'unchanged',
-          journal: sameLive,
+          journal: j,
           reversedPrior: [],
         };
       }
@@ -314,10 +358,16 @@ export function createGlEngine(deps) {
 
     const now = new Date().toISOString();
     const id =
-      'jnl_gl_' +
-      String(payload.sourceType).replace(/[^a-z0-9_]/gi, '_') +
-      '_' +
-      String(payload.sourceId).replace(/[^a-z0-9_-]/gi, '_').slice(0, 48);
+      ('jnl_gl_' +
+      String(payload.sourceType || 'doc').replace(/[^a-z0-9]/gi, '').slice(0, 12) + '_' +
+      // stable short hash of sourceId — avoids INV/2026/1 vs INV_2026_1 collisions
+      (function (sid) {
+        let h = 0;
+        const s = String(sid || '');
+        for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+        return (h >>> 0).toString(36);
+      })(payload.sourceId) + '_' +
+      String(payload.sourceId).replace(/[^a-z0-9_-]/gi, '_').slice(0, 24));
 
     // Stable id per source — overwrite only the active batch file when needed;
     // reversals use separate jnl_rev_* ids from reverseJournal.
@@ -337,6 +387,18 @@ export function createGlEngine(deps) {
       };
     });
 
+    // Header dimensions: prefer explicit payload, else first line that has them
+    let headerWo = payload.workOrderId || payload.woNumber || payload.workOrderNo || null;
+    let headerSite = payload.site || null;
+    let headerCc = payload.costCenterId || null;
+    if (!headerWo || !headerSite || !headerCc) {
+      for (const e of labelled) {
+        if (!headerWo && e.workOrderId) headerWo = e.workOrderId;
+        if (!headerSite && e.site) headerSite = e.site;
+        if (!headerCc && e.costCenterId) headerCc = e.costCenterId;
+        if (headerWo && headerSite && headerCc) break;
+      }
+    }
     const journal = {
       id: id + (reversedIds.length ? '_' + Date.now().toString(36) : ''),
       date,
@@ -347,6 +409,11 @@ export function createGlEngine(deps) {
       refId: payload.refId || String(payload.sourceId),
       refLabel: payload.refLabel || null,
       companyId: payload.companyId || 'default',
+      workOrderId: headerWo || null,
+      woNumber: payload.woNumber || payload.workOrderNo || null,
+      site: headerSite || null,
+      costCenterId: headerCc || null,
+      party: payload.party || null,
       entries: labelled,
       lineHash: lineHash,
       glEngine: true,

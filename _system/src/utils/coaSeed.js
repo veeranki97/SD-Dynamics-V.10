@@ -26,6 +26,9 @@ export const COA_SEED = [
   { id: 'acc_2210', code: '2210', name: 'Output CGST', parentId: 'acc_2200', type: 'liability', accountType: 'tax', isGroup: false, isSystem: true },
   { id: 'acc_2220', code: '2220', name: 'Output SGST', parentId: 'acc_2200', type: 'liability', accountType: 'tax', isGroup: false, isSystem: true },
   { id: 'acc_2230', code: '2230', name: 'Output IGST', parentId: 'acc_2200', type: 'liability', accountType: 'tax', isGroup: false, isSystem: true },
+  { id: 'acc_2240', code: '2240', name: 'Output UTGST', parentId: 'acc_2200', type: 'liability', accountType: 'tax', isGroup: false, isSystem: true },
+  { id: 'acc_2250', code: '2250', name: 'Output Cess', parentId: 'acc_2200', type: 'liability', accountType: 'tax', isGroup: false, isSystem: true },
+  { id: 'acc_2260', code: '2260', name: 'TCS Payable', parentId: 'acc_2200', type: 'liability', accountType: 'tax', isGroup: false, isSystem: true },
   { id: 'acc_2240', code: '2240', name: 'TDS Payable', parentId: 'acc_2200', type: 'liability', accountType: 'tax', isGroup: false, isSystem: true },
   { id: 'acc_2250', code: '2250', name: 'TCS Payable', parentId: 'acc_2200', type: 'liability', accountType: 'tax', isGroup: false, isSystem: true },
   { id: 'acc_2300', code: '2300', name: 'Advances from Customers', parentId: 'acc_2000', type: 'liability', accountType: 'advance', isGroup: false, isSystem: true },
@@ -58,6 +61,9 @@ export const DEFAULT_GL_MAP = {
   outputCgst: 'acc_2210',
   outputSgst: 'acc_2220',
   outputIgst: 'acc_2230',
+  outputUtgst: 'acc_2240',
+  outputCess: 'acc_2250',
+  tcsPayable: 'acc_2260',
   inputCgst: 'acc_1410',
   inputSgst: 'acc_1420',
   inputIgst: 'acc_1430',
@@ -104,4 +110,28 @@ export function findAccount(accounts, ref) {
     accounts.find((a) => String(a.name).toLowerCase() === s.toLowerCase()) ||
     null
   );
+}
+
+/**
+ * Upsert any system CoA rows missing by id (UTGST/Cess/TCS after upgrades).
+ * Idempotent; does not remove or rename user accounts.
+ */
+export function ensureMissingSystemAccounts(deps) {
+  const existing = (deps.listAccounts && deps.listAccounts()) || [];
+  const have = new Set(existing.map((a) => a && a.id).filter(Boolean));
+  const now = new Date().toISOString();
+  let added = 0;
+  for (const row of COA_SEED) {
+    if (!row.isSystem) continue;
+    if (have.has(row.id)) continue;
+    deps.upsertAccount({
+      ...row,
+      isActive: true,
+      companyId: 'default',
+      updatedAt: now,
+      createdAt: now,
+    });
+    added++;
+  }
+  return { added, total: existing.length + added };
 }

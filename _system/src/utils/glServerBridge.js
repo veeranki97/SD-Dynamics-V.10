@@ -20,7 +20,7 @@
  */
 
 import path from 'path';
-import { ensureCoaSeeded, COA_SEED } from './coaSeed.js';
+import { ensureCoaSeeded, ensureMissingSystemAccounts, COA_SEED } from './coaSeed.js';
 import { createGlEngine } from './glPosting.js';
 import {
   linesTaxInvoice,
@@ -100,6 +100,12 @@ export function ensureCoaOnBoot(ctx) {
       listAccounts: ctx.listAccounts,
       upsertAccount: ctx.upsertAccount,
     });
+    try {
+      ensureMissingSystemAccounts({
+        listAccounts: ctx.listAccounts,
+        upsertAccount: ctx.upsertAccount,
+      });
+    } catch (e2) { console.warn('[gl] ensureMissingSystemAccounts', e2.message); }
     if (result.seeded) console.log('[gl] CoA seeded', result.count, 'accounts');
     else console.log('[gl] CoA present', result.count, 'accounts');
   } catch (e) {
@@ -203,6 +209,14 @@ export function afterTaxInvoiceSaved(ctx, bill) {
   if (!lines) return { skipped: true };
   const invNo = bill.invoiceNumber || bill.id;
   const party = bill.clientName || bill.data?.client?.name || '';
+  const wo =
+    bill.workOrderId ||
+    bill.data?.workOrderId ||
+    bill.data?.details?.workOrderId ||
+    bill.woNumber ||
+    bill.data?.details?.woNumber ||
+    null;
+  const site = bill.site || bill.data?.site || bill.data?.details?.site || null;
   return safePost(ctx, {
     sourceType: 'tax_invoice',
     sourceId: sourceId,
@@ -210,6 +224,10 @@ export function afterTaxInvoiceSaved(ctx, bill) {
     refLabel: invNo,
     date: bill.invoiceDate || bill.data?.details?.invoiceDate || new Date().toISOString().slice(0, 10),
     narration: 'Tax invoice ' + invNo + (party ? ' — ' + party : ''),
+    workOrderId: wo,
+    site: site,
+    costCenterId: bill.costCenterId || bill.data?.costCenterId || null,
+    party: party || null,
     lines,
   });
 }
@@ -234,6 +252,18 @@ export function afterReceiptSaved(ctx, receipt, bill) {
     recNo +
     (invNo ? ' against ' + invNo : '') +
     (party ? ' — ' + party : '');
+  const wo =
+    receipt.workOrderId ||
+    bill?.workOrderId ||
+    bill?.data?.workOrderId ||
+    bill?.data?.details?.workOrderId ||
+    null;
+  // Ensure receipt lines inherit WO when bill has it
+  const linesWithWo = (lines || []).map((l) => ({
+    ...l,
+    workOrderId: l.workOrderId || wo || null,
+    site: l.site || bill?.site || receipt.site || null,
+  }));
   return safePost(ctx, {
     sourceType: 'receipt',
     sourceId: sourceId,
@@ -241,7 +271,10 @@ export function afterReceiptSaved(ctx, receipt, bill) {
     refLabel: recNo,
     date: receipt.date || receipt.paymentDate || new Date().toISOString().slice(0, 10),
     narration: narr,
-    lines,
+    workOrderId: wo,
+    site: bill?.site || receipt.site || null,
+    party: party || null,
+    lines: linesWithWo,
   });
 }
 
@@ -270,6 +303,9 @@ export function afterExpenseSaved(ctx, exp) {
     refLabel: expLabel,
     date: exp.date || exp.expenseDate || new Date().toISOString().slice(0, 10),
     narration: 'Expense ' + expLabel + (exp.category ? ' — ' + exp.category : ''),
+    workOrderId: exp.workOrderId || exp.woNumber || null,
+    site: exp.site || null,
+    costCenterId: exp.costCenterId || null,
     lines,
   });
 }
@@ -311,4 +347,69 @@ export function afterVendorPayment(ctx, pay) {
     narration: 'Vendor payment ' + (pay.vendorName || ''),
     lines,
   });
+}
+
+
+/**
+ * On bill delete/cancel: reverse active tax_invoice GL posts for this bill id.
+ * Prefer engine reverse over moving journal files to trash.
+ */
+export function afterBillDeleted(ctx, billId, reason = 'bill deleted') {
+  try {
+    if (!ctx?.engine?.engineEnabled?.()) return { skipped: true, reason: 'engine_off' };
+    const sid = String(billId || '').trim();
+    if (!sid) return { skipped: true, reason: 'no_id' };
+    const journals = ctx.listJournals() || [];
+    const active = journals.filter(
+      (j) =>
+        j &&
+        !j.reversedBy &&
+        !j.isReversal &&
+        String(j.sourceType || '') === 'tax_invoice' &&
+        String(j.sourceId) === sid
+    );
+    if (!active.length) {
+      // also match legacy jnl_inv_* by refId
+      const legacy = journals.filter(
+        (j) =>
+          j &&
+          !j.reversedBy &&
+          !j.isReversal &&
+          (String(j.refId) === sid || String(j.sourceId) === sid) &&
+          String(j.sourceType || j.type || '').match(/tax|invoice|sale/i)
+      );
+      if (!legacy.length) return { skipped: true, reason: 'no_journal' };
+      // Mark reversed via reverse if engine supports
+      let n = 0;
+      for (const j of legacy) {
+        try {
+          if (typeof ctx.engine.reverseJournal === 'function') {
+            ctx.engine.reverseJournal(j, reason);
+            n++;
+          }
+        } catch (e) {
+          console.warn('[gl] reverse legacy', e.message);
+        }
+      }
+      return { ok: true, reversed: n };
+    }
+    let n = 0;
+    for (const j of active) {
+      try {
+        if (typeof ctx.engine.reverseJournal === 'function') {
+          ctx.engine.reverseJournal(j, reason);
+          n++;
+        } else if (typeof ctx.engine.postDocument === 'function') {
+          // fallback: postDocument with empty prior is not enough — use reverseJournal from posting module path
+          console.warn('[gl] reverseJournal not exposed on engine');
+        }
+      } catch (e) {
+        console.warn('[gl] reverse', e.message);
+        return { ok: false, error: e.message };
+      }
+    }
+    return { ok: true, reversed: n };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
 }

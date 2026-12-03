@@ -26,6 +26,7 @@ import {
   migrateLegacyCoaIfEmptyish,
   registerGlMetaRoutes,
   afterTaxInvoiceSaved,
+  afterBillDeleted,
   afterReceiptSaved,
   afterExpenseSaved,
   afterPurchaseSaved,
@@ -154,7 +155,7 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-SD-Session');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   }
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
@@ -737,31 +738,50 @@ app.post('/api/bills', (req, res) => {
 
   const payCheck = validateBillPayments(bill);
   if (!payCheck.ok) return res.status(400).json({ error: payCheck.error, code: 'payment-exceeds-invoice' });
-  // A8: period lock — block edits in locked months
+
+  // Prefer store/SQLite when JSON mirror is off
+  let beforeBill = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
+  if (!beforeBill && typeof sqliteGet === 'function' && isSqliteReady && isSqliteReady()) {
+    try { beforeBill = sqliteGet('bills', bill.id) || null; } catch { /* */ }
+  }
+  // Period lock: block if NEW or EXISTING invoice date falls in a locked month
   try {
-    const metaPath = path.join(DATA_DIR, 'meta.json');
-    const meta = readJSON(metaPath, {}) || {};
+    const meta = readJSON(META_PATH, {}) || {};
     const locked = meta.lockedMonths || [];
-    const d = String(bill.invoiceDate || bill.date || '').slice(0, 7);
-    if (d && Array.isArray(locked) && locked.includes(d)) {
-      return res.status(403).json({
-        error: `Period ${d} is locked (GSTR filed / period close). Admin unlock required.`,
-        code: 'period-locked',
-        month: d,
-      });
+    const months = [];
+    const dNew = String(bill.invoiceDate || bill.date || bill.data?.details?.invoiceDate || '').slice(0, 7);
+    const dOld = String(beforeBill?.invoiceDate || beforeBill?.date || beforeBill?.data?.details?.invoiceDate || '').slice(0, 7);
+    if (dNew) months.push(dNew);
+    if (dOld && dOld !== dNew) months.push(dOld);
+    for (const d of months) {
+      if (d && Array.isArray(locked) && locked.includes(d)) {
+        return res.status(403).json({
+          error: `Period ${d} is locked (GSTR filed / period close). Admin unlock required.`,
+          code: 'period-locked',
+          month: d,
+        });
+      }
     }
   } catch (e) { console.warn('[period-lock]', e.message); }
+  /* period-lock-both-dates */
 
 
-  // P2: default docstatus for financial invoices
-  if (bill.docstatus == null) {
+  // P2: server-owned docstatus (client cannot unlock a submitted tax invoice)
+  {
     const t = String(bill.invoiceType || bill.data?.invoiceType || 'tax-invoice').toLowerCase();
     const nonFin = /quotation|delivery|challan|bill-of-supply|composition|proforma/.test(t);
-    bill.docstatus = nonFin ? 0 : 1;
+    if (beforeBill && isSubmitted(beforeBill)) {
+      bill.docstatus = beforeBill.docstatus != null ? beforeBill.docstatus : 1;
+    } else if (bill.docstatus == null) {
+      bill.docstatus = nonFin ? 0 : 1;
+    } else if (!nonFin && Number(bill.docstatus) === 0 && !beforeBill) {
+      // New financial invoice: always submitted unless draft flag set intentionally via nonFin type
+      bill.docstatus = 1;
+    }
   }
-  const beforeBill = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
+
   // Final (docstatus 1) = locked: only paidAmount, payments, status may change
-  if (beforeBill && isSubmitted(beforeBill) && req.query.force !== '1') {
+  if (beforeBill && isSubmitted(beforeBill)) {
     const paymentOnly = {
       ...beforeBill,
       status: bill.status,
@@ -844,10 +864,24 @@ app.post('/api/bills', (req, res) => {
   } catch { /* ignore audit failures */ };
 
   // GL spine: post tax invoice (skips QUO/PI/DC/cancelled when engine on)
+  let glWarn = null;
   try {
     const glRes = afterTaxInvoiceSaved(glCtx, bill);
-    if (glRes && glRes.ok && !glRes.skipped) console.log('[gl] tax_invoice posted', bill.invoiceNumber || bill.id);
-    else if (glRes && glRes.skipped) console.log('[gl] tax_invoice skip', glRes.reason, bill.invoiceNumber || bill.id);
+    if (glRes && glRes.ok && !glRes.skipped) {
+      console.log('[gl] tax_invoice posted', bill.invoiceNumber || bill.id);
+      bill.glStatus = 'posted';
+      bill.glError = null;
+    } else if (glRes && glRes.skipped) {
+      console.log('[gl] tax_invoice skip', glRes.reason, bill.invoiceNumber || bill.id);
+      bill.glStatus = 'skipped';
+      bill.glSkipReason = glRes.reason || null;
+    } else if (glRes && glRes.ok === false) {
+      bill.glStatus = 'failed';
+      bill.glError = glRes.error || 'GL post failed';
+      glWarn = bill.glError;
+      console.warn('[gl] tax_invoice FAILED', bill.invoiceNumber || bill.id, glWarn);
+    }
+    try { writeJSON(filePath, bill); } catch { /* keep prior write */ }
     try { postGlForBillPayments(bill); } catch (pe) { console.warn('[gl] bill payments', pe.message); }
     // PI → TI advance: if client sent advanceApplied / convertedFromPi with amount
     let adv = Number(bill.advanceApplied || bill.data?.advanceApplied || bill.data?.details?.advanceApplied || 0);
@@ -929,7 +963,7 @@ app.post('/api/bills', (req, res) => {
     console.warn('[convert] source lock failed', lockE.message);
   }
 
-  res.json({ success: true, taxWarnings });
+  res.json({ success: true, taxWarnings, glStatus: bill.glStatus || null, glWarning: glWarn || null });
 });
 
 // v1.10.31 — Data-F9.1: block deletion of a bill that's a client-credit
@@ -1024,7 +1058,8 @@ app.delete('/api/bills/:id', (req, res) => {
   };
 
   if (req.query.permanent === '1') {
-    try { fs.unlinkSync(filePath); } catch { /* ignore */ }
+    try { afterBillDeleted(glCtx, req.params.id, 'bill permanent delete'); } catch (e) { console.warn('[gl] delete reverse', e.message); }
+    try { deleteFile(filePath); } catch { try { fs.unlinkSync(filePath); } catch { /* ignore */ } }
     trashInvoiceJournal(req.params.id, true);
     return res.json({ success: true, permanent: true });
   }
@@ -1035,9 +1070,11 @@ app.delete('/api/bills/:id', (req, res) => {
       const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       const marked = softDeleteRecord(raw, 'user');
       writeJSON(path.join(trashDir, fname), marked);
-      try { fs.unlinkSync(filePath); } catch { /* ignore */ }
+      try { afterBillDeleted(glCtx, req.params.id, 'bill soft delete'); } catch (e) { console.warn('[gl] soft delete reverse', e.message); }
+      try { deleteFile(filePath); } catch { try { fs.unlinkSync(filePath); } catch { /* ignore */ } }
     } catch {
-      fs.renameSync(filePath, path.join(trashDir, fname));
+      try { afterBillDeleted(glCtx, req.params.id, 'bill soft delete'); } catch (e) { console.warn('[gl] soft delete reverse', e.message); }
+      try { fs.renameSync(filePath, path.join(trashDir, fname)); } catch { try { deleteFile(filePath); } catch { /* */ } }
     }
     trashInvoiceJournal(req.params.id, false);
     try {
@@ -1060,24 +1097,11 @@ const DEFAULT_PROFILE = {
 };
 
 app.get('/api/profile', (req, res) => {
-  let p = readJSON(PROFILE_PATH, null);
-  // If root profile is empty, try SQLite profiles (multi-profile / migrated)
-  if (!p || (typeof p === 'object' && !p.businessName && !p.gstin && !p.pan)) {
-    try {
-      if (isSqliteReady()) {
-        const list = sqliteList('profiles', { includeDeleted: false }) || [];
-        const hit = list.find(x => x && (x.businessName || x.gstin || x.pan)) || list[0];
-        if (hit) p = hit;
-      }
-    } catch (_) { /* ignore */ }
-  }
-  res.json(p && typeof p === 'object' ? { ...DEFAULT_PROFILE, ...p } : DEFAULT_PROFILE);
+  res.json(readJSON(PROFILE_PATH, DEFAULT_PROFILE));
 });
 
 app.post('/api/profile', (req, res) => {
-  const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
-  if (body.id == null) body.id = 'default';
-  writeJSON(PROFILE_PATH, body);
+  writeJSON(PROFILE_PATH, req.body);
   res.json({ success: true });
 });
 
@@ -1879,14 +1903,36 @@ app.post('/api/meta/printSettings', (req, res) => {
 // Must be registered BEFORE /api/meta/:key or Express treats "resetCounters" as a key.
 app.post('/api/meta/resetCounters', (req, res) => {
   try {
+    const confirm = req.query.confirm === '1' || req.body?.confirm === true || req.body?.confirm === '1';
+    let billCount = 0;
+    try {
+      billCount = (readAllFromDir('bills') || []).filter(b => b && !b.isDeleted && !b.deleted).length;
+    } catch { /* */ }
+    if (billCount > 0 && !confirm) {
+      return res.status(409).json({
+        error: 'Refusing to reset counters while ' + billCount + ' bills exist. Pass confirm=1 to override.',
+        code: 'counters-reset-blocked',
+        billCount,
+      });
+    }
     const meta = readJSON(META_PATH, {});
-    const keys = Object.keys(meta).filter(k => k.startsWith('counter_'));
+    const keys = Object.keys(meta).filter(k => k.startsWith('counter_') || k.startsWith('invCounter:'));
     keys.forEach(k => { meta[k] = 0; });
     if (req.body && req.body.startNumber != null) {
       const n = Math.max(0, Number(req.body.startNumber) || 0);
       keys.forEach(k => { meta[k] = n; });
     }
     writeJSON(META_PATH, meta);
+    try {
+      auditChange({
+        entityType: 'meta',
+        entityId: 'counters',
+        action: 'reset_counters',
+        before: { billCount },
+        after: { keys, startNumber: req.body?.startNumber },
+        baseDir: path.join(DATA_DIR, 'activity-logs'),
+      });
+    } catch { /* */ }
     res.json({ success: true, reset: keys, meta: Object.fromEntries(keys.map(k => [k, meta[k]])) });
   } catch (e) {
     errRes(res, 500, 'server-error', e);
@@ -2326,10 +2372,15 @@ app.post('/api/meta/:key', (req, res) => {
 // race-free across concurrent HTTP requests. Closes the
 // "two saves both reading 5, both writing 6" duplicate-invoice-number bug.
 app.post('/api/meta/:key/increment', (req, res) => {
+  // Only invoice/sequence counters — never appLock, lockedMonths, sessionSecret, etc.
+  const key = String(req.params.key || '');
+  if (!/^counter_[A-Za-z0-9_-]+$/.test(key) && !/^invCounter:/.test(key)) {
+    return res.status(400).json({ error: 'Increment only allowed for counter_* keys', code: 'meta-key-denied' });
+  }
   const meta = readJSON(META_PATH, {});
-  const current = Number(meta[req.params.key] || 0);
+  const current = Number(meta[key] || 0);
   const next = current + 1;
-  meta[req.params.key] = next;
+  meta[key] = next;
   writeJSON(META_PATH, meta);
   res.json({ value: next });
 });
@@ -2386,6 +2437,12 @@ app.post('/api/import', (req, res) => {
     receiptCount: 0, receiptSkipped: 0,
     profileCount: 0, profileSkipped: 0,
     purchaseCount: 0, purchaseSkipped: 0,
+    workorderCount: 0, workorderSkipped: 0,
+    journalCount: 0, journalSkipped: 0,
+    poCount: 0, poSkipped: 0,
+    ccCount: 0, ccSkipped: 0,
+    accountCount: 0, accountSkipped: 0,
+    budgetCount: 0, budgetSkipped: 0,
   };
 
   // Helper: upsert one entity to a directory, honouring the overwrite flag.
@@ -2412,6 +2469,14 @@ app.post('/api/import', (req, res) => {
   (data.receipts || []).forEach(r => upsertOne('receipts', r, 'receiptCount', 'receiptSkipped'));
   (data.profiles || []).forEach(p => upsertOne('profiles', p, 'profileCount', 'profileSkipped'));
   (data.purchases || []).forEach(p => upsertOne('purchases', p, 'purchaseCount', 'purchaseSkipped'));
+  // Symmetric with /api/export — restore ERP collections previously omitted
+  (data.workorders || data.workOrders || []).forEach(w => upsertOne('workorders', w, 'workorderCount', 'workorderSkipped'));
+  (data.journals || []).forEach(j => upsertOne('journals', j, 'journalCount', 'journalSkipped'));
+  (data.purchaseorders || data.purchaseOrders || []).forEach(p => upsertOne('purchaseorders', p, 'poCount', 'poSkipped'));
+  (data.costcenters || data.costCenters || []).forEach(c => upsertOne('costcenters', c, 'ccCount', 'ccSkipped'));
+  (data.accounts || []).forEach(a => upsertOne('accounts', a, 'accountCount', 'accountSkipped'));
+  (data.budgets || []).forEach(b => upsertOne('budgets', b, 'budgetCount', 'budgetSkipped'));
+
 
   // meta.json — same gating. Previously always overwrote → counters could
   // regress below existing bill numbers → collision loop on next save.
@@ -2789,19 +2854,10 @@ function ensureDir(p) { if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true
 function copyDirRecursive(src, dst) {
   if (!fs.existsSync(dst)) fs.mkdirSync(dst, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const name = entry.name;
-    // Skip locked SQLite sidecars and noise (fixes UNKNOWN copyfile on restore)
-    if (/\.sqlite-(shm|wal)$/i.test(name) || /-(shm|wal)$/i.test(name)) continue;
-    if (name === 'port.txt' || name === 'errors.log') continue;
-    const s = path.join(src, name);
-    const d = path.join(dst, name);
-    if (entry.isDirectory()) {
-      if (name === 'backups') continue;
-      copyDirRecursive(s, d);
-    } else {
-      try { fs.copyFileSync(s, d); }
-      catch (e) { console.warn('[copyDirRecursive] skip', s, e.message); }
-    }
+    const s = path.join(src, entry.name);
+    const d = path.join(dst, entry.name);
+    if (entry.isDirectory()) copyDirRecursive(s, d);
+    else fs.copyFileSync(s, d);
   }
 }
 
@@ -3206,30 +3262,15 @@ app.post('/api/backups/:date/restore', (req, res) => {
     // Now do the restore. Track what we replaced so rollback knows
     // which dirs to nuke first.
     const backupEntries = fs.readdirSync(backupDir, { withFileTypes: true });
-    // Drop live SQLite sidecars so restore can replace the main .sqlite file
-    try {
-      for (const side of ['sd-dynamics.sqlite-shm', 'sd-dynamics.sqlite-wal']) {
-        const sp = path.join(DATA_DIR, side);
-        if (fs.existsSync(sp)) fs.unlinkSync(sp);
-      }
-    } catch (e) { console.warn('[restore] unlink sidecars', e.message); }
-
     for (const entry of backupEntries) {
       const src = path.join(backupDir, entry.name);
       const dst = path.join(DATA_DIR, entry.name);
       if (!isPathInside(dst, DATA_DIR)) continue;
-      // Never restore nested backups / lock files into live data
-      if (entry.name === 'backups' || entry.name === 'port.txt' || entry.name === 'errors.log') continue;
-      if (/\.sqlite-(shm|wal)$/i.test(entry.name)) continue;
       if (entry.isDirectory()) {
         if (fs.existsSync(dst)) fs.rmSync(dst, { recursive: true, force: true });
         copyDirRecursive(src, dst);
       } else {
-        try { fs.copyFileSync(src, dst); }
-        catch (ce) {
-          console.warn('[restore] skip file', entry.name, ce.message);
-          continue;
-        }
+        fs.copyFileSync(src, dst);
       }
       restoredDirs.push(entry.name);
     }
@@ -4639,6 +4680,16 @@ app.post('/api/gsp/forward', async (req, res) => {
     // Block clearly non-http targets
     if (!/^https?:$/i.test(url.protocol)) {
       return res.status(400).json({ error: 'Only http(s) GSP URLs allowed' });
+    }
+    // Host allowlist — prevent open proxy / SSRF
+    const GSP_HOST_ALLOW = /^(?:[a-z0-9-]+\.)*?(?:gst\.gov\.in|nic\.in|mastersindia\.co|sandbox\.gst|cleartax\.in|taxpro\.in|gstzen\.in|whitebooks\.in)(?::\d+)?$/i;
+    const host = String(url.hostname || '');
+    if (!GSP_HOST_ALLOW.test(host) && process.env.SD_GSP_ALLOW_ANY !== '1') {
+      return res.status(403).json({
+        error: 'GSP host not allowed: ' + host,
+        code: 'gsp-host-denied',
+        hint: 'Set SD_GSP_ALLOW_ANY=1 only for local GSP mocks',
+      });
     }
     const hdrs = {
       'Content-Type': 'application/json',

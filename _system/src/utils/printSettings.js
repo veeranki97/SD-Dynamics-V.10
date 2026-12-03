@@ -1524,13 +1524,11 @@ export async function buildVectorInvoicePdf({
   return doc;
 }
 
-// ============================================================================
-// Native Vector Purchase Order PDF Builder
-// Includes CGST/SGST vs IGST split, invoice-style signature block, and footer SHA-256
-// ============================================================================
 export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, printSettings = null }) {
   const { jsPDF } = await import('jspdf');
   const ps = printSettings || getPrintSettings();
+  const safePo = po || {};
+  const safeProfile = profile || {};
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
   const pageW = 210, pageH = 297, marginX = 10, boxW = pageW - marginX * 2;
   const fontFam = ['helvetica', 'times', 'courier'].includes(ps.pdfFontFamily) ? ps.pdfFontFamily : 'helvetica';
@@ -1562,23 +1560,23 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   const topStart = y, midX = marginX + boxW * 0.54;
   let ly = y + 4.5;
   doc.setFont(fontFam, 'bold'); doc.setFontSize(10); doc.setTextColor(17, 24, 39);
-  doc.text(cleanPdfText(profile.businessName || 'Buyer'), marginX + 2.5, ly);
+  doc.text(cleanPdfText(safeProfile.businessName || 'Buyer'), marginX + 2.5, ly);
   ly += 4.2;
   doc.setFont(fontFam, 'normal'); doc.setFontSize(8);
-  const bAddr = [profile.address, [profile.city, profile.state, profile.pin].filter(Boolean).join(', ')].filter(Boolean).join(', ');
+  const bAddr = [safeProfile.address, [safeProfile.city, safeProfile.state, safeProfile.pin].filter(Boolean).join(', ')].filter(Boolean).join(', ');
   if (bAddr) {
     const lines = doc.splitTextToSize(cleanPdfText(bAddr), boxW * 0.54 - 5);
     doc.text(lines, marginX + 2.5, ly);
     ly += lines.length * 3.6;
   }
-  if (profile.gstin) { doc.setFont(fontFam, 'bold'); doc.text(`GSTIN: ${cleanPdfText(profile.gstin)}`, marginX + 2.5, ly); ly += 3.6; doc.setFont(fontFam, 'normal'); }
-  if (profile.phone || profile.email) { doc.text([profile.phone, profile.email].filter(Boolean).join(' · '), marginX + 2.5, ly); ly += 3.6; }
+  if (safeProfile.gstin) { doc.setFont(fontFam, 'bold'); doc.text(`GSTIN: ${cleanPdfText(safeProfile.gstin)}`, marginX + 2.5, ly); ly += 3.6; doc.setFont(fontFam, 'normal'); }
+  if (safeProfile.phone || safeProfile.email) { doc.text([safeProfile.phone, safeProfile.email].filter(Boolean).join(' · '), marginX + 2.5, ly); ly += 3.6; }
 
   const meta = [
-    ['PO Number', po.poNumber || po.id || ''],
-    ['PO Date', formatDate(po.date || po.poDate, ps)],
-    ['Delivery Date', po.deliveryDate ? formatDate(po.deliveryDate, ps) : '—'],
-    ['Status', String(po.status || 'issued').toUpperCase()],
+    ['PO Number', safePo.poNumber || safePo.id || ''],
+    ['PO Date', formatDate(safePo.date || safePo.poDate, ps)],
+    ['Delivery Date', safePo.deliveryDate ? formatDate(safePo.deliveryDate, ps) : '—'],
+    ['Status', String(safePo.status || 'issued').toUpperCase()],
   ];
   const metaH = meta.length * 6.5;
   const topH = Math.max(ly - topStart + 2, metaH);
@@ -1601,12 +1599,12 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   doc.text('DELIVERY DETAILS (SHIP TO)', midX + 2.5, dy);
   sy += 4; dy += 4;
   doc.setFont(fontFam, 'bold'); doc.setFontSize(9); doc.setTextColor(17, 24, 39);
-  doc.text(cleanPdfText(po.vendorName || po.supplierName || ''), marginX + 2.5, sy);
-  doc.text(cleanPdfText(po.shipToName || profile.businessName || ''), midX + 2.5, dy);
+  doc.text(cleanPdfText(safePo.vendorName || safePo.supplierName || ''), marginX + 2.5, sy);
+  doc.text(cleanPdfText(safePo.shipToName || safeProfile.businessName || ''), midX + 2.5, dy);
   sy += 4; dy += 4;
   doc.setFont(fontFam, 'normal'); doc.setFontSize(8);
-  const sLines = doc.splitTextToSize([po.vendorAddress, po.vendorPhone ? `Phone: ${po.vendorPhone}` : '', po.vendorGstin ? `GSTIN: ${po.vendorGstin}` : ''].filter(Boolean).join('\n'), boxW * 0.54 - 5);
-  const dLines = doc.splitTextToSize([po.site ? `Site: ${po.site}` : '', po.deliveryAddress || bAddr].filter(Boolean).join('\n'), boxW * 0.46 - 5);
+  const sLines = doc.splitTextToSize([safePo.vendorAddress, safePo.vendorPhone ? `Phone: ${safePo.vendorPhone}` : '', safePo.vendorGstin ? `GSTIN: ${safePo.vendorGstin}` : ''].filter(Boolean).join('\n'), boxW * 0.54 - 5);
+  const dLines = doc.splitTextToSize([safePo.site ? `Site: ${safePo.site}` : '', safePo.deliveryAddress || bAddr].filter(Boolean).join('\n'), boxW * 0.46 - 5);
   doc.text(sLines, marginX + 2.5, sy);
   doc.text(dLines, midX + 2.5, dy);
   const partyH = Math.max(sy + sLines.length * 3.6 - partyStart + 2, dy + dLines.length * 3.6 - partyStart + 2);
@@ -1614,10 +1612,10 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   doc.line(midX, partyStart, midX, partyStart + partyH);
   y = partyStart + partyH;
 
-  if (po.subject) {
+  if (safePo.subject) {
     doc.rect(marginX, y, boxW, 6.5);
     doc.setFont(fontFam, 'bold'); doc.setFontSize(8);
-    doc.text(`Subject: ${cleanPdfText(po.subject)}`, marginX + 2.5, y + 4.3);
+    doc.text(`Subject: ${cleanPdfText(safePo.subject)}`, marginX + 2.5, y + 4.3);
     y += 6.5;
   }
 
@@ -1647,13 +1645,15 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   y += 7.5;
   const bodyStart = y;
 
-  (po.items || []).forEach((it, idx) => {
-    const qty = Number(it.quantity ?? it.qty) || 0;
-    const rate = Number(it.rate) || 0;
-    const amt = Number(it.amount) || qty * rate;
-    const dLines = doc.splitTextToSize(cleanPdfText(it.description || it.name || ''), cols[1].w - 3);
+  const poItems = Array.isArray(safePo.items) ? safePo.items : [];
+  poItems.forEach((it, idx) => {
+    const item = it || {};
+    const qty = Number(item.quantity ?? item.qty) || 0;
+    const rate = Number(item.rate) || 0;
+    const amt = Number(item.amount) || qty * rate;
+    const dLines = doc.splitTextToSize(cleanPdfText(item.description || item.name || ''), cols[1].w - 3);
     const rH = Math.max(6.5, dLines.length * 3.8 + 2.5);
-    const vals = [String(idx + 1), dLines, cleanPdfText(it.hsn || it.sac || ''), cleanPdfText(it.unit || 'Nos'), String(qty), fmtAmt(rate), fmtAmt(amt)];
+    const vals = [String(idx + 1), dLines, cleanPdfText(item.hsn || item.sac || ''), cleanPdfText(item.unit || 'Nos'), String(qty), fmtAmt(rate), fmtAmt(amt)];
     let x0 = marginX;
     cols.forEach((c, ci) => {
       doc.setFont(fontFam, ci === 1 || ci === 6 ? 'bold' : 'normal');
@@ -1665,16 +1665,17 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     y += rH;
   });
 
-  doc.rect(marginX, bodyStart, boxW, y - bodyStart);
+  doc.rect(marginX, bodyStart, boxW, Math.max(6.5, y - bodyStart));
   cx = marginX;
-  cols.forEach((c, idx) => { if (idx > 0) doc.line(cx, bodyStart, cx, y); cx += c.w; });
+  cols.forEach((c, idx) => { if (idx > 0) doc.line(cx, bodyStart, cx, Math.max(bodyStart + 6.5, y)); cx += c.w; });
+  y = Math.max(bodyStart + 6.5, y);
 
-  const sub = Number(po.subtotal) || (po.items || []).reduce((s, it) => s + (Number(it.quantity ?? it.qty) || 0) * (Number(it.rate) || 0), 0);
-  const gst = Number(po.taxAmount ?? po.gstAmount) || 0;
-  const grand = Number(po.totalAmount ?? po.grandTotal) || (sub + gst);
-  const rate = Number(po.taxRate) || 0;
-  const vState = String(po.vendorState || '').trim().toLowerCase();
-  const hState = String(profile.state || '').trim().toLowerCase();
+  const sub = Number(safePo.subtotal) || poItems.reduce((s, it) => s + (Number(it?.quantity ?? it?.qty) || 0) * (Number(it?.rate) || 0), 0);
+  const gst = Number(safePo.taxAmount ?? safePo.gstAmount) || 0;
+  const grand = Number(safePo.totalAmount ?? safePo.grandTotal) || (sub + gst);
+  const rate = Number(safePo.taxRate) || 0;
+  const vState = String(safePo.vendorState || '').trim().toLowerCase();
+  const hState = String(safeProfile.state || '').trim().toLowerCase();
   const isSameState = Boolean(vState && hState && vState === hState);
 
   const totRows = [['Subtotal', fmtAmt(sub), false]];
@@ -1691,7 +1692,7 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   const fStart = y;
   const fLeftW = boxW * 0.58;
   const fMidX = marginX + fLeftW;
-  const termsText = po.terms || '1. Please quote PO number on all invoices and delivery challans.\n2. Goods/services subject to inspection and approval.\n3. Payment as per agreed terms.';
+  const termsText = safePo.terms || '1. Please quote PO number on all invoices and delivery challans.\n2. Goods/services subject to inspection and approval.\n3. Payment as per agreed terms.';
   const tLines = doc.splitTextToSize(termsText, fLeftW - 4);
   const rowStep = 6.5;
   const fH = Math.max(totRows.length * rowStep, tLines.length * 3.6 + 8);
@@ -1724,7 +1725,7 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     doc.setFont(fontFam, 'bold');
     doc.setFontSize(7.8);
     doc.setTextColor(17, 24, 39);
-    doc.text(`For ${cleanPdfText(profile.businessName || '')}`, marginX + boxW - 2, y + 3, { align: 'right' });
+    doc.text(`For ${cleanPdfText(safeProfile.businessName || '')}`, marginX + boxW - 2, y + 3, { align: 'right' });
 
     if (ps.signatureImage && String(ps.signatureImage).startsWith('data:image/')) {
       try {
@@ -1751,9 +1752,9 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     doc.setFontSize(5.5);
     doc.setTextColor(55, 65, 81);
     const stampDt = new Date().toLocaleString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    doc.text(`Digitally signed by: ${cleanPdfText(profile.businessName || '').slice(0, 24)}`, sigBoxX + 1.8, sigBoxY + 6.3);
+    doc.text(`Digitally signed by: ${cleanPdfText(safeProfile.businessName || '').slice(0, 24)}`, sigBoxX + 1.8, sigBoxY + 6.3);
     doc.text(`Date: ${stampDt}`, sigBoxX + 1.8, sigBoxY + 9.2);
-    doc.text(`Location: ${cleanPdfText(profile.state || 'India')}`, sigBoxX + 1.8, sigBoxY + 12.0);
+    doc.text(`Location: ${cleanPdfText(safeProfile.state || 'India')}`, sigBoxX + 1.8, sigBoxY + 12.0);
 
     doc.setFont(fontFam, 'bold');
     doc.setFontSize(7.5);
@@ -1772,8 +1773,8 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     doc.setFontSize(6.3);
     doc.setTextColor(100, 116, 139);
     doc.text('Not a certificate-based digital signature. This is a Computer Generated Purchase Order.', pageW / 2, pageH - 9.5, { align: 'center' });
-    if (po.fingerprint) {
-      doc.text(`SHA-256: ${po.fingerprint}`, pageW / 2, pageH - 6, { align: 'center' });
+    if (safePo.fingerprint) {
+      doc.text(`SHA-256: ${safePo.fingerprint}`, pageW / 2, pageH - 6, { align: 'center' });
     }
     if (ps.pageNumbersEnabled && totalPages > 1) {
       doc.text(`Page ${p} of ${totalPages}`, pageW - marginX, pageH - 6, { align: 'right' });

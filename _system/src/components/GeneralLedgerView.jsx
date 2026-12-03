@@ -80,7 +80,6 @@ export default function GeneralLedgerView() {
       .catch(() => toast('Failed to load journals', 'error'));
   }, []);
 
-  // Suggestions are sourced from names present in the loaded ledger, not the Clients master.
   const ledgerPartyOptions = useMemo(() => {
     const names = rows.map((row) => String(row.party || '').trim()).filter(Boolean);
     return [...new Set(names)].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
@@ -188,14 +187,14 @@ export default function GeneralLedgerView() {
       doc.line(margin, y, pageW - margin, y);
       y += 5;
 
-      // Non-overlapping fixed column bands on A4 portrait (statement) and A4 landscape (ledger).
+      // Dedicated, non-overlapping column positions and safe width caps.
       const colX = party
         ? [margin, margin + 23, pageW - margin - 66, pageW - margin - 33, pageW - margin]
-        : [margin, margin + 21, margin + 62, margin + 106, margin + 194, pageW - margin - 34, pageW - margin];
-      const narrMaxW = party ? (pageW - margin - 68 - (margin + 23)) : 84;
-      const partyMaxW = 40;
+        : [margin, margin + 21, margin + 61, margin + 103, margin + 195, pageW - margin - 34, pageW - margin];
+      const narrMaxW = party ? (pageW - margin - 70 - (margin + 23)) : 86;
+      const partyMaxW = 37;
       const accountMaxW = 37;
-      const refMaxW = 34;
+      const refMaxW = 33;
 
       const fitSingleLine = (s, maxWMm, fontSize = 7) => {
         const raw = cleanPdfText(s);
@@ -212,10 +211,27 @@ export default function GeneralLedgerView() {
       const wrapLines = (s, maxWMm, fontSize = 7, maxLines = 3) => {
         const raw = cleanPdfText(s) || '—';
         doc.setFontSize(fontSize);
-        const words = raw.split(' ');
+        // Break long tokens (like underscores/IDs) so a single long token never overflows into next column
+        const tokens = raw.split(' ').flatMap((tok) => {
+          if (doc.getTextWidth(tok) <= maxWMm) return [tok];
+          const chunks = [];
+          let curTok = '';
+          for (const ch of tok) {
+            const nextTok = curTok + ch;
+            if (doc.getTextWidth(nextTok) > maxWMm - 1.5 && curTok) {
+              chunks.push(curTok);
+              curTok = ch;
+            } else {
+              curTok = nextTok;
+            }
+          }
+          if (curTok) chunks.push(curTok);
+          return chunks;
+        });
+
         const lines = [];
         let cur = '';
-        for (const w of words) {
+        for (const w of tokens) {
           const candidate = cur ? cur + ' ' + w : w;
           if (doc.getTextWidth(candidate) <= maxWMm) {
             cur = candidate;
@@ -239,14 +255,13 @@ export default function GeneralLedgerView() {
         doc.setTextColor(17, 24, 39);
         headers.forEach((h, i) => {
           const isNumCol = i >= headers.length - (party ? 3 : 2);
-          const x = isNumCol ? colX[i] : colX[i];
-          doc.text(h, x, y, isNumCol ? { align: 'right' } : undefined);
+          doc.text(h, colX[i], y, isNumCol ? { align: 'right' } : undefined);
         });
         y += 3.5;
         doc.setDrawColor(148, 163, 184);
         doc.setLineWidth(0.3);
         doc.line(margin, y, pageW - margin, y);
-        y += 4.2;
+        y += 4.4;
         doc.setFont('helvetica', 'normal');
       };
       drawHeader();
@@ -293,7 +308,7 @@ export default function GeneralLedgerView() {
         const cr = Number(r.credit) || 0;
         if (party) {
           const narrLines = wrapLines(r.narration || r.account || '—', narrMaxW, 7.5, 2);
-          const rowH = Math.max(5.2, narrLines.length * 3.6 + 1.2);
+          const rowH = Math.max(5.6, narrLines.length * 3.8 + 1.8);
           if (y + rowH + 12 > pageH - footerReserve) {
             drawPageTotals();
             doc.addPage();
@@ -307,14 +322,14 @@ export default function GeneralLedgerView() {
           doc.setFontSize(7.5);
           doc.setTextColor(17, 24, 39);
           doc.text(fitSingleLine(r.date, 21, 7.5), colX[0], y);
-          narrLines.forEach((ln, i) => doc.text(ln, colX[1], y + i * 3.6));
+          narrLines.forEach((ln, i) => doc.text(ln, colX[1], y + i * 3.8));
           if (dr) doc.text(fmt(dr), colX[2], y, { align: 'right' });
           if (cr) doc.text(fmt(cr), colX[3], y, { align: 'right' });
           doc.text(fmt(Math.abs(run)), colX[4], y, { align: 'right' });
           y += rowH;
         } else {
           const narrLines = wrapLines(r.narration || '—', narrMaxW, 7, 3);
-          const rowH = Math.max(5.2, narrLines.length * 3.5 + 1.5);
+          const rowH = Math.max(5.6, narrLines.length * 3.7 + 2.0);
           if (y + rowH > pageH - footerReserve) {
             drawPageTotals();
             doc.addPage();
@@ -330,7 +345,7 @@ export default function GeneralLedgerView() {
           doc.text(fitSingleLine(r.account, accountMaxW, 7), colX[1], y);
           doc.text(fitSingleLine(r.party, partyMaxW, 7), colX[2], y);
           narrLines.forEach((ln, i) => {
-            doc.text(ln, colX[3], y + i * 3.5);
+            doc.text(ln, colX[3], y + i * 3.7);
           });
           doc.text(fitSingleLine(r.refId, refMaxW, 7), colX[4], y);
           if (dr) doc.text(fmt(dr), colX[5], y, { align: 'right' });
