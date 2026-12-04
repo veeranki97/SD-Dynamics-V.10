@@ -82,7 +82,7 @@ function ServerDownPanel({ onRetry }) {
         <div style={{ fontSize: '2rem', marginBottom: 8 }}>⚠</div>
         <h1 style={{ margin: '0 0 8px', fontSize: '1.25rem', fontWeight: 700, color: '#f8fafc' }}>Server not running</h1>
         <p style={{ margin: '0 0 1.25rem', fontSize: '0.9rem', color: '#94a3b8', lineHeight: 1.5 }}>
-          SD Dynamics could not reach the local API. Start the app via the <strong>HTA launcher</strong> or run the server, then retry.
+          The browser cannot start Node by itself. Data is safe on disk. Start with <strong>SD Dynamics - WINDOWS.hta</strong> or <strong>Start-SD-Dynamics.bat</strong>, wait until the server is up, then click Retry.
         </p>
         <button
           type="button"
@@ -832,28 +832,41 @@ function App() {
     let cancelled = false;
     const checkServer = async () => {
       try {
-        let _tok = '';
-        try { _tok = sessionStorage.getItem('sd_session_token') || ''; } catch (_) {}
-        const res = await fetch('/api/profile', {
+        // /api/health is always allowed even when PIN-locked.
+        // Do NOT use /api/profile here — locked sessions return 401 and
+        // used to show the false "Quick Start" (server down) screen.
+        const health = await fetch('/api/health', {
           signal: AbortSignal.timeout(3000),
           credentials: 'same-origin',
-          headers: _tok ? { Authorization: 'Bearer ' + _tok, 'X-SD-Session': _tok } : {},
         });
-        if (res.ok) {
+        if (health.ok) {
           if (cancelled) return;
           setServerDown(false);
           setServerStatus('online');
+          // Profile only after unlock / when session allows
           if (!profileLoaded.current) {
-            profileLoaded.current = true;
-            const p = await res.json();
-            setProfile(p);
-            if (!p.businessName && !localStorage.getItem('freegstbill_onboarded')) {
-              setShowWelcome(true);
-            }
+            try {
+              let _tok = '';
+              try { _tok = sessionStorage.getItem('sd_session_token') || ''; } catch (_) {}
+              const res = await fetch('/api/profile', {
+                signal: AbortSignal.timeout(3000),
+                credentials: 'same-origin',
+                headers: _tok ? { Authorization: 'Bearer ' + _tok, 'X-SD-Session': _tok } : {},
+              });
+              if (res.ok) {
+                profileLoaded.current = true;
+                const p = await res.json();
+                setProfile(p);
+                if (!p.businessName && !localStorage.getItem('freegstbill_onboarded')) {
+                  setShowWelcome(true);
+                }
+              }
+              // 401 app-locked → still online; PinLockGate handles unlock
+            } catch (_) { /* profile optional while locked */ }
           }
           return;
         }
-        throw new Error('not ok');
+        throw new Error('health not ok');
       } catch {
         if (!cancelled) {
           setServerDown(true);
@@ -1027,27 +1040,21 @@ function App() {
 
   if (serverDown) {
     return (
-      <div className="server-down-overlay">
-        <div className="server-down-modal">
-          <FileText size={48} color="#3b82f6" />
-          <h2>SD Dynamics Needs a Quick Start</h2>
-          <p>
-            Your data is <strong>100% safe</strong> on your computer — nothing is lost.
-            The app just needs to be started once.
-          </p>
-          <a href="freegstbill://start" className="server-start-btn">
-            Open SD Dynamics
-          </a>
-          <div className="server-down-steps">
-            <p className="server-down-hint">Or start manually:</p>
-            <ol>
-              <li>Double-click <strong>SD Dynamics</strong> on your Desktop</li>
-              <li>Or search <strong>"SD Dynamics"</strong> in Start Menu</li>
-            </ol>
-          </div>
-          <p className="server-down-safe">All your invoices, clients, and data are safely stored on your computer.</p>
-        </div>
-      </div>
+      <ServerDownPanel
+        onRetry={() => {
+          setServerStatus('checking');
+          fetch('/api/health', { credentials: 'same-origin' })
+            .then((r) => {
+              if (r.ok) {
+                setServerDown(false);
+                setServerStatus('online');
+              } else {
+                toast('Server still offline — start SD Dynamics (HTA / Start-SD-Dynamics.bat)', 'warning');
+              }
+            })
+            .catch(() => toast('Server still offline — start the app from the HTA or Start-SD-Dynamics.bat', 'warning'));
+        }}
+      />
     );
   }
 
