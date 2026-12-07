@@ -65,64 +65,93 @@ function exportCashCsv(rows) {
 
 
 function exportCashPdf({ title, subtitle, company, rows, mode, dayDate, closing }) {
-  const __printTitle = String(title || (mode === 'day' ? 'Day-Book' : 'Cash-Book')).replace(/[/\\?%*:|"<>]/g, '-');
-  let w = { document: { write(html){ openPrintHtml(html, __printTitle); }, close(){} }, close(){} };
-  if (!w) return;
-  const esc = (s) => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;');
-  const inr = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  let body = '';
-  if (mode === 'day') {
-    body = (rows || []).map(r => `<tr>
-      <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb">${esc(r.type)}</td>
-      <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb">${esc(r.ref)}</td>
-      <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb">${esc(r.name)}</td>
-      <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;text-align:right">${r.inflow ? '₹'+inr(r.inflow) : '—'}</td>
-      <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;text-align:right">${r.outflow ? '₹'+inr(r.outflow) : '—'}</td>
-    </tr>`).join('');
-    const tin = (rows||[]).reduce((s,r)=>s+(Number(r.inflow)||0),0);
-    const tout = (rows||[]).reduce((s,r)=>s+(Number(r.outflow)||0),0);
-    body += `<tr style="font-weight:700;background:#f8fafc">
-      <td colspan="3" style="padding:8px;text-align:right">Total Voucher Value For The Day:</td>
-      <td style="padding:8px;text-align:right">₹${inr(tin)}</td>
-      <td style="padding:8px;text-align:right">₹${inr(tout)}</td>
-    </tr>`;
-  } else {
-    body = (rows || []).map(r => `<tr>
-      <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;white-space:nowrap">${esc(r.date)}</td>
-      <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb">${esc(r.name)}</td>
-      <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb">${esc(r.type)}</td>
-      <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;text-align:right">${r.inflow ? '₹'+inr(r.inflow) : '—'}</td>
-      <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;text-align:right">${r.outflow ? '₹'+inr(r.outflow) : '—'}</td>
-      <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;text-align:right;font-weight:600">₹${inr(r.balance)}</td>
-    </tr>`).join('');
-  }
-  const headCols = mode === 'day'
-    ? '<th>Voucher Type</th><th>Voucher No.</th><th>Particulars</th><th style="text-align:right">Inward (₹)</th><th style="text-align:right">Outward (₹)</th>'
-    : '<th>Date</th><th>Party / Particulars</th><th>Type</th><th style="text-align:right">Money In (Dr)</th><th style="text-align:right">Money Out (Cr)</th><th style="text-align:right">Running Bal</th>';
-  const period = mode === 'day' ? `Report Period: ${esc(dayDate)}` : 'Account: Main Cashbook';
-  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${esc(title)}</title><style>@page{size:A4;margin:12mm}body{font-family:Segoe UI,Arial,sans-serif;font-size:10px;color:#0f172a}table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #e2e8f0}th{text-align:left;font-size:9px;color:#64748b;padding:6px 8px}.hdr{margin-bottom:12px}.foot{margin-top:16px;font-size:8px;color:#94a3b8}</style>
-<style>
-@page{size:A4;margin:12mm}
-body{font-family:'Segoe UI',Arial,sans-serif;font-size:11px;color:#0f172a;margin:0}
-.hdr{text-align:center;border-bottom:2.5px solid #1e3a5f;padding-bottom:10px;margin-bottom:12px}
-.hdr h1{margin:0;font-size:20px;letter-spacing:0.1em;color:#1e3a5f}
-.hdr .doc{margin-top:6px;font-size:13px;font-weight:700;letter-spacing:0.08em;color:#334155}
-.meta{display:flex;justify-content:space-between;margin-bottom:12px;font-size:11px;color:#475569}
-.close{text-align:right}.close .lbl{font-size:9px;text-transform:uppercase;color:#64748b}
-.close .amt{font-size:16px;font-weight:700;color:#0f172a}
-table{width:100%;border-collapse:collapse}
-thead th{background:#f1f5f9;padding:8px;border-bottom:2px solid #94a3b8;font-size:9px;text-transform:uppercase;color:#475569;text-align:left}
-.foot{margin-top:16px;font-size:9px;color:#94a3b8;text-align:center;border-top:1px solid #e2e8f0;padding-top:8px}
-</style></head><body>
-<div class="hdr"><h1>${esc(company).toUpperCase()}</h1><div class="doc">${esc(subtitle)}</div></div>
-<div class="meta"><div>${period}<br/>Generated on: ${new Date().toLocaleString('en-IN')}</div>
-${mode !== 'day' ? `<div class="close"><div class="lbl">Closing Balance</div><div class="amt">₹${inr(closing)}</div></div>` : ''}
-</div>
-<table><thead><tr>${headCols}</tr></thead><tbody>${body || '<tr><td colspan="6" style="padding:16px;text-align:center;color:#94a3b8">No entries</td></tr>'}</tbody></table>
-<div class="foot">This is a computer-generated document from ${esc(company)}. No signature is required.</div>
-<script>try{document.title=document.title||'Cash-Book'}catch(e){} /* print triggered by parent iframe */</script>
-</body></html>`);
-  w.document.close();
+  // Direct PDF download (jsPDF) — no print dialog
+  import('jspdf').then(({ jsPDF }) => {
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const mx = 12;
+    let y = 14;
+    const companyName = (company && (company.businessName || company.name)) || 'Business';
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.text(String(companyName).slice(0, 60), pageW / 2, y, { align: 'center' });
+    y += 6;
+    doc.setFontSize(11);
+    doc.text(String(subtitle || title || 'CASHBOOK LEDGER'), pageW / 2, y, { align: 'center' });
+    y += 5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(80);
+    doc.text('Account: Main Cashbook', mx, y);
+    doc.text('Generated: ' + new Date().toLocaleString('en-IN'), pageW - mx, y, { align: 'right' });
+    y += 4;
+    if (closing != null) {
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(0);
+      doc.text('Closing balance: ' + Number(closing).toLocaleString('en-IN', { minimumFractionDigits: 2 }), pageW - mx, y, { align: 'right' });
+      y += 5;
+    }
+    doc.setDrawColor(30); doc.setLineWidth(0.3);
+    doc.line(mx, y, pageW - mx, y);
+    y += 6;
+    const cols = [
+      { k: 'date', h: 'Date', w: 22 },
+      { k: 'name', h: 'Party / Particulars', w: 55 },
+      { k: 'type', h: 'Type', w: 22 },
+      { k: 'inflow', h: 'Money In', w: 28 },
+      { k: 'outflow', h: 'Money Out', w: 28 },
+      { k: 'balance', h: 'Running Bal', w: 28 },
+    ];
+    const drawHeader = () => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(40);
+      let x = mx;
+      cols.forEach(c => { doc.text(c.h, x, y); x += c.w; });
+      y += 2;
+      doc.setDrawColor(180); doc.setLineWidth(0.2);
+      doc.line(mx, y, pageW - mx, y);
+      y += 4;
+    };
+    drawHeader();
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(20);
+    const fmt = (n) => (n == null || n === '' || Number(n) === 0) ? '—' : Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    (rows || []).forEach((r) => {
+      if (y > pageH - 16) {
+        doc.addPage();
+        y = 14;
+        drawHeader();
+        doc.setFont('helvetica', 'normal');
+      }
+      let x = mx;
+      const vals = [
+        String(r.date || '').slice(0, 12),
+        String(r.name || r.party || r.particulars || '').slice(0, 36),
+        String(r.type || '').slice(0, 14),
+        fmt(r.inflow),
+        fmt(r.outflow),
+        fmt(r.balance),
+      ];
+      vals.forEach((v, i) => {
+        const align = i >= 3 ? { align: 'right' } : undefined;
+        const tx = i >= 3 ? x + cols[i].w - 1 : x;
+        doc.text(String(v), tx, y, align);
+        x += cols[i].w;
+      });
+      y += 5;
+    });
+    y += 4;
+    doc.setFontSize(7);
+    doc.setTextColor(120);
+    doc.text('Computer-generated from SD Dynamics · No signature required', pageW / 2, Math.min(y, pageH - 10), { align: 'center' });
+    const fname = String(title || (mode === 'day' ? 'Day-Book' : 'Cash-Book')).replace(/[/\\?%*:|"<>]/g, '-') + '.pdf';
+    doc.save(fname);
+  }).catch((e) => {
+    console.error(e);
+    toast('PDF export failed', 'error');
+  });
 }
 
 

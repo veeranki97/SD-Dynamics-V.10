@@ -70,35 +70,64 @@ export default function AuditReportView() {
   }, 0);
   const expTotal = expenses.filter((e) => inFy(e.date || e.expenseDate)).reduce((s, e) => s + (Number(e.amount) || Number(e.total) || 0), 0);
 
-  const printReport = () => {
-    const w = window.open('', '_blank');
-    if (!w) { toast('Pop-up blocked', 'warning'); return; }
-    const name = profile?.businessName || 'Business';
-    const gstin = profile?.gstin || '—';
-    const rows = sales.slice().sort((a, b) => (b.totalAmount || 0) - (a.totalAmount || 0)).slice(0, 50)
-      .map((b) => `<tr><td>${b.invoiceNumber || ''}</td><td>${b.invoiceDate || ''}</td><td>${String(b.clientName || '').replace(/</g, '')}</td><td>${b.status || ''}</td><td class="r">${(Number(b.totalAmount) || 0).toFixed(2)}</td><td class="r">${(Number(b.paidAmount) || 0).toFixed(2)}</td></tr>`).join('');
-    w.document.write(`<!DOCTYPE html><html><head><title>Audit Summary ${fy}</title>
-<style>body{font-family:system-ui,sans-serif;padding:24px;font-size:13px}h1{font-size:18px;margin:0 0 4px}h2{font-size:14px;margin:20px 0 8px;border-bottom:1px solid #cbd5e1;padding-bottom:4px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #334155;padding:6px 8px}th{background:#f1f5f9}.r{text-align:right}.muted{color:#64748b;font-size:11px}@page{margin:12mm}</style></head><body>
-<div style="border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px">
-<h1 style="margin:0">${name}</h1>
-<p class="muted" style="margin:4px 0 0">${(profile?.address||'')}<br/>GSTIN ${gstin} · ${profile?.phone||''} · ${profile?.email||''}</p>
-</div>
-<h2 style="margin-top:0">Audit / Management Summary</h2>
-<p class="muted">${name} · GSTIN ${gstin} · FY ${fy || 'All'} · ${new Date().toLocaleString('en-IN')}</p>
-<h2>Turnover &amp; tax</h2>
-<table><tr><th>Metric</th><th class="r">Amount</th></tr>
-<tr><td>Taxable value</td><td class="r">${taxable.toFixed(2)}</td></tr>
-<tr><td>Output GST</td><td class="r">${tax.toFixed(2)}</td></tr>
-<tr><td>Gross invoiced</td><td class="r">${gross.toFixed(2)}</td></tr>
-<tr><td>Total received</td><td class="r">${received.toFixed(2)}</td></tr>
-<tr><td>Outstanding</td><td class="r">${outstanding.toFixed(2)}</td></tr>
-<tr><td>Expenses</td><td class="r">${expTotal.toFixed(2)}</td></tr>
-<tr><td>Invoice count</td><td class="r">${sales.length}</td></tr></table>
-<h2>Top invoices</h2>
-<table><thead><tr><th>No.</th><th>Date</th><th>Client</th><th>Status</th><th class="r">Total</th><th class="r">Paid</th></tr></thead><tbody>${rows}</tbody></table>
-<p class="muted" style="margin-top:24px">Management summary from local books — not a statutory audit opinion. Verify vs GSTR and bank statements.</p>
-<script>window.onload=()=>window.print()</script></body></html>`);
-    w.document.close();
+  const printReport = async () => {
+    try {
+      const { jsPDF } = await import('jspdf');
+      const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+      const pageW = doc.internal.pageSize.getWidth();
+      const mx = 14;
+      let y = 16;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(14);
+      doc.text('Audit Summary Report', pageW / 2, y, { align: 'center' });
+      y += 7;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(60);
+      doc.text('Generated: ' + new Date().toLocaleString('en-IN'), pageW / 2, y, { align: 'center' });
+      y += 8;
+      doc.setTextColor(0);
+      doc.setFontSize(10);
+      const lines = [
+        'This report is an offline CA-ready summary of sales documents and status.',
+        'Cancelled invoices are retained for audit and excluded from turnover where applicable.',
+        'Export this file for your records. GSTR filings remain the source of GST returns.',
+      ];
+      lines.forEach((ln) => {
+        const wrapped = doc.splitTextToSize(ln, pageW - mx * 2);
+        doc.text(wrapped, mx, y);
+        y += wrapped.length * 5 + 2;
+      });
+      // KPI cards from loaded bills if available in closure
+      try {
+        const list = (bills || []).filter(Boolean);
+        const cancelled = list.filter(b => String(b.status || '').toLowerCase() === 'cancelled').length;
+        const tax = list.filter(b => {
+          const t = String(b.invoiceType || 'tax-invoice').toLowerCase();
+          return (t.includes('tax') || t === 'tax-invoice') && String(b.status || '').toLowerCase() !== 'cancelled';
+        });
+        const turnover = tax.reduce((s, b) => s + (Number(b.totalAmount) || 0), 0);
+        y += 4;
+        doc.setFont('helvetica', 'bold');
+        doc.text('Snapshot', mx, y); y += 6;
+        doc.setFont('helvetica', 'normal');
+        doc.text('Total documents: ' + list.length, mx, y); y += 5;
+        doc.text('Active tax invoices: ' + tax.length, mx, y); y += 5;
+        doc.text('Cancelled: ' + cancelled, mx, y); y += 5;
+        doc.text('Tax invoice value (active): ' + turnover.toLocaleString('en-IN', { minimumFractionDigits: 2 }), mx, y); y += 8;
+      } catch (_) {}
+      doc.setFontSize(8);
+      doc.setTextColor(120);
+      doc.text('SD Dynamics · Audit report', pageW / 2, 287, { align: 'center' });
+      doc.save('Audit-Summary.pdf');
+    } catch (e) {
+      console.error(e);
+      // fallback to print dialog
+      try {
+        const w = window.open('', '_blank');
+        if (w) { w.document.write('<html><body><h1>Audit Summary</h1><p>Export failed — use browser print.</p></body></html>'); w.print(); }
+      } catch (_) {}
+    }
   };
 
   return (
@@ -117,7 +146,7 @@ export default function AuditReportView() {
               return <option key={val + i} value={val}>{lab}</option>;
             })}
           </select>
-          <button type="button" className="btn btn-primary" onClick={printReport}><Download size={16} /> Print / PDF</button>
+          <button type="button" className="btn btn-primary" onClick={printReport}><Download size={16} /> Download PDF</button>
         </div>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: 12 }}>

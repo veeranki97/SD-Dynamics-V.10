@@ -2778,14 +2778,37 @@ const printInvoiceViaIframe = async () => {
 
   const buildPDF = async () => {
     const printSettings = getPrintSettings();
-    // IMPORTANT: export the actual rendered InvoicePreview DOM for every
-    // sheet and thermal format. The separate buildVectorInvoicePdf renderer
-    // reconstructs the invoice from data and cannot guarantee parity with
-    // InvoicePreview/InvoiceGridLayout (custom CSS, per-cell borders,
-    // spacing, conditional blocks, typography, signatures, QR and template
-    // details). The DOM capture path below embeds the live document styles
-    // and paginates the rendered preview, so the downloaded PDF reflects
-    // the layout the user actually reviewed.
+    const paperCfg = getPaperSize(invoiceOptions.paperSize, invoiceOptions);
+    // Thermal: keep DOM / thermal path. A4/A5: native vector jsPDF (selectable
+    // text, sharp zoom, small files) using the same form data as the live preview.
+    if (paperCfg.kind !== 'thermal') {
+      try {
+        const doc = await buildVectorInvoicePdf({
+          profile: profile || {},
+          client: client || {},
+          details: details || {},
+          items: items || [],
+          totals: totals || {},
+          invoiceType: invoiceType || 'tax-invoice',
+          customTerms: customTerms || '',
+          customNotes: customNotes || '',
+          extraSections: extraSections || [],
+          invoiceOptions: {
+            ...(invoiceOptions || {}),
+            // Prefer per-invoice PDF style (Sai Durga / Tally / Boxed / …); fall back to Print Settings
+            pdfStyle: (invoiceOptions && invoiceOptions.pdfStyle)
+              || (printSettings && printSettings.pdfTemplate)
+              || 'saidurga',
+            paidAmount: Number(editingBill?.paidAmount ?? invoiceOptions?.paidAmount ?? 0) || 0,
+          },
+          printSettings,
+        });
+        return doc;
+      } catch (vecErr) {
+        console.warn('[buildPDF] vector path failed, falling back to DOM capture', vecErr);
+      }
+    }
+    // Fallback / thermal: html2canvas of live InvoicePreview
     const scalerEl = printRef.current && printRef.current.closest
       ? printRef.current.closest('.preview-scaler')
       : null;

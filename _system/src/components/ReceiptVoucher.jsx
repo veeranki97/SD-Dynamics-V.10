@@ -314,6 +314,44 @@ export default function ReceiptVoucher() {
     }, 100);
   };
 
+  const downloadReceiptPdf = async (receipt) => {
+    try {
+      const { jsPDF } = await import('jspdf');
+      const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+      const pageW = doc.internal.pageSize.getWidth();
+      const mx = 18;
+      let y = 20;
+      const rcpNo = receipt.receiptNumber || receipt.receiptNo || receipt.number || receipt.id || 'Receipt';
+      const amt = Number(receipt.amount || receipt.paidAmount || 0) || 0;
+      const party = receipt.clientName || receipt.partyName || receipt.party || '';
+      const inv = receipt.invoiceNumber || receipt.againstInvoice || receipt.billNumber || '';
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(14);
+      doc.text('PAYMENT RECEIPT', pageW / 2, y, { align: 'center' });
+      y += 8;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10);
+      doc.text('Receipt No: ' + rcpNo, mx, y); y += 6;
+      doc.text('Date: ' + String(receipt.date || receipt.paymentDate || ''), mx, y); y += 6;
+      doc.text('Received from: ' + party, mx, y); y += 6;
+      if (inv) { doc.text('Against invoice: ' + inv, mx, y); y += 6; }
+      doc.text('Mode: ' + String(receipt.mode || receipt.paymentMode || '—'), mx, y); y += 6;
+      if (receipt.note) { doc.text('Note: ' + String(receipt.note).slice(0, 80), mx, y); y += 6; }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.text('Amount: ₹' + amt.toLocaleString('en-IN', { minimumFractionDigits: 2 }), mx, y); y += 12;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(100);
+      doc.text('Computer-generated receipt · SD Dynamics', pageW / 2, y, { align: 'center' });
+      doc.save(String(rcpNo).replace(/[/\\:*?"<>|]+/g, '-') + '.pdf');
+    } catch (e) {
+      console.error(e);
+      printReceipt(receipt);
+    }
+  };
+
+
   const unpaidBills = bills.filter(b => b.status !== 'paid');
   const clientNames = [...new Set(
     bills.filter(b => (b.status === 'unpaid' || b.status === 'partial' || b.status === 'overdue'))
@@ -783,7 +821,7 @@ export default function ReceiptVoucher() {
                     <td className="text-muted">{rcp.paymentMode}</td>
                     <td>
                       <div className="table-actions">
-                        <button className="icon-btn icon-btn-blue" onClick={() => printReceipt(rcp)} title="Print"><Printer size={15} /></button>
+                        <button className="icon-btn icon-btn-blue" onClick={() => downloadReceiptPdf(rcp)} title="Download PDF"><Printer size={15} /></button>
                         <button className="icon-btn" onClick={() => openEdit(rcp)} title="Edit"><Pencil size={15} /></button>
                         <button className="icon-btn icon-btn-red" onClick={() => handleDelete(rcp.id)} title="Delete"><Trash2 size={15} /></button>
                       </div>
