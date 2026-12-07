@@ -732,7 +732,10 @@ export async function buildVectorInvoicePdf({
   if (cess > 0 && !isDeliveryChallan) taxRowsList.push(['GST Cess', fmtAmt(cess)]);
   if (tcsAmount > 0 && !isDeliveryChallan) taxRowsList.push([`TCS${invoiceOptions.tcsSection ? ` (${invoiceOptions.tcsSection} @${invoiceOptions.tcsRate || 0}%)` : ''}`, fmtAmt(tcsAmount)]);
   if (invoiceDiscountAmt > 0 && !isDeliveryChallan) taxRowsList.push(['Less : Discount on total', `- ${fmtAmt(invoiceDiscountAmt)}`]);
-  if (showRoundOff && Math.abs(roundOff) >= 0.005 && !isDeliveryChallan) taxRowsList.push([roundOff < 0 ? 'Less : Round Off' : 'Round Off', fmtAmt(Math.abs(roundOff))]);
+  if (!isDeliveryChallan && (showRoundOff || Math.abs(roundOff) >= 0.005)) {
+    const rSign = roundOff < -0.004 ? '-' : (roundOff > 0.004 ? '+' : '');
+    taxRowsList.push(['Round Off', `${rSign}${curSym} ${fmtAmt(Math.abs(roundOff))}`]);
+  }
 
   const upiId = acct.upiId || profile.upiId || '';
   const paidForQr = Number(invoiceOptions?.paidAmount ?? invoiceOptions?.billPaidAmount ?? 0) || 0;
@@ -792,10 +795,10 @@ export async function buildVectorInvoicePdf({
     if (!showSignature || ps.signatureShow === false) return 0;
     const sigImg = profile?.signature || ps.signatureImage;
     const hasImg = sigImg && String(sigImg).startsWith('data:image/');
-    return 5.0 + (hasImg ? 10.5 : 4.5) + 17.5 + (showSignatoryText ? 4.5 : 1);
+    return 5.0 + (hasImg ? 10.5 : 4.5) + 18.5 + (showSignatoryText ? 4.5 : 1);
   };
 
-  // Realistic Adobe-style digital signature card (crisp slate-blue frame, header strip, checkmark status, signer metadata)
+  // Adobe-style electronic signature block with verification status & certificate note
   const drawSignatureStack = (rightX, topY) => {
     if (!showSignature || ps.signatureShow === false) return topY;
     let cy = topY + 3.5;
@@ -813,12 +816,12 @@ export async function buildVectorInvoicePdf({
       cy += 3.5;
     }
 
-    const sigBoxW = 54;
-    const sigBoxH = 16.5;
+    const sigBoxW = 56;
+    const sigBoxH = 18.0;
     const sigBoxX = rightX - sigBoxW;
-    const hdrH = 4.2;
+    const hdrH = 4.4;
 
-    doc.setDrawColor(59, 130, 246);
+    doc.setDrawColor(37, 99, 235);
     doc.setLineWidth(0.32);
     doc.setFillColor(239, 246, 255);
     doc.rect(sigBoxX, cy, sigBoxW, hdrH, 'FD');
@@ -827,14 +830,14 @@ export async function buildVectorInvoicePdf({
     doc.rect(sigBoxX, cy + hdrH, sigBoxW, sigBoxH - hdrH, 'FD');
     doc.line(sigBoxX, cy + hdrH, sigBoxX + sigBoxW, cy + hdrH);
 
-    // Adobe-style verified checkmark & header
+    // Checkmark icon in header
     doc.setDrawColor(21, 128, 61);
     doc.setLineWidth(0.45);
-    doc.line(sigBoxX + 2.0, cy + 2.3, sigBoxX + 3.0, cy + 3.3);
-    doc.line(sigBoxX + 3.0, cy + 3.3, sigBoxX + 5.0, cy + 1.2);
+    doc.line(sigBoxX + 2.0, cy + 2.4, sigBoxX + 3.0, cy + 3.4);
+    doc.line(sigBoxX + 3.0, cy + 3.4, sigBoxX + 5.0, cy + 1.3);
 
-    cellText('Digitally Signed', sigBoxX + 6.3, cy + 2.9, { bold: true, size: 6.1, color: [30, 58, 138] });
-    cellText('VERIFIED', sigBoxX + sigBoxW - 2.0, cy + 2.9, { bold: true, size: 5.4, color: [21, 128, 61], align: 'right' });
+    cellText('Signature Valid', sigBoxX + 6.3, cy + 3.0, { bold: true, size: 6.1, color: [21, 128, 61] });
+    cellText('ELECTRONIC STAMP', sigBoxX + sigBoxW - 2.0, cy + 3.0, { bold: true, size: 5.1, color: [30, 64, 175], align: 'right' });
 
     const stampDt = new Date().toLocaleString('en-IN', {
       day: '2-digit',
@@ -848,12 +851,13 @@ export async function buildVectorInvoicePdf({
     const orgLabel = String(profile.businessName || '').slice(0, 28);
     const locLabel = String(profile.state || 'India').slice(0, 24);
 
-    cellText(`Signer: ${signerLabel}`, sigBoxX + 2.0, cy + 7.1, { bold: true, size: 5.6, color: INK });
+    cellText(`Digitally signed by: ${signerLabel}`, sigBoxX + 2.0, cy + 7.2, { bold: true, size: 5.5, color: INK });
     if (orgLabel) {
-      cellText(`Org: ${orgLabel}`, sigBoxX + 2.0, cy + 9.9, { size: 5.3, color: MUTED });
+      cellText(`Organization: ${orgLabel}`, sigBoxX + 2.0, cy + 9.9, { size: 5.2, color: MUTED });
     }
-    cellText(`Date: ${stampDt}`, sigBoxX + 2.0, cy + 12.6, { size: 5.3, color: MUTED });
-    cellText(`Location: ${locLabel}`, sigBoxX + 2.0, cy + 15.2, { size: 5.3, color: MUTED });
+    cellText(`Date: ${stampDt}`, sigBoxX + 2.0, cy + 12.5, { size: 5.2, color: MUTED });
+    cellText(`Location: ${locLabel}`, sigBoxX + 2.0, cy + 15.1, { size: 5.2, color: MUTED });
+    cellText('Visual stamp (no CA .pfx cert)', sigBoxX + 2.0, cy + 17.2, { italic: true, size: 4.9, color: [180, 83, 9] });
 
     cy += sigBoxH + 3.2;
 
@@ -925,7 +929,7 @@ export async function buildVectorInvoicePdf({
   };
 
   let y = marginTop;
-  const pageFooterReserve = 12;
+  const pageFooterReserve = 14;
 
   if (style === 'saidurga' || style === 'boxed') {
     const isBoxed = style === 'boxed';
@@ -1172,7 +1176,7 @@ export async function buildVectorInvoicePdf({
       const tRows = [];
       if (showSubtotal) tRows.push([isBoxed ? 'Subtotal' : 'Taxable Value', `${curSym} ${fmtAmt(subTotal)}`, false]);
       if (totalDiscount > 0) tRows.push(['Discount', `- ${curSym} ${fmtAmt(totalDiscount)}`, false]);
-      taxRowsList.forEach(([k, v]) => tRows.push([k, `${curSym} ${v}`, false]));
+      taxRowsList.forEach(([k, v]) => tRows.push([k, k === 'Round Off' ? v : `${curSym} ${v}`, false]));
       if (showAmountCol) tRows.push([invoiceType === 'credit-note' ? 'Credit Amount' : 'Grand Total', `${curSym} ${fmtAmt(grandTotal)}`, true]);
       if (tdsAmount > 0) tRows.push([`Less: TDS (${invoiceOptions.tdsSection || ''}) · Net Recv.`, `${curSym} ${fmtAmt(netReceivable)}`, false]);
 
@@ -1518,21 +1522,20 @@ export async function buildVectorInvoicePdf({
       leftTopY += notesLines.length * 3.0 + 3.0;
     }
 
-    const topBandH = Math.max(rightTopUsed - fStart + 2, leftTopY - fStart + 2, 24);
-    const sigBottom = drawSignatureStack(marginX + boxW - 2.5, fStart + topBandH + 1);
-    const fH = Math.max(sigBottom - fStart + 2, topBandH + 22);
+    const sigBottom = drawSignatureStack(marginX + boxW - 2.5, fStart + Math.max(rightTopUsed - fStart + 1, 18));
+    const fH = Math.max(sigBottom - fStart + 2, leftTopY - fStart + 6, 36);
 
+    // Clean lower footer: left terms/pan/notes/seal without an empty half-box divider next to signature
     setStroke(0.28);
-    doc.rect(marginX, fStart, fMid - marginX, topBandH, 'S');
-    doc.rect(fMid, fStart, marginX + boxW - fMid, topBandH, 'S');
-    doc.rect(marginX, fStart + topBandH, fMid - marginX, fH - topBandH, 'S');
-    doc.rect(fMid, fStart + topBandH, marginX + boxW - fMid, fH - topBandH, 'S');
+    doc.rect(marginX, fStart, boxW, fH, 'S');
+    doc.line(fMid, fStart, fMid, fStart + fH);
 
     if (showCustomerSeal) {
-      cellText("Customer's Seal and Signature", marginX + 2.5, fStart + topBandH + 4.0, { size: 7.0, color: MUTED });
+      const sealY = Math.max(leftTopY + 2, fStart + fH - 12);
+      cellText("Customer's Seal and Signature", marginX + 2.5, sealY, { bold: true, size: 7.0, color: MUTED });
     }
   } else {
-    // Classic / Modern / Minimal — preserved as before
+    // Classic / Modern / Minimal — clean non-boxed styling with consistent accent & single UPI QR
     const isModern = style === 'modern';
     const isMinimal = style === 'minimal';
     if (isModern) {
@@ -1557,8 +1560,9 @@ export async function buildVectorInvoicePdf({
       y = 32;
 
       doc.setFillColor(248, 250, 252);
-      doc.rect(marginX, y, boxW, 6.5, 'FD');
+      doc.rect(marginX, y, boxW, 6.5, 'F');
       setStroke(0.24, ruleRgb);
+      doc.line(marginX, y + 6.5, marginX + boxW, y + 6.5);
       const barBits = [];
       if (showInvoiceNumber && details.invoiceNumber) barBits.push(`No: ${details.invoiceNumber}`);
       if (showInvoiceDate && details.invoiceDate) barBits.push(`Date: ${shortDate(details.invoiceDate)}`);
@@ -1707,23 +1711,24 @@ export async function buildVectorInvoicePdf({
     } else if (isMinimal) {
       doc.setFillColor(248, 250, 252);
       doc.rect(marginX, y, boxW, hH, 'F');
-      setStroke(0.28, ruleRgb);
+      setStroke(0.24, ruleRgb);
       doc.line(marginX, y + hH, marginX + boxW, y + hH);
     } else {
       doc.setFillColor(...thFillRgb);
-      doc.rect(marginX, y, boxW, hH, 'FD');
+      doc.rect(marginX, y, boxW, hH, 'F');
+      setStroke(0.24, ruleRgb);
+      doc.line(marginX, y, marginX + boxW, y);
+      doc.line(marginX, y + hH, marginX + boxW, y + hH);
     }
-    setStroke(0.28, ruleRgb);
     let cx = marginX;
     cols.forEach((c, i) => {
-      if (i && !isMinimal) doc.line(cx, y, cx, y + hH);
+      if (i && !isMinimal && !isModern) { setStroke(0.20, ruleRgb); doc.line(cx, y, cx, y + hH); }
       const tx = c.align === 'right' ? cx + c.w - 1.5 : (c.align === 'center' ? cx + c.w / 2 : cx + 1.5);
       cellText(c.label, tx, y + 4.7, { bold: true, size: 7.0, color: isModern ? [255, 255, 255] : (isMinimal ? INK : accentRgb), align: c.align });
       cx += c.w;
     });
     y += hH;
     resetWhiteFill();
-    const bodyStart = y;
 
     validItems.forEach((it, idx) => {
       const qty = Number(it.quantity) || 0, rate = Number(it.rate) || 0, taxRate = Number(it.taxPercent) || 0;
@@ -1754,17 +1759,10 @@ export async function buildVectorInvoicePdf({
         cellText(map[c.key] ?? '', tx, y + 4.2, { size: 7.3, align: c.align, bold: c.key === 'amt', color: INK });
         x0 += c.w;
       });
-      setStroke(0.24, ruleRgb);
+      setStroke(0.18, ruleRgb);
       doc.line(marginX, y + rH, marginX + boxW, y + rH);
       y += rH;
     });
-
-    if (!isMinimal) {
-      setStroke(0.28, ruleRgb);
-      doc.rect(marginX, bodyStart, boxW, y - bodyStart, 'S');
-      let vx = marginX;
-      cols.forEach((c, i) => { if (i) doc.line(vx, bodyStart, vx, y); vx += c.w; });
-    }
     y += 3.5;
 
     let leftTotY = y + 3.5;
@@ -1775,28 +1773,34 @@ export async function buildVectorInvoicePdf({
       const tRows = [];
       if (showSubtotal) tRows.push(['Subtotal', `${curSym} ${fmtAmt(subTotal)}`, false]);
       if (totalDiscount > 0) tRows.push(['Discount', `- ${curSym} ${fmtAmt(totalDiscount)}`, false]);
-      taxRowsList.forEach(([k, v]) => tRows.push([k, `${curSym} ${v}`, false]));
+      taxRowsList.forEach(([k, v]) => tRows.push([k, k === 'Round Off' ? v : `${curSym} ${v}`, false]));
       if (showAmountCol) tRows.push([invoiceType === 'credit-note' ? 'Credit Amount' : 'Total Due', `${curSym} ${fmtAmt(grandTotal)}`, true]);
       if (tdsAmount > 0) tRows.push([`Less: TDS (${invoiceOptions.tdsSection || ''})`, `- ${curSym} ${fmtAmt(tdsAmount)}`, false]);
       if (tdsAmount > 0) tRows.push(['Net Receivable', `${curSym} ${fmtAmt(netReceivable)}`, false]);
 
       const rowH = 6.2;
       totH = tRows.length * rowH;
-      if (!isMinimal) {
-        setStroke(0.28, ruleRgb);
-        doc.rect(tX, y, tW, totH, 'S');
-      }
       tRows.forEach(([k, v, bold], idx) => {
         const ry = y + idx * rowH;
-        if (idx && !isMinimal) { setStroke(0.24, ruleRgb); doc.line(tX, ry, marginX + boxW, ry); }
         if (bold && isModern) {
           doc.setFillColor(...accentRgb);
           doc.rect(tX, ry, tW, rowH, 'F');
+        } else if (bold) {
+          setStroke(0.28, accentRgb);
+          doc.line(tX, ry, marginX + boxW, ry);
+        }
+        if (!bold && !isMinimal && idx > 0) {
+          setStroke(0.16, ruleRgb);
+          doc.line(tX, ry, marginX + boxW, ry);
         }
         const rowColor = (bold && isModern) ? [255, 255, 255] : (bold ? accentRgb : INK);
         cellText(k, tX + 2, ry + 4.1, { bold, size: bold ? 8.2 : 7.4, color: rowColor });
         cellText(v, marginX + boxW - 2, ry + 4.1, { bold, size: bold ? 8.2 : 7.4, color: rowColor, align: 'right' });
       });
+      if (!isMinimal) {
+        setStroke(0.28, ruleRgb);
+        doc.line(tX, y + totH, marginX + boxW, y + totH);
+      }
       resetWhiteFill();
 
       if (showAmountWords) {
@@ -1844,7 +1848,54 @@ export async function buildVectorInvoicePdf({
     doc.text(doc.splitTextToSize(body, boxW), marginX, ey);
   }
 
+  // Invoice QR & Barcode on final page + page headers/footers + timestamp & SHA-256
+  const invCodeText = String(details?.invoiceNumber || '');
+  if (QRCodeMod && ps.invoiceQrEnabled && invCodeText) {
+    try {
+      const qrPayload = ps.invoiceQrUrl
+        ? ps.invoiceQrUrl.replace(/\{invoice_number\}/g, encodeURIComponent(invCodeText))
+        : invCodeText;
+      const invQrImg = await QRCodeMod.toDataURL(qrPayload, { errorCorrectionLevel: 'M', margin: 0, width: 180 });
+      doc.setPage(doc.getNumberOfPages());
+      const qrSz = 14;
+      const qx = pageW - marginX - qrSz;
+      const qy = pageH - marginBottom - qrSz - 10;
+      doc.addImage(invQrImg, 'PNG', qx, qy, qrSz, qrSz);
+      cellText('Invoice QR', qx + qrSz / 2, qy + qrSz + 2.8, { bold: true, size: 5.5, color: MUTED, align: 'center' });
+    } catch { /* skip on error */ }
+  }
+
+  if (ps.invoiceBarcodeEnabled && invCodeText) {
+    doc.setPage(doc.getNumberOfPages());
+    const bcX = marginX;
+    const bcY = pageH - marginBottom - 16.5;
+    const bcH = 6.5;
+    const barW = 0.45;
+    let curX = bcX;
+    doc.setFillColor(17, 24, 39);
+    const seedStr = `${invCodeText}|${details?.invoiceDate || ''}`;
+    for (let i = 0; i < seedStr.length; i++) {
+      const code = seedStr.charCodeAt(i);
+      const pattern = [
+        (code % 2) + 1,
+        ((code >> 1) % 2) + 1,
+        ((code >> 2) % 2) + 1,
+      ];
+      for (let pIdx = 0; pIdx < pattern.length; pIdx++) {
+        const segW = pattern[pIdx] * barW;
+        if (curX + segW <= marginX + 58) {
+          if (pIdx % 2 === 0) doc.rect(curX, bcY, segW, bcH, 'F');
+          curX += segW;
+        }
+      }
+      if (curX + barW <= marginX + 58) curX += barW;
+    }
+    cellText(`*${invCodeText}*`, bcX, bcY + bcH + 3.2, { bold: true, size: 6.2, color: INK });
+    resetWhiteFill();
+  }
+
   const totalPages = doc.getNumberOfPages() - startPage + 1;
+  const genTimestamp = new Date().toLocaleString('en-IN');
   for (let p = startPage; p < startPage + totalPages; p++) {
     doc.setPage(p);
     if (p > startPage && ps.pageHeaderEnabled && profile.businessName) {
@@ -1854,13 +1905,13 @@ export async function buildVectorInvoicePdf({
     }
     const footY = pageH - Math.max(7, marginBottom);
     setStroke(0.24, ruleRgb);
-    doc.line(marginX, footY - 4.5, marginX + boxW, footY - 4.5);
-    cellText(`Not a certificate-based digital signature. This is a Computer Generated ${typeConfig?.label || 'Document'}.`, pageW / 2, footY - 1.8, { size: 6.0, color: [100, 116, 139], align: 'center' });
+    doc.line(marginX, footY - 5.2, marginX + boxW, footY - 5.2);
+    cellText(`This is a Computer Generated ${typeConfig?.label || 'Document'} — Generated on ${genTimestamp}`, pageW / 2, footY - 2.3, { size: 5.9, color: [100, 116, 139], align: 'center' });
     if (shaHex) {
-      cellText(`SHA-256: ${shaHex}`, pageW / 2, footY + 1.4, { size: 5.4, color: [100, 116, 139], align: 'center' });
+      cellText(`SHA-256 Digital Fingerprint: ${shaHex}`, pageW / 2, footY + 0.9, { size: 5.3, color: [100, 116, 139], align: 'center' });
     }
     if (ps.pageNumbersEnabled && totalPages > 1) {
-      cellText(`Page ${p - startPage + 1} of ${totalPages}`, pageW - marginX, footY - 1.8, { size: 6.5, color: [100, 116, 139], align: 'right' });
+      cellText(`Page ${p - startPage + 1} of ${totalPages}`, pageW - marginX, footY - 2.3, { size: 6.5, color: [100, 116, 139], align: 'right' });
     }
   }
 
@@ -2086,38 +2137,39 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
       } catch { /* skip */ }
     }
 
-    const sigBoxW = 54;
-    const sigBoxH = 16.5;
+    const sigBoxW = 56;
+    const sigBoxH = 18.0;
     const sigBoxX = marginX + boxW - sigBoxW - 2;
     const sigBoxY = y + 15.5;
-    doc.setDrawColor(59, 130, 246);
+    doc.setDrawColor(37, 99, 235);
     doc.setLineWidth(0.32);
     doc.setFillColor(239, 246, 255);
-    doc.rect(sigBoxX, sigBoxY, sigBoxW, 4.2, 'FD');
+    doc.rect(sigBoxX, sigBoxY, sigBoxW, 4.4, 'FD');
     doc.setFillColor(255, 255, 255);
-    doc.rect(sigBoxX, sigBoxY + 4.2, sigBoxW, sigBoxH - 4.2, 'FD');
-    doc.line(sigBoxX, sigBoxY + 4.2, sigBoxX + sigBoxW, sigBoxY + 4.2);
+    doc.rect(sigBoxX, sigBoxY + 4.4, sigBoxW, sigBoxH - 4.4, 'FD');
+    doc.line(sigBoxX, sigBoxY + 4.4, sigBoxX + sigBoxW, sigBoxY + 4.4);
 
     doc.setDrawColor(21, 128, 61);
     doc.setLineWidth(0.45);
-    doc.line(sigBoxX + 2.0, sigBoxY + 2.3, sigBoxX + 3.0, sigBoxY + 3.3);
-    doc.line(sigBoxX + 3.0, sigBoxY + 3.3, sigBoxX + 5.0, sigBoxY + 1.2);
+    doc.line(sigBoxX + 2.0, sigBoxY + 2.4, sigBoxX + 3.0, sigBoxY + 3.4);
+    doc.line(sigBoxX + 3.0, sigBoxY + 3.4, sigBoxX + 5.0, sigBoxY + 1.3);
 
     doc.setFont(fontFam, 'bold');
     doc.setFontSize(6.1);
-    doc.setTextColor(30, 58, 138);
-    doc.text('Digitally Signed', sigBoxX + 6.3, sigBoxY + 2.9);
     doc.setTextColor(21, 128, 61);
-    doc.setFontSize(5.4);
-    doc.text('VERIFIED', sigBoxX + sigBoxW - 2.0, sigBoxY + 2.9, { align: 'right' });
+    doc.text('Signature Valid', sigBoxX + 6.3, sigBoxY + 3.0);
+    doc.setTextColor(30, 64, 175);
+    doc.setFontSize(5.1);
+    doc.text('ELECTRONIC STAMP', sigBoxX + sigBoxW - 2.0, sigBoxY + 3.0, { align: 'right' });
 
     doc.setFont(fontFam, 'normal');
     doc.setFontSize(5.5);
     doc.setTextColor(55, 65, 81);
     const stampDt = new Date().toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    doc.text(`Signer: ${cleanPdfText(ps.signatureName || safeProfile.businessName || '').slice(0, 26)}`, sigBoxX + 2.0, sigBoxY + 7.1);
+    doc.text(`Digitally signed by: ${cleanPdfText(ps.signatureName || safeProfile.businessName || '').slice(0, 26)}`, sigBoxX + 2.0, sigBoxY + 7.2);
     doc.text(`Date: ${stampDt}`, sigBoxX + 2.0, sigBoxY + 10.1);
     doc.text(`Location: ${cleanPdfText(safeProfile.state || 'India')}`, sigBoxX + 2.0, sigBoxY + 13.0);
+    doc.text('Visual stamp (no CA .pfx cert)', sigBoxX + 2.0, sigBoxY + 15.8);
 
     doc.setFont(fontFam, 'bold');
     doc.setFontSize(7.5);
