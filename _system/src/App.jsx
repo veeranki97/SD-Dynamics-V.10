@@ -44,6 +44,7 @@ const GeneralLedgerView = lazy(() => import('./components/GeneralLedgerView'));
 const PaymentReconView = lazy(() => import('./components/PaymentReconView'));
 const FinancialBooksView = lazy(() => import('./components/FinancialBooksView'));
 const BankFeedView = lazy(() => import('./components/BankFeedView'));
+const AnalyticsView = lazy(() => import('./components/AnalyticsView'));
 const VoucherEntryView = lazy(() => import('./components/VoucherEntryView'));
 const ServiceRevenueReport = lazy(() => import('./components/ServiceRevenueReport'));
 const WorkflowRulesView = lazy(() => import('./components/WorkflowRulesView'));
@@ -276,7 +277,7 @@ function App() {
       }
     } catch {}
     const saved = sessionStorage.getItem('gst_currentView') || 'dashboard';
-    const known = new Set(['dashboard','invoices','new','recurring','clients','vendors','inventory','expenses','purchases','workorders','purchaseorders','cashbook','costcenters','coa','generalledger','servicerev','finbooks','payrecon','bankfeed','vouchers','workflows','receipts','reports','filing','incometax','guide','settings','controlpanel','activity-log','system-health','payment-reminders','einvoice','budgets','dataexport','tasks','hrm','chart-settings']);
+    const known = new Set(['dashboard','invoices','new','recurring','clients','vendors','inventory','expenses','purchases','workorders','purchaseorders','cashbook','costcenters','coa','generalledger','servicerev','finbooks','payrecon','bankfeed','vouchers','workflows','receipts','reports','filing','incometax','guide','settings','controlpanel','activity-log','system-health','payment-reminders','einvoice','budgets','dataexport','tasks','hrm','chart-settings','analytics']);
     return known.has(saved) ? saved : 'dashboard';
   });
   const [profile, setProfile] = useState(null);
@@ -584,13 +585,14 @@ function App() {
     { id: 'receipts', icon: Receipt, label: 'Receipts', module: 'receipts', group: 'Cash & Banking' },
     { id: 'cashbook', icon: Banknote, label: 'Cash Book', module: 'reports', group: 'Cash & Banking' },
     { id: 'payrecon', icon: Scale, label: 'Payment Reconciliation', module: 'reports', group: 'Cash & Banking' },
-    { id: 'bankfeed', icon: Landmark, label: 'Bank Feed', module: 'reports', group: 'Cash & Banking' },
+    // Bank Feed moved under Cash Book tabs (still routable as bankfeed)
     { id: 'vouchers', icon: Calculator, label: 'Vouchers', module: 'reports', group: 'Accounting' },
     { id: 'coa', icon: Layers, label: 'Chart of Accounts', module: 'reports', group: 'Accounting' },
     { id: 'generalledger', icon: ScrollText, label: 'General Ledger', module: 'reports', group: 'Accounting' },
     { id: 'finbooks', icon: Landmark, label: 'Financial Books', module: 'reports', group: 'Accounting' },
     { id: 'budgets', icon: Target, label: 'Budgets', module: 'reports', group: 'Accounting' },
     { id: 'servicerev', icon: BarChart3, label: 'Service Revenue', module: 'reports', group: 'Accounting' },
+    { id: 'analytics', icon: BarChart3, label: 'Analytics', module: 'reports', group: 'Tax & Compliance' },
     { id: 'reports', icon: BarChart3, label: 'Reports', module: 'reports', group: 'Tax & Compliance' },
     // Data export lives under Reports (avoid duplicate sidebar entry)
     { id: 'filing', icon: BookOpen, label: 'GST Returns', module: 'gstReturns', group: 'Tax & Compliance' },
@@ -1402,6 +1404,9 @@ function App() {
         )}
         {currentView === 'receipts' && (
           <ReceiptVoucher key={businessKey} />
+        )}
+        {currentView === 'analytics' && (
+          <Suspense fallback={<ViewLoading />}><AnalyticsView key={businessKey} /></Suspense>
         )}
         {currentView === 'reports' && (
           <ReportsView key={businessKey} />

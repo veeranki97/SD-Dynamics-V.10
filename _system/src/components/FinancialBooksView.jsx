@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import React from 'react';
 import { getAllJournals, saveJournal, getAllBills, getAllExpenses, getAllWorkOrders, getAllCostCenters, getProfile, getAllAccounts } from '../store';
 import { formatCurrency, belongsToProfile } from '../utils';
 import {
@@ -305,6 +306,7 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
   const tabs = [
     { id: 'tb', label: 'Trial Balance' },
     { id: 'bs', label: 'Balance Sheet' },
+    { id: 'checkbooks', label: 'Check My Books' },
     { id: 'pnl', label: 'P&L' },
     { id: 'site', label: 'Site-wise P&L' },
     { id: 'wo', label: 'WO-wise P&L' },
@@ -390,6 +392,17 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
             )}
           </tbody>
         </table>
+      )}
+
+      
+      {tab === 'checkbooks' && (
+        <div className="glass-panel" style={{ padding: 16 }}>
+          <h3 style={{ marginTop: 0 }}>Check My Books</h3>
+          <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>
+            Diagnostic scan of open data (read-only). Does not change journals or invoices.
+          </p>
+          <CheckMyBooksPanel />
+        </div>
       )}
 
       {tab === 'bs' && (
@@ -814,5 +827,50 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
         </div>
       )}
     </div>
+  );
+}
+
+function CheckMyBooksPanel() {
+  const [rows, setRows] = useState([]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const findings = [];
+      try {
+        const { getAllBills, getAllJournals } = await import('../store');
+        const bills = (await getAllBills()) || [];
+        const journals = (await getAllJournals?.()) || [];
+        bills.forEach((b) => {
+          if (String(b.status || '').toLowerCase() === 'cancelled') return;
+          const gstin = b.data?.client?.gstin || b.clientGstin || '';
+          const items = b.data?.items || [];
+          const missingHsn = items.some((it) => !(it.hsn || it.sac));
+          if (missingHsn) findings.push({ level: 'warn', msg: `Invoice ${b.invoiceNumber || b.id}: line missing HSN/SAC` });
+          if (!gstin && Number(b.totalAmount || 0) > 0) findings.push({ level: 'info', msg: `Invoice ${b.invoiceNumber || b.id}: no client GSTIN (B2C ok)` });
+        });
+        const unbalanced = (journals || []).filter((j) => {
+          const lines = j.lines || j.entries || [];
+          if (!lines.length) return false;
+          const d = lines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
+          const c = lines.reduce((s, l) => s + (Number(l.credit) || 0), 0);
+          return Math.abs(d - c) > 0.05;
+        });
+        unbalanced.forEach((j) => findings.push({ level: 'error', msg: `Journal ${j.id || j.voucherNo || '?'}: debit/credit mismatch` }));
+        if (!findings.length) findings.push({ level: 'ok', msg: 'No issues found in this quick scan.' });
+      } catch (e) {
+        findings.push({ level: 'error', msg: String(e.message || e) });
+      }
+      if (!cancelled) setRows(findings);
+    })();
+    return () => { cancelled = true; };
+  }, []);
+  return (
+    <ul style={{ fontSize: '0.88rem', lineHeight: 1.5 }}>
+      {rows.map((r, i) => (
+        <li key={i} style={{ color: r.level === 'error' ? '#b91c1c' : r.level === 'warn' ? '#b45309' : r.level === 'ok' ? '#047857' : undefined }}>
+          {r.msg}
+        </li>
+      ))}
+    </ul>
   );
 }

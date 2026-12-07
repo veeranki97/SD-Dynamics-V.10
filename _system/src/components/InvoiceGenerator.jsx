@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
-import { ArrowLeft, Plus, Trash2, Download, UserPlus, Pencil, Settings, ChevronUp, ChevronDown, MessageCircle, Check, Loader, Truck, Printer, Eye, EyeOff, Copy, ArrowDown, Layers, Link2 } from 'lucide-react';
+import { FileText, ArrowLeft, Plus, Trash2, Download, UserPlus, Pencil, Settings, ChevronUp, ChevronDown, MessageCircle, Check, Loader, Truck, Printer, Eye, EyeOff, Copy, ArrowDown, Layers, Link2 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
 import { saveBill, getNextInvoiceNumber, getTermsTemplates, getAllClients, saveClient, getProfile, getAllProducts, saveProduct, getInvoiceDisplayOptions, saveInvoiceDisplayOptions, getAllProfiles, getRegionMode, saveRecurring, getAllBills, getAllWorkOrders, saveJournal, getAllCostCenters } from '../store';
@@ -17,6 +17,7 @@ import PrintPreviewModal from './PrintPreviewModal';
 import { ensureToken, findOrCreateFolder, uploadPDF } from '../services/googleDrive';
 import DOMPurify from 'dompurify';
 import InvoicePreview from './InvoicePreview';
+import { EInvoiceEditorModal } from './EInvoiceModal';
 import { suggestGstRate } from '../utils/hsnRates';
 import HelpButton from './HelpButton';
 import { getClientCredit, planCreditApplication } from '../utils/clientCredit';
@@ -1253,6 +1254,7 @@ const validateForSave = useCallback(() => {
   // "Cancel = discard" hit Cancel expecting to leave) to a proper 3-option
   // modal. Modal state below; handleBack just opens it.
   const [leaveModal, setLeaveModal] = useState(false);
+  const [showEInvoiceModal, setShowEInvoiceModal] = useState(false);
   const handleBack = () => {
     // v1.10.22 — use isDirty (real change tracking) instead of
     // autoSaveStatus. autoSaveStatus starts at 'idle' on mount and only
@@ -1627,7 +1629,7 @@ const validateForSave = useCallback(() => {
       } catch { gsp = null; }
       const einvOn = !!(gsp && (gsp.enabled || gsp.eInvoiceEnabled || gsp.requireIrn));
       if (einvOn && isB2B) {
-        const irn = String(details?.irn || details?.IRN || details?.einvoiceIrn || '').trim();
+        const irn = String(details?.irnNumber || details?.irn || details?.IRN || details?.einvoiceIrn || '').trim();
         irnOk = irn.length > 0;
         irnLabel = irnOk ? 'IRN filled (e-Invoice)' : 'IRN filled (e-Invoice enabled for B2B)';
       }
@@ -4028,6 +4030,13 @@ const printInvoiceViaIframe = async () => {
               <Truck size={18} /> E-Way Bill
             </button>
           )}
+          {invoiceType === 'tax-invoice' && (
+            <button type="button" className="btn btn-secondary"
+              onClick={() => setShowEInvoiceModal(true)}
+              title="Download e-invoice JSON or paste IRN from NIC portal">
+              <FileText size={18} /> E-Invoice
+            </button>
+          )}
           {/* v1.10.65 — requested (#58 item 2, @sangwanmail-eng): "to access
               show preview and hide preview button once you are at the bottom
               of the page, you have to scroll all page."
@@ -5662,6 +5671,37 @@ const printInvoiceViaIframe = async () => {
         invoiceOptions={invoiceOptions}
       />
 
+      {showEInvoiceModal && (
+        <EInvoiceEditorModal
+          billShape={{
+            invoiceNumber: details.invoiceNumber,
+            invoiceType,
+            invoiceDate: details.invoiceDate,
+            totalAmount: totals?.total,
+            client,
+            items,
+            totals,
+            details,
+          }}
+          profile={profile}
+          saved={!!(hasBeenSaved?.current || editingBill?.id)}
+          onClose={() => setShowEInvoiceModal(false)}
+          onSaveIrn={async (payload) => {
+            if (!payload) {
+              setDetails((d) => ({ ...d, irnNumber: '', irnAckNo: '', irnAckDate: '', signedQr: '' }));
+              return;
+            }
+            setDetails((d) => ({
+              ...d,
+              irnNumber: payload.irn || '',
+              irnAckNo: payload.ackNo || '',
+              irnAckDate: payload.ackDate || '',
+              signedQr: payload.signedQr || '',
+            }));
+            try { toast('IRN saved on form — click Save to persist', 'success'); } catch (_) {}
+          }}
+        />
+      )}
       {leaveModal && (
         <div className="modal-overlay" onClick={leaveActions.cancel}>
           <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px' }}>

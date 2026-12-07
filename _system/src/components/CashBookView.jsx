@@ -5,6 +5,7 @@ import { activeGlJournals } from '../utils/glPosting';
 import { formatCurrency, belongsToProfile, localToday } from '../utils';
 import { toast } from './Toast';
 import PageHeader from './PageHeader';
+import BankFeedView from './BankFeedView';
 
 function openPrintHtml(html, title) {
   const t = String(title || 'Cash-Book').replace(/[/\\?%*:|"<>]/g, '-');
@@ -317,9 +318,16 @@ export default function CashBookView() {
       <div style={{ display: 'flex', gap: 8, margin: '8px 0 18px', padding: 5, borderRadius: 12, background: 'var(--surface-muted, #f1f5f9)', width: 'fit-content', maxWidth: '100%' }}>
         <button type="button" className={`btn ${tab === 'ledger' ? 'btn-primary' : 'btn-secondary'}`} style={{ borderRadius: 9, minHeight: 38 }} onClick={() => setTab('ledger')}><Landmark size={15} style={{ marginRight: 7, verticalAlign: 'text-bottom' }} />Bank Ledger</button>
         <button type="button" className={`btn ${tab === 'day' ? 'btn-primary' : 'btn-secondary'}`} style={{ borderRadius: 9, minHeight: 38 }} onClick={() => setTab('day')}><CalendarDays size={15} style={{ marginRight: 7, verticalAlign: 'text-bottom' }} />Day Book</button>
+        <button type="button" className={`btn ${tab === 'bankfeed' ? 'btn-primary' : 'btn-secondary'}`} style={{ borderRadius: 9, minHeight: 38 }} onClick={() => setTab('bankfeed')}>Bank Feed</button>
       </div>
 
-      {tab === 'ledger' ? (
+      {tab === 'bankfeed' && (
+        <div style={{ marginTop: 4 }}>
+          <BankFeedView />
+        </div>
+      )}
+
+      {tab !== 'bankfeed' && (tab === 'ledger' ? (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 205px), 1fr))', gap: 10, marginBottom: 14 }}>
           <div style={cashBookCardStyle}>
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
@@ -365,9 +373,9 @@ export default function CashBookView() {
             </div>
           </div>)}
         </div>;
-      })()}
+      })())}
 
-      {tab === 'day' && (() => {
+      {tab !== 'bankfeed' && tab === 'day' && (() => {
         const dayRows = rows.filter(r => r.date === dayDate);
         const tin = dayRows.reduce((s, r) => s + r.inflow, 0);
         const tout = dayRows.reduce((s, r) => s + r.outflow, 0);
@@ -404,7 +412,7 @@ export default function CashBookView() {
         );
       })()}
 
-      {tab === 'ledger' && (
+      {tab !== 'bankfeed' && tab === 'ledger' && (
         <>
           <div className="list-module glass-panel" style={{
             display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center',

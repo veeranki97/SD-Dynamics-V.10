@@ -412,6 +412,15 @@ function AppLockSettingsPanel() {
 
 
 export default function SettingsView({ onSaved }) {
+  const [settingsSearch, setSettingsSearch] = useState('');
+  useEffect(() => {
+    const q = settingsSearch.trim().toLowerCase();
+    document.querySelectorAll('[data-settings-section]').forEach((el) => {
+      if (!q) { el.style.display = ''; return; }
+      const text = (el.textContent || '').toLowerCase();
+      el.style.display = text.includes(q) ? '' : 'none';
+    });
+  }, [settingsSearch]);
   const [profile, setProfile] = useState({
     businessName: '', address: '', state: '', gstin: '', pan: '',
     email: '', phone: '', bankName: '', accountNumber: '', ifsc: '',
@@ -1206,7 +1215,18 @@ export default function SettingsView({ onSaved }) {
            card, gear glyph in a rounded badge for visual identity, and
            a subtle count chip showing how many sections there are so
            the user has a scale expectation before diving in. */}
-      <PageHeader
+      
+      <div style={{ marginBottom: 12, maxWidth: 420 }}>
+        <input
+          type="search"
+          className="form-input"
+          placeholder="Search settings…"
+          value={settingsSearch}
+          onChange={(e) => setSettingsSearch(e.target.value)}
+          aria-label="Search settings"
+        />
+      </div>
+<PageHeader
         icon="⚙"
         title="Settings"
         subtitle="Business profile, branding, integrations and data"
