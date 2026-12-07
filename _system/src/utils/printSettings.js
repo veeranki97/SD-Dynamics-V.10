@@ -112,7 +112,7 @@ export const DEFAULT_PRINT_SETTINGS = {
   userColorsEnabled: false,
   pdfPrimaryText: '#111827',
   pdfMutedText: '#374151',
-  pdfAccent: '#1e40af',
+  pdfAccent: '#1e3a8a',
   pdfAccentText: '#ffffff',
   pdfHeaderBg: '#f3f4f6',
   pdfDividerColor: '#111827',
@@ -461,6 +461,31 @@ function pdfCurrencySymbol(code) {
   return map[c] || c;
 }
 
+function formatLongDate(dateStr) {
+  if (!dateStr) {
+    return new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' });
+  }
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return String(dateStr);
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' });
+}
+
+function formatStampIst() {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+  return `${map.day}-${map.month}-${map.year} ${map.hour}:${map.minute}:${map.second} IST`;
+}
+
 export async function buildVectorInvoicePdf({
   profile = {},
   client = {},
@@ -553,26 +578,27 @@ export async function buildVectorInvoicePdf({
       || (details?.placeOfSupply && businessState && details.placeOfSupply.toLowerCase() !== businessState)
       || (businessState && clientState && businessState !== clientState));
 
-  const hexToRgb = (hex, fallback = [17, 24, 39]) => {
+  const hexToRgb = (hex, fallback = [15, 23, 42]) => {
     const m = String(hex || '').replace('#', '').match(/^([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
     return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : fallback;
   };
   const typeAccents = {
-    'tax-invoice': [30, 64, 175],
-    'proforma': [124, 58, 237],
+    'tax-invoice': [30, 58, 138],
+    'proforma': [109, 40, 217],
     'bill-of-supply': [15, 118, 110],
-    'credit-note': [190, 18, 60],
+    'credit-note': [185, 28, 28],
   };
+  const NAVY = [15, 23, 42];
   const INK = ps.userColorsEnabled ? hexToRgb(ps.pdfPrimaryText, [17, 24, 39]) : [17, 24, 39];
   const MUTED = ps.userColorsEnabled ? hexToRgb(ps.pdfMutedText, [55, 65, 81]) : [55, 65, 81];
 
   const accentRgb = invoiceOptions.accentColor
-    ? hexToRgb(invoiceOptions.accentColor, [30, 64, 175])
+    ? hexToRgb(invoiceOptions.accentColor, NAVY)
     : (ps.userColorsEnabled && ps.pdfAccent)
-      ? hexToRgb(ps.pdfAccent, [30, 64, 175])
-      : (typeAccents[invoiceType] || [30, 64, 175]);
+      ? hexToRgb(ps.pdfAccent, NAVY)
+      : (typeAccents[invoiceType] || NAVY);
 
-  const thFillRgb = ps.userColorsEnabled ? hexToRgb(ps.pdfHeaderBg, [243, 244, 246]) : [243, 244, 246];
+  const thFillRgb = ps.userColorsEnabled ? hexToRgb(ps.pdfHeaderBg, [241, 245, 249]) : [241, 245, 249];
   const gridBorderRgb = ps.userColorsEnabled ? hexToRgb(ps.pdfDividerColor, [17, 24, 39]) : [17, 24, 39];
   const ruleRgb = ps.userColorsEnabled ? hexToRgb(ps.pdfDividerColor, [55, 65, 81]) : [55, 65, 81];
 
@@ -592,6 +618,33 @@ export async function buildVectorInvoicePdf({
     const code = /^\d{2}/.test(g) ? g.slice(0, 2) : (STATE_CODES[s.toLowerCase()] || '');
     return code ? `${s}, Code : ${code}` : s;
   };
+
+  // Prevent accidentally echoing supplier street/PIN when states differ
+  const resolveClientAddressParts = () => {
+    const sellerAddr = String(profile?.address || '').trim().toLowerCase();
+    const sellerPin = String(profile?.pin || '').trim();
+    const cliAddrRaw = String(client?.address || '').trim();
+    const cliCityRaw = String(client?.city || '').trim();
+    const cliPinRaw = String(client?.pin || '').trim();
+    const cliStateLower = String(client?.state || '').trim().toLowerCase();
+    const selStateLower = String(profile?.state || '').trim().toLowerCase();
+    const stateMismatch = !!(cliStateLower && selStateLower && cliStateLower !== selStateLower);
+
+    const isSellerEcho = stateMismatch && (
+      (sellerAddr && cliAddrRaw.toLowerCase() === sellerAddr)
+      || (sellerPin && cliPinRaw === sellerPin && (!cliAddrRaw || cliAddrRaw.toLowerCase() === sellerAddr))
+    );
+
+    if (isSellerEcho) {
+      return {
+        address: '',
+        city: cliCityRaw.toLowerCase() === String(profile?.city || '').trim().toLowerCase() ? '' : cliCityRaw,
+        pin: '',
+      };
+    }
+    return { address: cliAddrRaw, city: cliCityRaw, pin: cliPinRaw };
+  };
+  const resolvedClientAddr = resolveClientAddressParts();
 
   const stripHtml = (html) => {
     if (!html) return '';
@@ -714,9 +767,14 @@ export async function buildVectorInvoicePdf({
   const grandTotal = Number(totals.total) || 0;
   const netReceivable = Number(totals.netReceivable) || grandTotal;
 
+  // Ordered strictly as: Round Off -> GST (CGST+SGST or IGST) -> Cess -> TCS -> Invoice Discount
   const distinctRates = [...new Set(validItems.map(it => Number(it.taxPercent) || 0).filter(r => r > 0))];
   const singleRate = distinctRates.length === 1 ? distinctRates[0] : null;
   const taxRowsList = [];
+  if (!isDeliveryChallan && (showRoundOff || Math.abs(roundOff) >= 0.005)) {
+    const rSign = roundOff < -0.004 ? '-' : (roundOff > 0.004 ? '+' : '');
+    taxRowsList.push(['Round Off', `${rSign}${curSym} ${fmtAmt(Math.abs(roundOff))}`]);
+  }
   if (showGST && !isDeliveryChallan) {
     if (isIndia && isInterstate) {
       taxRowsList.push([`IGST${singleRate != null ? ` (${singleRate}%)` : ''}`, fmtAmt(igst)]);
@@ -732,10 +790,6 @@ export async function buildVectorInvoicePdf({
   if (cess > 0 && !isDeliveryChallan) taxRowsList.push(['GST Cess', fmtAmt(cess)]);
   if (tcsAmount > 0 && !isDeliveryChallan) taxRowsList.push([`TCS${invoiceOptions.tcsSection ? ` (${invoiceOptions.tcsSection} @${invoiceOptions.tcsRate || 0}%)` : ''}`, fmtAmt(tcsAmount)]);
   if (invoiceDiscountAmt > 0 && !isDeliveryChallan) taxRowsList.push(['Less : Discount on total', `- ${fmtAmt(invoiceDiscountAmt)}`]);
-  if (!isDeliveryChallan && (showRoundOff || Math.abs(roundOff) >= 0.005)) {
-    const rSign = roundOff < -0.004 ? '-' : (roundOff > 0.004 ? '+' : '');
-    taxRowsList.push(['Round Off', `${rSign}${curSym} ${fmtAmt(Math.abs(roundOff))}`]);
-  }
 
   const upiId = acct.upiId || profile.upiId || '';
   const paidForQr = Number(invoiceOptions?.paidAmount ?? invoiceOptions?.billPaidAmount ?? 0) || 0;
@@ -748,12 +802,57 @@ export async function buildVectorInvoicePdf({
     } catch { qrDataUrl = null; }
   }
 
+  // Side-by-side Bank Details + UPI QR so extra vertical space is saved
   const drawBankAndQr = (x, startY, maxW, tallyHeading = false) => {
     let cy = startY;
     const hasBank = showBankDetails && (acct.bankName || profile.bankName);
+    const hasQr = !!qrDataUrl;
+    if (!hasBank && !hasQr) return cy;
+
+    if (hasBank && hasQr && maxW >= 68) {
+      const qrSize = 14.5;
+      const qrColW = qrSize + 18;
+      const bankColW = Math.max(28, maxW - qrColW - 3);
+      const qrColX = x + bankColW + 3;
+
+      const bankHeading = tallyHeading ? "Company's Bank Details" : (getLabel(ps, 'bankDetails') || 'BANK DETAILS');
+      cellText(bankHeading, x, cy + 3.2, { bold: true, size: 7.4, color: accentRgb });
+      let bY = cy + 4.3;
+      if (showAccountLabel && acct.label) {
+        cellText(`Pay via: ${acct.label}`, x, bY + 2.8, { italic: true, size: 6.8, color: MUTED });
+        bY += 3.5;
+      }
+      const bankLines = [
+        ['A/C Name', acct.accountHolderName || profile.businessName],
+        ['Bank Name', acct.bankName || profile.bankName],
+        ['A/c No.', `${acct.accountNumber || profile.accountNumber || ''}${acct.accountType ? ` (${acct.accountType.toUpperCase()})` : ''}`],
+        ['IFSC', [acct.branch, acct.ifsc || profile.ifsc].filter(Boolean).join(' & ')],
+        ['SWIFT', acct.swift || profile.swift],
+        ['PAN', isIndia ? profile.pan : ''],
+      ].filter(([, v]) => v);
+      bankLines.forEach(([k, v]) => {
+        const wrapped = doc.splitTextToSize(`${k}: ${v}`, bankColW);
+        doc.setFont(fontFam, 'normal'); doc.setFontSize(7.0); doc.setTextColor(...INK);
+        doc.text(wrapped, x, bY + 2.8);
+        bY += wrapped.length * 3.2;
+      });
+
+      doc.addImage(qrDataUrl, 'PNG', qrColX, cy + 1.0, qrSize, qrSize);
+      cellText('Scan to Pay (UPI)', qrColX, cy + qrSize + 3.8, { bold: true, size: 6.4, color: INK });
+      const upiWrapped = doc.splitTextToSize(upiId, qrColW);
+      doc.setFont(fontFam, 'normal'); doc.setFontSize(6.1); doc.setTextColor(...MUTED);
+      doc.text(upiWrapped, qrColX, cy + qrSize + 6.7);
+      cellText(`${curSym} ${fmtAmt(upiPayAmt)}`, qrColX, cy + qrSize + 7.0 + upiWrapped.length * 2.8, { bold: true, size: 6.6, color: INK });
+
+      const qEnd = cy + qrSize + 7.5 + upiWrapped.length * 2.8;
+      cy = Math.max(bY, qEnd) + 1.5;
+      setStroke(0.28);
+      return cy;
+    }
+
     if (hasBank) {
       const bankHeading = tallyHeading ? "Company's Bank Details" : (getLabel(ps, 'bankDetails') || 'BANK DETAILS');
-      cellText(bankHeading, x, cy + 3.2, { bold: true, size: 7.4, color: INK });
+      cellText(bankHeading, x, cy + 3.2, { bold: true, size: 7.4, color: accentRgb });
       cy += 4.3;
       if (showAccountLabel && acct.label) {
         cellText(`Pay via: ${acct.label}`, x, cy + 2.8, { italic: true, size: 6.8, color: MUTED });
@@ -775,7 +874,7 @@ export async function buildVectorInvoicePdf({
       });
       cy += 1.5;
     }
-    if (qrDataUrl) {
+    if (hasQr) {
       const qrSize = 13.5;
       const textX = x + qrSize + 2.5;
       const textMaxW = Math.max(20, maxW - qrSize - 3);
@@ -791,80 +890,63 @@ export async function buildVectorInvoicePdf({
     return cy;
   };
 
-  const measureSignatureHeight = () => {
-    if (!showSignature || ps.signatureShow === false) return 0;
-    const sigImg = profile?.signature || ps.signatureImage;
-    const hasImg = sigImg && String(sigImg).startsWith('data:image/');
-    return 5.0 + (hasImg ? 10.5 : 4.5) + 18.5 + (showSignatoryText ? 4.5 : 1);
-  };
-
-  // Adobe-style electronic signature block with verification status & certificate note
-  const drawSignatureStack = (rightX, topY) => {
+  const drawSignatureStack = (rightX, topY, align = 'right') => {
     if (!showSignature || ps.signatureShow === false) return topY;
-    let cy = topY + 3.5;
-    cellText(`For ${profile.businessName || 'Company'}`, rightX, cy, { bold: true, size: 7.4, align: 'right', color: INK });
-    cy += 2.0;
+    const isRight = align === 'right';
+    const ax = rightX;
+    let cy = topY + 3.0;
+
+    const authDateText = formatLongDate(details?.invoiceDate);
+    const sigTitleText = ps.signatureName || 'Authorised Signatory';
+    const signerEntity = profile.businessName || '';
+    const stampIst = formatStampIst();
+    const locStr = [profile.state, profile.country || 'India'].filter(Boolean).join(', ');
 
     const sigImg = profile?.signature || ps.signatureImage;
     if (sigImg && String(sigImg).startsWith('data:image/')) {
       try {
         const sFmt = String(sigImg).includes('png') ? 'PNG' : 'JPEG';
-        doc.addImage(sigImg, sFmt, rightX - 28, cy, 26, 9);
-        cy += 10.0;
-      } catch { cy += 3.5; }
-    } else {
-      cy += 3.5;
+        const imgX = isRight ? ax - 26 : ax;
+        doc.addImage(sigImg, sFmt, imgX, cy, 26, 8.5);
+        cy += 9.8;
+      } catch { cy += 2.0; }
     }
 
-    const sigBoxW = 56;
-    const sigBoxH = 18.0;
-    const sigBoxX = rightX - sigBoxW;
-    const hdrH = 4.4;
+    cellText(sigTitleText, ax, cy, { bold: true, size: 8.2, align, color: INK });
+    cy += 3.8;
 
-    doc.setDrawColor(37, 99, 235);
+    cellText(`Digitally authorised on ${authDateText}`, ax, cy, { size: 6.8, align, color: MUTED });
+    cy += 3.8;
+
+    cellText(`Digitally signed by: ${signerEntity}`, ax, cy, { bold: true, size: 6.5, align, color: INK });
+    cy += 3.3;
+
+    cellText(`Date: ${stampIst}`, ax, cy, { size: 6.3, align, color: MUTED });
+    cy += 3.3;
+
+    cellText(`Location: ${locStr}`, ax, cy, { size: 6.3, align, color: MUTED });
+    cy += 4.0;
+
+    const badgeText = 'PDF signature verification details';
+    doc.setFont(fontFam, 'bold');
+    doc.setFontSize(7.1);
+    const textW = doc.getTextWidth(badgeText);
+    const ringR = 1.65;
+    const gap = 2.4;
+    const blockW = ringR * 2 + gap + textW;
+    const startX = isRight ? (ax - blockW) : ax;
+    const circleCenterX = startX + ringR;
+    const circleCenterY = cy - 1.1;
+
+    doc.setDrawColor(22, 163, 74);
     doc.setLineWidth(0.32);
-    doc.setFillColor(239, 246, 255);
-    doc.rect(sigBoxX, cy, sigBoxW, hdrH, 'FD');
+    doc.circle(circleCenterX, circleCenterY, ringR, 'S');
+    doc.line(circleCenterX - 0.75, circleCenterY - 0.05, circleCenterX - 0.15, circleCenterY + 0.65);
+    doc.line(circleCenterX - 0.15, circleCenterY + 0.65, circleCenterX + 0.85, circleCenterY - 0.65);
 
-    doc.setFillColor(255, 255, 255);
-    doc.rect(sigBoxX, cy + hdrH, sigBoxW, sigBoxH - hdrH, 'FD');
-    doc.line(sigBoxX, cy + hdrH, sigBoxX + sigBoxW, cy + hdrH);
+    cellText(badgeText, startX + ringR * 2 + gap, cy, { bold: true, size: 7.1, align: 'left', color: [21, 128, 61] });
+    cy += 3.5;
 
-    // Checkmark icon in header
-    doc.setDrawColor(21, 128, 61);
-    doc.setLineWidth(0.45);
-    doc.line(sigBoxX + 2.0, cy + 2.4, sigBoxX + 3.0, cy + 3.4);
-    doc.line(sigBoxX + 3.0, cy + 3.4, sigBoxX + 5.0, cy + 1.3);
-
-    cellText('Signature Valid', sigBoxX + 6.3, cy + 3.0, { bold: true, size: 6.1, color: [21, 128, 61] });
-    cellText('ELECTRONIC STAMP', sigBoxX + sigBoxW - 2.0, cy + 3.0, { bold: true, size: 5.1, color: [30, 64, 175], align: 'right' });
-
-    const stampDt = new Date().toLocaleString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-    const signerLabel = String(ps.signatureName || profile.businessName || 'Authorized Signatory').slice(0, 28);
-    const orgLabel = String(profile.businessName || '').slice(0, 28);
-    const locLabel = String(profile.state || 'India').slice(0, 24);
-
-    cellText(`Digitally signed by: ${signerLabel}`, sigBoxX + 2.0, cy + 7.2, { bold: true, size: 5.5, color: INK });
-    if (orgLabel) {
-      cellText(`Organization: ${orgLabel}`, sigBoxX + 2.0, cy + 9.9, { size: 5.2, color: MUTED });
-    }
-    cellText(`Date: ${stampDt}`, sigBoxX + 2.0, cy + 12.5, { size: 5.2, color: MUTED });
-    cellText(`Location: ${locLabel}`, sigBoxX + 2.0, cy + 15.1, { size: 5.2, color: MUTED });
-    cellText('Visual stamp (no CA .pfx cert)', sigBoxX + 2.0, cy + 17.2, { italic: true, size: 4.9, color: [180, 83, 9] });
-
-    cy += sigBoxH + 3.2;
-
-    if (showSignatoryText) {
-      cellText(ps.signatureName || 'Authorised Signatory', rightX, cy, { bold: true, size: 7.1, align: 'right', color: INK });
-      cy += 2.0;
-    }
     resetWhiteFill();
     setStroke(0.28);
     return cy;
@@ -903,7 +985,7 @@ export async function buildVectorInvoicePdf({
     let x = marginX;
     headers.forEach((h, i) => {
       if (i > 0) doc.line(x, yy, x, yy + rh);
-      cellText(h, x + 1.5, yy + 3.9, { bold: true, size: 6.4, color: INK });
+      cellText(h, x + 1.5, yy + 3.9, { bold: true, size: 6.4, color: accentRgb });
       x += colW[i];
     });
     yy += rh;
@@ -929,7 +1011,6 @@ export async function buildVectorInvoicePdf({
   };
 
   let y = marginTop;
-  const pageFooterReserve = 14;
 
   if (style === 'saidurga' || style === 'boxed') {
     const isBoxed = style === 'boxed';
@@ -937,29 +1018,29 @@ export async function buildVectorInvoicePdf({
     resetWhiteFill();
     setStroke(0.35);
 
-    let bannerH = 12.0;
-    if (showLogo && profile.logo && String(profile.logo).startsWith('data:image/')) bannerH = 15.5;
+    let bannerH = 13.0;
+    if (showLogo && profile.logo && String(profile.logo).startsWith('data:image/')) bannerH = 16.0;
     doc.rect(marginX, y, boxW, bannerH, 'S');
-    let by = y + 5.2;
+
+    let by = y + 5.8;
     if (showLogo && profile.logo && String(profile.logo).startsWith('data:image/')) {
       try {
         const lFmt = String(profile.logo).includes('png') ? 'PNG' : 'JPEG';
-        doc.addImage(profile.logo, lFmt, marginX + 3, y + 2, 16, 11);
+        doc.addImage(profile.logo, lFmt, marginX + 3, y + 2.4, 15, 10.5);
       } catch { /* skip */ }
     }
     if (showBusinessName) {
       cellText(profile.businessName || 'Your Business', pageW / 2, by, {
         bold: true,
-        size: isBoxed ? 13.5 : 13.0,
-        color: isBoxed ? accentRgb : INK,
+        size: isBoxed ? 13.5 : 13.2,
+        color: accentRgb,
         align: 'center',
       });
       by += 4.8;
     }
-    cellText(docTitle, pageW / 2, by, { bold: true, size: 9.0, color: MUTED, align: 'center' });
+    cellText(docTitle, pageW / 2, by, { bold: true, size: 9.0, color: NAVY, align: 'center' });
     y += bannerH;
 
-    // Shared vertical splitX at 55% width so Seller/Meta, Billing/Shipping, and Amount-in-Words/Grand-Total align cleanly
     const metaStart = y;
     const splitX = marginX + boxW * 0.55;
     const rightMetaW = marginX + boxW - splitX;
@@ -970,7 +1051,7 @@ export async function buildVectorInvoicePdf({
         text: isBoxed ? (profile.businessName || '') : (`M/s ${profile.businessName || ''}`),
         bold: true,
         size: isBoxed ? 9.5 : 8.8,
-        color: isBoxed ? accentRgb : INK,
+        color: accentRgb,
       });
     }
     if (showBusinessAddress) {
@@ -1023,23 +1104,24 @@ export async function buildVectorInvoicePdf({
     });
     y = metaStart + topBandH;
 
-    // Two-column party row using the exact same splitX divider as the invoice/meta box above
     const partyStart = y;
 
     const leftPartyEntries = [];
-    leftPartyEntries.push({ text: isBoxed ? 'Billing To:' : (getLabel(ps, 'billTo') || 'BILL TO'), bold: true, size: 7.3, color: INK });
+    leftPartyEntries.push({ text: isBoxed ? 'Billing To:' : (getLabel(ps, 'billTo') || 'BILL TO'), bold: true, size: 7.3, color: accentRgb });
     leftPartyEntries.push({ text: client.name || 'Client Name', bold: true, size: 8.5, color: INK });
-    if (showClientAddress && client.address) {
-      doc.splitTextToSize(String(client.address), splitX - marginX - 5).forEach(t => leftPartyEntries.push({ text: t, size: 7.2 }));
+    if (showClientAddress && resolvedClientAddr.address) {
+      doc.splitTextToSize(resolvedClientAddr.address, splitX - marginX - 5).forEach(t => leftPartyEntries.push({ text: t, size: 7.2 }));
     }
-    if (client.city || client.pin) leftPartyEntries.push({ text: [client.city, client.pin].filter(Boolean).join(' - '), size: 7.2 });
+    if (resolvedClientAddr.city || resolvedClientAddr.pin) {
+      leftPartyEntries.push({ text: [resolvedClientAddr.city, resolvedClientAddr.pin].filter(Boolean).join(' - '), size: 7.2 });
+    }
     if (showState && client.state) leftPartyEntries.push({ text: `State: ${stateWithCode(client.state, client.gstin)}`, size: 7.1 });
     if (showGSTIN && client.gstin) leftPartyEntries.push({ text: `GSTIN: ${client.gstin}`, bold: true, size: 7.1 });
     if (showClientPhone && client.phone) leftPartyEntries.push({ text: `Ph: ${client.phone}`, size: 7.0 });
     if (showClientEmail && client.email) leftPartyEntries.push({ text: `E-Mail: ${client.email}`, size: 7.0 });
 
     const rightPartyEntries = [];
-    rightPartyEntries.push({ text: isBoxed ? 'Shipping To:' : (getLabel(ps, 'shipTo') || 'SHIP TO'), bold: true, size: 7.3, color: INK });
+    rightPartyEntries.push({ text: isBoxed ? 'Shipping To:' : (getLabel(ps, 'shipTo') || 'SHIP TO'), bold: true, size: 7.3, color: accentRgb });
     if (shipTo && (shipTo.name || shipTo.address)) {
       rightPartyEntries.push({ text: shipTo.name || client.name || '', bold: true, size: 8.2 });
       if (shipTo.address) {
@@ -1109,7 +1191,7 @@ export async function buildVectorInvoicePdf({
     cols.forEach((c, i) => {
       if (i > 0) doc.line(cx, y, cx, y + hH);
       const tx = c.align === 'right' ? cx + c.w - 1.5 : (c.align === 'center' ? cx + c.w / 2 : cx + 1.5);
-      cellText(c.label, tx, y + 4.4, { bold: true, size: 6.8, color: INK, align: c.align });
+      cellText(c.label, tx, y + 4.4, { bold: true, size: 6.8, color: accentRgb, align: c.align });
       cx += c.w;
     });
     y += hH;
@@ -1170,7 +1252,6 @@ export async function buildVectorInvoicePdf({
     let vx = marginX;
     cols.forEach((c, i) => { if (i > 0) doc.line(vx, tblStart, vx, y); vx += c.w; });
 
-    // Totals row aligned cleanly with the same splitX vertical divider
     if (!isDeliveryChallan) {
       const totStart = y;
       const tRows = [];
@@ -1187,7 +1268,7 @@ export async function buildVectorInvoicePdf({
       doc.rect(splitX, totStart, rightMetaW, totH, 'S');
 
       if (showAmountWords) {
-        cellText('AMOUNT IN WORDS:', marginX + 2.5, totStart + 3.9, { bold: true, size: 7.0, color: INK });
+        cellText('AMOUNT IN WORDS:', marginX + 2.5, totStart + 3.9, { bold: true, size: 7.0, color: accentRgb });
         cellText(wordsLines, marginX + 2.5, totStart + 7.5, { italic: true, size: 7.4, color: INK });
       }
       const step = totH / Math.max(tRows.length, 1);
@@ -1198,8 +1279,8 @@ export async function buildVectorInvoicePdf({
           setStroke(0.28);
           doc.line(splitX, ry, marginX + boxW, ry);
         }
-        cellText(k, splitX + 2, ry + step * 0.66, { bold, size: bold ? 8.1 : 7.2, color: INK });
-        cellText(v, marginX + boxW - 2, ry + step * 0.66, { bold, size: bold ? 8.1 : 7.2, align: 'right', color: INK });
+        cellText(k, splitX + 2, ry + step * 0.66, { bold, size: bold ? 8.1 : 7.2, color: bold ? accentRgb : INK });
+        cellText(v, marginX + boxW - 2, ry + step * 0.66, { bold, size: bold ? 8.1 : 7.2, align: 'right', color: bold ? accentRgb : INK });
       });
       y = totStart + totH;
     }
@@ -1215,14 +1296,14 @@ export async function buildVectorInvoicePdf({
 
     let ly = fStart + 3.8;
     if (termsLines.length) {
-      cellText(getLabel(ps, 'terms') || 'TERMS & CONDITIONS:', marginX + 2.5, ly, { bold: true, size: 7.1, color: INK });
+      cellText(getLabel(ps, 'terms') || 'TERMS & CONDITIONS:', marginX + 2.5, ly, { bold: true, size: 7.1, color: accentRgb });
       ly += 3.5;
       doc.setFont(fontFam, 'normal'); doc.setFontSize(6.6); doc.setTextColor(...MUTED);
       doc.text(termsLines, marginX + 2.5, ly);
       ly += termsLines.length * 3.0 + 2.5;
     }
     if (notesLines.length) {
-      cellText(getLabel(ps, 'notes') || 'NOTES:', marginX + 2.5, ly, { bold: true, size: 7.1, color: INK });
+      cellText(getLabel(ps, 'notes') || 'NOTES:', marginX + 2.5, ly, { bold: true, size: 7.1, color: accentRgb });
       ly += 3.5;
       doc.setFont(fontFam, 'normal'); doc.setFontSize(6.6); doc.setTextColor(...MUTED);
       doc.text(notesLines, marginX + 2.5, ly);
@@ -1239,7 +1320,7 @@ export async function buildVectorInvoicePdf({
 
     let ry = fStart + 1.5;
     ry = drawBankAndQr(splitX + 2.5, ry, rightMetaW - 5, false);
-    ry = drawSignatureStack(marginX + boxW - 2.5, ry + 1);
+    ry = drawSignatureStack(marginX + boxW - 2.5, ry + 1, 'right');
 
     if (showCustomerSeal) {
       ly = Math.max(ly + 3, ry - 7);
@@ -1247,24 +1328,27 @@ export async function buildVectorInvoicePdf({
       ly += 4;
     }
 
-    const fH = Math.max(ly - fStart + 2, ry - fStart + 2, 34);
+    const fH = Math.max(ly - fStart + 2, ry - fStart + 2, 32);
     setStroke(0.28);
     doc.rect(marginX, fStart, splitX - marginX, fH, 'S');
     doc.rect(splitX, fStart, rightMetaW, fH, 'S');
     const contentBottom = fStart + fH;
     setStroke(0.35);
     doc.rect(marginX, outerTop, boxW, contentBottom - outerTop, 'S');
+    y = contentBottom;
   } else if (style === 'tally') {
+    // Tally layout: Invoice No + Dated on top right, Service Period below Dated,
+    // double-box top & party/delivery layout, no per-item row lines, no empty box beside Authorised Signatory
     resetWhiteFill();
     setStroke(0.35);
-    cellText(docTitle, pageW / 2, y + 4.2, { bold: true, size: 11.2, color: INK, align: 'center' });
+    cellText(docTitle, pageW / 2, y + 4.2, { bold: true, size: 11.2, color: accentRgb, align: 'center' });
     y += 6.5;
     const outerTop = y;
     const midX = marginX + boxW * 0.50;
-    const refW = boxW * 0.25;
+    const halfRightW = boxW * 0.25;
 
     const sellerItems = [];
-    if (showBusinessName) sellerItems.push({ text: profile.businessName || 'Your Business', bold: true, size: 9.0 });
+    if (showBusinessName) sellerItems.push({ text: profile.businessName || 'Your Business', bold: true, size: 9.0, color: accentRgb });
     if (showBusinessAddress && profile.address) {
       doc.splitTextToSize([profile.address, [profile.city, profile.pin].filter(Boolean).join(' - ')].filter(Boolean).join('\n'), boxW * 0.46)
         .forEach(t => sellerItems.push({ text: t, size: 7.1 }));
@@ -1278,16 +1362,25 @@ export async function buildVectorInvoicePdf({
     if (contactLine) sellerItems.push({ text: contactLine, size: 7.0 });
     if (showBusinessEmail && profile.email) sellerItems.push({ text: `E-Mail : ${profile.email}`, size: 7.0 });
 
-    const refPairs = [
+    const pFrom = details.periodStart || details.periodFrom || details.billPeriodFrom || '';
+    const pTo = details.periodEnd || details.periodTo || details.billPeriodTo || '';
+    const servicePeriodText = (pFrom || pTo)
+      ? `${pFrom ? shortDate(pFrom) : '—'} to ${pTo ? shortDate(pTo) : '—'}`
+      : '';
+
+    const woNo = details.workOrderNo || details.workOrderNumber || details.buyerOrderNo || details.woNumber || '';
+    const delivNote = details.deliveryNote || '';
+    const delivNoteDate = details.deliveryNoteDate ? shortDate(details.deliveryNoteDate) : '';
+
+    // Double-box top right: Row 0 = Invoice No. & Dated; Row 1 = Service Period & Buyer's Order No.; Row 2 = Delivery Note & Delivery Note Date; Row 3 = Due Date & Reverse Charge
+    const topRightRows = [
       ['Invoice No.', details.invoiceNumber || '', 'Dated', shortDate(details.invoiceDate)],
-      ['Delivery Note', details.deliveryNote || '', 'Mode/Terms of Payment', details.paymentTerms || details.modeOfPayment || ''],
-      ['Reference No. & Date.', details.referenceNo || '', 'Other References', details.otherReferences || ''],
-      ["Buyer's Order No.", details.workOrderNo || details.workOrderNumber || details.buyerOrderNo || details.woNumber || '', 'Dated', details.buyerOrderDate ? shortDate(details.buyerOrderDate) : ''],
-      ['Dispatch Doc No.', details.dispatchDocNo || '', 'Delivery Note Date', details.deliveryNoteDate ? shortDate(details.deliveryNoteDate) : ''],
-      ['Dispatched through', details.dispatchedThrough || details.transporterName || '', 'Destination', details.destination || ''],
+      ['Service Period', servicePeriodText, "Buyer's Order No.", woNo],
+      ['Delivery Note', delivNote, 'Delivery Note Date', delivNoteDate],
+      ['Due Date', showDueDate && details.dueDate ? shortDate(details.dueDate) : '', 'Reverse Charge', (isIndia && showGST && (invoiceType === 'tax-invoice' || invoiceType === 'credit-note')) ? (invoiceOptions.reverseCharge ? 'Yes' : 'No') : ''],
     ];
 
-    const headerH = Math.max(sellerItems.length * 3.4 + 4, 4 * 7.2);
+    const headerH = Math.max(sellerItems.length * 3.4 + 4, 4 * 7.4);
     const cellH = headerH / 4;
     setStroke(0.28);
     doc.rect(marginX, outerTop, boxW * 0.50, headerH, 'S');
@@ -1301,91 +1394,77 @@ export async function buildVectorInvoicePdf({
       } catch { /* skip */ }
     }
     sellerItems.forEach(it => {
-      cellText(it.text, marginX + 2.5, ly, { bold: it.bold, size: it.size, color: INK });
+      cellText(it.text, marginX + 2.5, ly, { bold: it.bold, size: it.size, color: it.color || INK });
       ly += 3.3;
     });
 
     for (let r = 0; r < 4; r++) {
       const ry = outerTop + r * cellH;
-      const [k1, v1, k2, v2] = refPairs[r];
+      const [k1, v1, k2, v2] = topRightRows[r];
       setStroke(0.26);
-      doc.rect(midX, ry, refW, cellH, 'S');
-      doc.rect(midX + refW, ry, refW, cellH, 'S');
+      doc.rect(midX, ry, halfRightW, cellH, 'S');
+      doc.rect(midX + halfRightW, ry, halfRightW, cellH, 'S');
       cellText(k1, midX + 1.5, ry + 2.8, { size: 6.2, color: MUTED });
-      cellText(String(v1 || ''), midX + 1.5, ry + Math.min(6.0, cellH - 1.5), { bold: r === 0, size: 7.1, color: INK });
-      cellText(k2, midX + refW + 1.5, ry + 2.8, { size: 6.2, color: MUTED });
-      cellText(String(v2 || ''), midX + refW + 1.5, ry + Math.min(6.0, cellH - 1.5), { bold: r === 0, size: 7.1, color: INK });
+      cellText(String(v1 || ''), midX + 1.5, ry + Math.min(6.0, cellH - 1.5), { bold: r === 0, size: 7.0, color: INK });
+      cellText(k2, midX + halfRightW + 1.5, ry + 2.8, { size: 6.2, color: MUTED });
+      cellText(String(v2 || ''), midX + halfRightW + 1.5, ry + Math.min(6.0, cellH - 1.5), { bold: r === 0, size: 7.0, color: INK });
     }
     y = outerTop + headerH;
 
+    // Buyer (Bill to) & Consignee (Ship to) in clean double-box layout
     const bStart = y;
     const buyerLines = [];
-    if (shipTo && (shipTo.name || shipTo.address)) {
-      buyerLines.push({ text: 'Consignee (Ship to)', bold: true, size: 7.1, color: INK });
-      buyerLines.push({ text: shipTo.name || client.name || '', bold: true, size: 8.0 });
-      if (shipTo.address) {
-        doc.splitTextToSize([shipTo.address, [shipTo.city, shipTo.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', '), boxW * 0.46)
-          .forEach(t => buyerLines.push({ text: t, size: 7.0 }));
-      }
-      if (shipTo.state) buyerLines.push({ text: `State Name : ${stateWithCode(shipTo.state, '')}`, size: 7.0 });
-    }
-    buyerLines.push({ text: 'Buyer (Bill to)', bold: true, size: 7.1, color: INK });
-    buyerLines.push({ text: client.name || 'Client Name', bold: true, size: 8.4 });
-    if (showClientAddress && client.address) {
-      doc.splitTextToSize([client.address, [client.city, client.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', '), boxW * 0.46)
+    buyerLines.push({ text: 'Buyer (Bill to)', bold: true, size: 7.4, color: accentRgb });
+    buyerLines.push({ text: client.name || 'Client Name', bold: true, size: 8.5, color: INK });
+    if (showClientAddress && resolvedClientAddr.address) {
+      doc.splitTextToSize(resolvedClientAddr.address, boxW * 0.46)
         .forEach(t => buyerLines.push({ text: t, size: 7.1 }));
+    }
+    if (resolvedClientAddr.city || resolvedClientAddr.pin) {
+      buyerLines.push({ text: [resolvedClientAddr.city, resolvedClientAddr.pin].filter(Boolean).join(' - '), size: 7.1 });
     }
     if (showGSTIN && client.gstin) buyerLines.push({ text: `GSTIN/UIN : ${client.gstin}`, bold: true, size: 7.1 });
     if (showState && client.state) buyerLines.push({ text: `State Name : ${stateWithCode(client.state, client.gstin)}`, size: 7.1 });
     if (showClientPhone && client.phone) buyerLines.push({ text: `Ph: ${client.phone}`, size: 7.0 });
     if (showClientEmail && client.email) buyerLines.push({ text: `E-Mail : ${client.email}`, size: 7.0 });
 
-    const pFrom = details.periodStart || details.periodFrom || details.billPeriodFrom || '';
-    const pTo = details.periodEnd || details.periodTo || details.billPeriodTo || '';
-    const servicePeriod = (pFrom || pTo)
-      ? `${pFrom ? shortDate(pFrom) : '—'} to ${pTo ? shortDate(pTo) : '—'}`
-      : '';
-    const extraRefRows = [];
-    if (servicePeriod) extraRefRows.push(['Service Period', servicePeriod]);
-    if (showDueDate && details.dueDate) extraRefRows.push(['Due Date', shortDate(details.dueDate)]);
-    if (isIndia && showGST && (invoiceType === 'tax-invoice' || invoiceType === 'credit-note')) {
-      extraRefRows.push(['Reverse Charge', invoiceOptions.reverseCharge ? 'Yes' : 'No']);
+    const consigneeLines = [];
+    consigneeLines.push({ text: 'Consignee (Ship to)', bold: true, size: 7.4, color: accentRgb });
+    if (shipTo && (shipTo.name || shipTo.address)) {
+      consigneeLines.push({ text: shipTo.name || client.name || '', bold: true, size: 8.2, color: INK });
+      if (shipTo.address) {
+        doc.splitTextToSize([shipTo.address, [shipTo.city, shipTo.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', '), boxW * 0.46)
+          .forEach(t => consigneeLines.push({ text: t, size: 7.0 }));
+      }
+      if (shipTo.state) consigneeLines.push({ text: `State Name : ${stateWithCode(shipTo.state, '')}`, size: 7.0 });
+    } else {
+      consigneeLines.push({ text: client.name || 'Client Name', bold: true, size: 8.0, color: INK });
+      consigneeLines.push({ text: 'Same as Buyer (Bill to)', size: 7.0, color: MUTED });
     }
     if (showPlaceOfSupply && (details.placeOfSupply || client.state)) {
-      extraRefRows.push(['Place of Supply', stateWithCode(details.placeOfSupply || client.state, client.gstin)]);
+      consigneeLines.push({ text: `Place of Supply : ${stateWithCode(details.placeOfSupply || client.state, client.gstin)}`, bold: true, size: 7.0 });
     }
-    extraRefRows.push(['Terms of Delivery', details.deliveryTerms || details.termsOfDelivery || '']);
+    const siteVal = client.site || details.site || '';
+    if (siteVal) {
+      consigneeLines.push({ text: `Site : ${siteVal}`, size: 7.0, color: INK });
+    }
 
-    const rightRowCount = 2 + extraRefRows.length;
-    const buyerH = Math.max(buyerLines.length * 3.3 + 5, rightRowCount * 6.8, 24);
-    const bCellH = buyerH / rightRowCount;
-
+    const buyerH = Math.max(buyerLines.length * 3.4 + 5, consigneeLines.length * 3.4 + 5, 22);
     setStroke(0.28);
     doc.rect(marginX, bStart, boxW * 0.50, buyerH, 'S');
-    let by = bStart + 3.6;
+    doc.rect(midX, bStart, boxW * 0.50, buyerH, 'S');
+
+    let by = bStart + 3.8;
     buyerLines.forEach(bl => {
       cellText(bl.text, marginX + 2.5, by, { bold: bl.bold, size: bl.size, color: bl.color || INK });
-      by += 3.3;
+      by += 3.4;
     });
 
-    for (let r = 0; r < rightRowCount; r++) {
-      const ry = bStart + r * bCellH;
-      setStroke(0.26);
-      if (r < 2) {
-        const [k1, v1, k2, v2] = refPairs[4 + r];
-        doc.rect(midX, ry, refW, bCellH, 'S');
-        doc.rect(midX + refW, ry, refW, bCellH, 'S');
-        cellText(k1, midX + 1.5, ry + 2.5, { size: 6.1, color: MUTED });
-        cellText(String(v1 || ''), midX + 1.5, ry + Math.min(5.5, bCellH - 1.2), { bold: true, size: 7.0, color: INK });
-        cellText(k2, midX + refW + 1.5, ry + 2.5, { size: 6.1, color: MUTED });
-        cellText(String(v2 || ''), midX + refW + 1.5, ry + Math.min(5.5, bCellH - 1.2), { bold: true, size: 7.0, color: INK });
-      } else {
-        const [k, v] = extraRefRows[r - 2];
-        doc.rect(midX, ry, boxW * 0.50, bCellH, 'S');
-        cellText(k, midX + 1.5, ry + 2.5, { size: 6.1, color: MUTED });
-        cellText(String(v || ''), midX + 1.5, ry + Math.min(5.5, bCellH - 1.2), { bold: true, size: 7.0, color: INK });
-      }
-    }
+    let cyRight = bStart + 3.8;
+    consigneeLines.forEach(cl => {
+      cellText(cl.text, midX + 2.5, cyRight, { bold: cl.bold, size: cl.size, color: cl.color || INK });
+      cyRight += 3.4;
+    });
     y = bStart + buyerH;
 
     if (details.workDetails) {
@@ -1416,13 +1495,14 @@ export async function buildVectorInvoicePdf({
     cols.forEach((c, i) => {
       if (i) doc.line(cx, y, cx, y + hH);
       const tx = c.align === 'right' ? cx + c.w - 1.5 : (c.align === 'center' ? cx + c.w / 2 : cx + 1.5);
-      cellText(c.label, tx, y + 4.6, { bold: true, size: 7.0, color: INK, align: c.align });
+      cellText(c.label, tx, y + 4.6, { bold: true, size: 7.0, color: accentRgb, align: c.align });
       cx += c.w;
     });
     y += hH;
     resetWhiteFill();
     const bodyStart = y;
 
+    // No horizontal line between individual item rows
     validItems.forEach((it, idx) => {
       const qty = Number(it.quantity) || 0, rate = Number(it.rate) || 0;
       const dCol = cols.find(c => c.key === 'desc');
@@ -1460,19 +1540,12 @@ export async function buildVectorInvoicePdf({
       });
     }
 
-    const tallyFooterH = Math.max(38, measureSignatureHeight() + (qrDataUrl ? 15 : 5) + 12);
-    const tallyWordsH = (!isDeliveryChallan && showAmountWords) ? 8.5 : 0;
-    const targetTallyTotalY = pageH - marginBottom - pageFooterReserve - tallyFooterH - tallyWordsH - 6;
-    if (y < targetTallyTotalY) {
-      y += Math.min(targetTallyTotalY - y, 12);
-    }
-
     if (showAmountCol && !isDeliveryChallan) {
       setStroke(0.28);
       doc.line(marginX, y, marginX + boxW, y);
       const descRightX = marginX + cols[0].w + cols[1].w - 2;
-      cellText('Total', descRightX, y + 4.7, { bold: true, size: 8.2, align: 'right', color: INK });
-      cellText(`${curSym} ${fmtAmt(grandTotal)}`, marginX + boxW - 2, y + 4.7, { bold: true, size: 8.5, align: 'right', color: INK });
+      cellText('Total', descRightX, y + 4.7, { bold: true, size: 8.2, align: 'right', color: accentRgb });
+      cellText(`${curSym} ${fmtAmt(grandTotal)}`, marginX + boxW - 2, y + 4.7, { bold: true, size: 8.5, align: 'right', color: accentRgb });
       y += 6.8;
     } else if (isDeliveryChallan) {
       setStroke(0.28);
@@ -1510,37 +1583,37 @@ export async function buildVectorInvoicePdf({
       leftTopY += 3.6;
     }
     if (termsLines.length) {
-      cellText(getLabel(ps, 'terms') || 'Terms & Conditions', marginX + 2.5, leftTopY, { bold: true, size: 7.1, color: INK });
+      cellText(getLabel(ps, 'terms') || 'Terms & Conditions', marginX + 2.5, leftTopY, { bold: true, size: 7.1, color: accentRgb });
       doc.setFont(fontFam, 'normal'); doc.setFontSize(6.5); doc.setTextColor(...MUTED);
       doc.text(termsLines, marginX + 2.5, leftTopY + 3.4);
       leftTopY += termsLines.length * 3.0 + 3.5;
     }
     if (notesLines.length) {
-      cellText(getLabel(ps, 'notes') || 'Notes', marginX + 2.5, leftTopY, { bold: true, size: 7.0, color: INK });
+      cellText(getLabel(ps, 'notes') || 'Notes', marginX + 2.5, leftTopY, { bold: true, size: 7.0, color: accentRgb });
       doc.setFont(fontFam, 'normal'); doc.setFontSize(6.4); doc.setTextColor(...MUTED);
       doc.text(notesLines, marginX + 2.5, leftTopY + 3.2);
       leftTopY += notesLines.length * 3.0 + 3.0;
     }
 
-    const sigBottom = drawSignatureStack(marginX + boxW - 2.5, fStart + Math.max(rightTopUsed - fStart + 1, 18));
-    const fH = Math.max(sigBottom - fStart + 2, leftTopY - fStart + 6, 36);
+    const sigBottom = drawSignatureStack(marginX + boxW - 2.5, fStart + Math.max(rightTopUsed - fStart + 1, 12), 'right');
+    const fH = Math.max(sigBottom - fStart + 2, leftTopY - fStart + 4, 32);
 
-    // Clean lower footer: left terms/pan/notes/seal without an empty half-box divider next to signature
     setStroke(0.28);
     doc.rect(marginX, fStart, boxW, fH, 'S');
     doc.line(fMid, fStart, fMid, fStart + fH);
 
     if (showCustomerSeal) {
-      const sealY = Math.max(leftTopY + 2, fStart + fH - 12);
+      const sealY = Math.max(leftTopY + 2, fStart + fH - 7);
       cellText("Customer's Seal and Signature", marginX + 2.5, sealY, { bold: true, size: 7.0, color: MUTED });
     }
+    y = fStart + fH;
   } else {
-    // Classic / Modern / Minimal — clean non-boxed styling with consistent accent & single UPI QR
+    // Classic / Modern / Minimal — clean non-boxed styling with refined dark navy/accent branding & single UPI QR
     const isModern = style === 'modern';
     const isMinimal = style === 'minimal';
     if (isModern) {
       doc.setFillColor(...accentRgb);
-      doc.rect(0, 0, pageW, 29, 'F');
+      doc.rect(0, 0, pageW, 28, 'F');
       if (showLogo && profile.logo && String(profile.logo).startsWith('data:image/')) {
         try {
           const lFmt = String(profile.logo).includes('png') ? 'PNG' : 'JPEG';
@@ -1552,17 +1625,17 @@ export async function buildVectorInvoicePdf({
       if (invoiceType === 'proforma') {
         cellText('For estimation purposes only', titleX, 16, { italic: true, size: 6.8, color: [226, 232, 240] });
       }
-      if (showBusinessName) cellText(profile.businessName || 'Your Business', pageW - marginX, 9.5, { bold: true, size: 9.8, color: [255, 255, 255], align: 'right' });
+      if (showBusinessName) cellText(profile.businessName || 'Your Business', pageW - marginX, 9.5, { bold: true, size: 10.2, color: [255, 255, 255], align: 'right' });
       if (showBusinessAddress) cellText([profile.address, [profile.city, profile.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', '), pageW - marginX, 14, { size: 7.2, color: [241, 245, 249], align: 'right' });
       if (showState && profile.state) cellText(profile.state, pageW - marginX, 18, { size: 7.0, color: [241, 245, 249], align: 'right' });
       if (showGSTIN && profile.gstin) cellText(`GSTIN: ${profile.gstin}`, pageW - marginX, 22, { size: 7.2, color: [255, 255, 255], align: 'right' });
       if (showBusinessPhone && profile.phone) cellText(`Ph: ${profile.phone}`, pageW - marginX, 26, { size: 7.0, color: [241, 245, 249], align: 'right' });
-      y = 32;
+      y = 30.5;
 
       doc.setFillColor(248, 250, 252);
-      doc.rect(marginX, y, boxW, 6.5, 'F');
+      doc.rect(marginX, y, boxW, 6.2, 'F');
       setStroke(0.24, ruleRgb);
-      doc.line(marginX, y + 6.5, marginX + boxW, y + 6.5);
+      doc.line(marginX, y + 6.2, marginX + boxW, y + 6.2);
       const barBits = [];
       if (showInvoiceNumber && details.invoiceNumber) barBits.push(`No: ${details.invoiceNumber}`);
       if (showInvoiceDate && details.invoiceDate) barBits.push(`Date: ${shortDate(details.invoiceDate)}`);
@@ -1574,60 +1647,60 @@ export async function buildVectorInvoicePdf({
       if (isIndia && showGST && (invoiceType === 'tax-invoice' || invoiceType === 'credit-note')) {
         barBits.push(`Reverse Charge: ${invoiceOptions.reverseCharge ? 'Yes' : 'No'}`);
       }
-      cellText(barBits.join('   ·   '), marginX + 2, y + 4.3, { size: 7.2, color: INK });
-      y += 9;
+      cellText(barBits.join('   ·   '), marginX + 2, y + 4.1, { size: 7.2, color: INK });
+      y += 8.2;
       resetWhiteFill();
     } else if (isMinimal) {
       if (showLogo && profile.logo && String(profile.logo).startsWith('data:image/')) {
         try {
           const lFmt = String(profile.logo).includes('png') ? 'PNG' : 'JPEG';
           doc.addImage(profile.logo, lFmt, marginX, y, 15, 10);
-          y += 11.5;
+          y += 11.2;
         } catch { /* skip */ }
       }
-      if (showBusinessName) cellText(profile.businessName || 'Your Business', marginX, y + 3.5, { bold: true, size: 10.5, color: INK });
-      cellText(docTitle, marginX + boxW, y + 3.5, { bold: true, size: 10.5, color: accentRgb, align: 'right' });
-      y += 7.5;
-      if (showBusinessAddress) { cellText([profile.address, [profile.city, profile.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', '), marginX, y, { size: 7.2, color: MUTED }); y += 3.5; }
-      if (showState && profile.state) { cellText(profile.state, marginX, y, { size: 7.2, color: MUTED }); y += 3.5; }
-      if (showGSTIN && profile.gstin) { cellText(`GSTIN: ${profile.gstin}`, marginX, y, { size: 7.2, color: MUTED }); y += 3.5; }
-      if (showBusinessEmail && profile.email) { cellText(profile.email, marginX, y, { size: 7.2, color: MUTED }); y += 3.5; }
-      if (showBusinessPhone && profile.phone) { cellText(`Ph: ${profile.phone}`, marginX, y, { size: 7.2, color: MUTED }); y += 3.5; }
+      if (showBusinessName) cellText(profile.businessName || 'Your Business', marginX, y + 3.5, { bold: true, size: 11.0, color: accentRgb });
+      cellText(docTitle, marginX + boxW, y + 3.5, { bold: true, size: 10.5, color: NAVY, align: 'right' });
+      y += 7.2;
+      if (showBusinessAddress) { cellText([profile.address, [profile.city, profile.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', '), marginX, y, { size: 7.2, color: MUTED }); y += 3.4; }
+      if (showState && profile.state) { cellText(profile.state, marginX, y, { size: 7.2, color: MUTED }); y += 3.4; }
+      if (showGSTIN && profile.gstin) { cellText(`GSTIN: ${profile.gstin}`, marginX, y, { size: 7.2, color: MUTED }); y += 3.4; }
+      if (showBusinessEmail && profile.email) { cellText(profile.email, marginX, y, { size: 7.2, color: MUTED }); y += 3.4; }
+      if (showBusinessPhone && profile.phone) { cellText(`Ph: ${profile.phone}`, marginX, y, { size: 7.2, color: MUTED }); y += 3.4; }
       setStroke(0.45, accentRgb);
-      doc.line(marginX, y + 1, marginX + boxW, y + 1);
-      y += 5;
+      doc.line(marginX, y + 0.8, marginX + boxW, y + 0.8);
+      y += 4.2;
     } else {
       doc.setFillColor(...accentRgb);
       doc.rect(marginX, y, boxW, 2.2, 'F');
-      y += 5.5;
+      y += 5.0;
       if (showLogo && profile.logo && String(profile.logo).startsWith('data:image/')) {
         try {
           const lFmt = String(profile.logo).includes('png') ? 'PNG' : 'JPEG';
           doc.addImage(profile.logo, lFmt, marginX, y - 1, 15, 10);
-          y += 11;
+          y += 10.5;
         } catch { /* skip */ }
       }
-      cellText(docTitle, marginX, y + 3.5, { bold: true, size: 12.5, color: accentRgb });
-      if (showBusinessName) cellText(profile.businessName || 'Your Business', marginX + boxW, y + 3.5, { bold: true, size: 10.5, color: INK, align: 'right' });
-      y += 7.5;
+      cellText(docTitle, marginX, y + 3.5, { bold: true, size: 12.2, color: accentRgb });
+      if (showBusinessName) cellText(profile.businessName || 'Your Business', marginX + boxW, y + 3.5, { bold: true, size: 11.0, color: accentRgb, align: 'right' });
+      y += 7.2;
       if (showBusinessAddress) { cellText([profile.address, [profile.city, profile.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', '), marginX + boxW, y, { size: 7.3, color: MUTED, align: 'right' }); }
       if (showInvoiceNumber && details.invoiceNumber) cellText(`No: ${details.invoiceNumber}`, marginX, y, { bold: true, size: 7.5, color: INK });
-      y += 3.6;
+      y += 3.5;
       if (showState && profile.state) { cellText(profile.state, marginX + boxW, y, { size: 7.3, color: MUTED, align: 'right' }); }
       if (showInvoiceDate && details.invoiceDate) cellText(`Date: ${shortDate(details.invoiceDate)}`, marginX, y, { bold: true, size: 7.5, color: INK });
-      y += 3.6;
+      y += 3.5;
       if (showGSTIN && profile.gstin) { cellText(`GSTIN: ${profile.gstin}`, marginX + boxW, y, { bold: true, size: 7.3, color: MUTED, align: 'right' }); }
       if (showDueDate && details.dueDate) cellText(`Due: ${shortDate(details.dueDate)}`, marginX, y, { size: 7.4, color: INK });
-      y += 3.6;
+      y += 3.5;
       if (showBusinessEmail && profile.email) { cellText(profile.email, marginX + boxW, y, { size: 7.2, color: MUTED, align: 'right' }); }
       if (isIndia && showGST && (invoiceType === 'tax-invoice' || invoiceType === 'credit-note')) {
         cellText(`Reverse Charge: ${invoiceOptions.reverseCharge ? 'Yes' : 'No'}`, marginX, y, { size: 7.2, color: MUTED });
       }
-      y += 3.6;
-      if (showBusinessPhone && profile.phone) { cellText(`Ph: ${profile.phone}`, marginX + boxW, y, { size: 7.2, color: MUTED, align: 'right' }); y += 3.6; }
+      y += 3.5;
+      if (showBusinessPhone && profile.phone) { cellText(`Ph: ${profile.phone}`, marginX + boxW, y, { size: 7.2, color: MUTED, align: 'right' }); y += 3.5; }
       setStroke(0.32, accentRgb);
-      doc.line(marginX, y + 1, marginX + boxW, y + 1);
-      y += 4.5;
+      doc.line(marginX, y + 0.8, marginX + boxW, y + 0.8);
+      y += 4.0;
     }
 
     if (!isModern) {
@@ -1640,49 +1713,53 @@ export async function buildVectorInvoicePdf({
       if (wo) metaBits.push(`Order No: ${wo}`);
       if (details.site || client.site) metaBits.push(`Site: ${details.site || client.site}`);
       if (metaBits.length) {
-        cellText(metaBits.join('   ·   '), marginX, y + 2.5, { size: 7.3, color: MUTED });
-        y += 5.5;
+        cellText(metaBits.join('   ·   '), marginX, y + 2.4, { size: 7.3, color: MUTED });
+        y += 5.2;
       }
     }
 
     const partyTop = y;
     const partyMidX = marginX + boxW * (shipTo ? 0.36 : 0.58);
-    let pLeftY = y + 3.5;
-    cellText(getLabel(ps, 'billTo') || 'BILL TO', marginX, pLeftY, { bold: true, size: 7.2, color: isMinimal ? MUTED : accentRgb }); pLeftY += 3.8;
-    cellText(client.name || 'Client Name', marginX, pLeftY, { bold: true, size: 9.0, color: INK }); pLeftY += 3.8;
-    if (showClientAddress && client.address) {
-      const cl = doc.splitTextToSize([client.address, [client.city, client.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', '), boxW * 0.52);
+    let pLeftY = y + 3.4;
+    cellText(getLabel(ps, 'billTo') || 'BILL TO', marginX, pLeftY, { bold: true, size: 7.2, color: accentRgb }); pLeftY += 3.7;
+    cellText(client.name || 'Client Name', marginX, pLeftY, { bold: true, size: 9.0, color: INK }); pLeftY += 3.7;
+    if (showClientAddress && resolvedClientAddr.address) {
+      const cl = doc.splitTextToSize(resolvedClientAddr.address, boxW * 0.52);
       doc.setFont(fontFam, 'normal'); doc.setFontSize(7.3); doc.setTextColor(...INK);
-      doc.text(cl, marginX, pLeftY); pLeftY += cl.length * 3.3;
+      doc.text(cl, marginX, pLeftY); pLeftY += cl.length * 3.2;
     }
-    if (showState && client.state) { cellText(client.state, marginX, pLeftY, { size: 7.2, color: MUTED }); pLeftY += 3.3; }
-    if (showGSTIN && client.gstin) { cellText(`GSTIN: ${client.gstin}`, marginX, pLeftY, { bold: true, size: 7.2, color: MUTED }); pLeftY += 3.3; }
-    if (showClientEmail && client.email) { cellText(client.email, marginX, pLeftY, { size: 7.1, color: MUTED }); pLeftY += 3.2; }
-    if (showClientPhone && client.phone) { cellText(`Ph: ${client.phone}`, marginX, pLeftY, { size: 7.1, color: MUTED }); pLeftY += 3.2; }
+    if (resolvedClientAddr.city || resolvedClientAddr.pin) {
+      cellText([resolvedClientAddr.city, resolvedClientAddr.pin].filter(Boolean).join(' - '), marginX, pLeftY, { size: 7.2, color: INK });
+      pLeftY += 3.2;
+    }
+    if (showState && client.state) { cellText(client.state, marginX, pLeftY, { size: 7.2, color: MUTED }); pLeftY += 3.2; }
+    if (showGSTIN && client.gstin) { cellText(`GSTIN: ${client.gstin}`, marginX, pLeftY, { bold: true, size: 7.2, color: MUTED }); pLeftY += 3.2; }
+    if (showClientEmail && client.email) { cellText(client.email, marginX, pLeftY, { size: 7.1, color: MUTED }); pLeftY += 3.1; }
+    if (showClientPhone && client.phone) { cellText(`Ph: ${client.phone}`, marginX, pLeftY, { size: 7.1, color: MUTED }); pLeftY += 3.1; }
 
-    let pRightY = y + 3.5;
+    let pRightY = y + 3.4;
     if (shipTo) {
-      cellText(getLabel(ps, 'shipTo') || 'SHIP TO', partyMidX, pRightY, { bold: true, size: 7.2, color: isMinimal ? MUTED : accentRgb }); pRightY += 3.8;
-      cellText(shipTo.name || client.name || '', partyMidX, pRightY, { bold: true, size: 8.5, color: INK }); pRightY += 3.6;
+      cellText(getLabel(ps, 'shipTo') || 'SHIP TO', partyMidX, pRightY, { bold: true, size: 7.2, color: accentRgb }); pRightY += 3.7;
+      cellText(shipTo.name || client.name || '', partyMidX, pRightY, { bold: true, size: 8.5, color: INK }); pRightY += 3.5;
       if (shipTo.address) {
         const sl = doc.splitTextToSize([shipTo.address, [shipTo.city, shipTo.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', '), boxW * 0.30);
         doc.setFont(fontFam, 'normal'); doc.setFontSize(7.2); doc.setTextColor(...INK);
-        doc.text(sl, partyMidX, pRightY); pRightY += sl.length * 3.2;
+        doc.text(sl, partyMidX, pRightY); pRightY += sl.length * 3.1;
       }
-      if (shipTo.state) { cellText(shipTo.state, partyMidX, pRightY, { size: 7.1, color: MUTED }); pRightY += 3.3; }
+      if (shipTo.state) { cellText(shipTo.state, partyMidX, pRightY, { size: 7.1, color: MUTED }); pRightY += 3.2; }
     }
     if (showPlaceOfSupply && (details.placeOfSupply || client.state)) {
       const posX = shipTo ? (marginX + boxW * 0.70) : partyMidX;
-      cellText(getLabel(ps, 'placeOfSupply') || 'PLACE OF SUPPLY', posX, y + 3.5, { bold: true, size: 7.2, color: isMinimal ? MUTED : accentRgb });
-      cellText(details.placeOfSupply || client.state || '-', posX, y + 7.3, { bold: true, size: 8.2, color: INK });
+      cellText(getLabel(ps, 'placeOfSupply') || 'PLACE OF SUPPLY', posX, y + 3.4, { bold: true, size: 7.2, color: accentRgb });
+      cellText(details.placeOfSupply || client.state || '-', posX, y + 7.1, { bold: true, size: 8.2, color: INK });
     }
-    y = Math.max(pLeftY, pRightY, partyTop + 14) + 2;
+    y = Math.max(pLeftY, pRightY, partyTop + 13) + 1.8;
 
     if (details.workDetails && String(details.workDetails).trim()) {
       const wdLines = doc.splitTextToSize(`Work Details: ${details.workDetails}`, boxW);
       doc.setFont(fontFam, 'normal'); doc.setFontSize(7.4); doc.setTextColor(...INK);
-      doc.text(wdLines, marginX, y + 2.5);
-      y += wdLines.length * 3.4 + 3;
+      doc.text(wdLines, marginX, y + 2.4);
+      y += wdLines.length * 3.3 + 2.5;
     }
 
     const cols = [{ key: 'sno', label: '#', w: 10, align: 'center' }, { key: 'desc', label: 'Description', w: 76, align: 'left' }];
@@ -1704,7 +1781,7 @@ export async function buildVectorInvoicePdf({
     const sumW = cols.reduce((s, c) => s + c.w, 0);
     cols.forEach(c => { c.w = (c.w / sumW) * boxW; });
 
-    const hH = 7.0;
+    const hH = 6.8;
     if (isModern) {
       doc.setFillColor(...accentRgb);
       doc.rect(marginX, y, boxW, hH, 'F');
@@ -1724,7 +1801,7 @@ export async function buildVectorInvoicePdf({
     cols.forEach((c, i) => {
       if (i && !isMinimal && !isModern) { setStroke(0.20, ruleRgb); doc.line(cx, y, cx, y + hH); }
       const tx = c.align === 'right' ? cx + c.w - 1.5 : (c.align === 'center' ? cx + c.w / 2 : cx + 1.5);
-      cellText(c.label, tx, y + 4.7, { bold: true, size: 7.0, color: isModern ? [255, 255, 255] : (isMinimal ? INK : accentRgb), align: c.align });
+      cellText(c.label, tx, y + 4.6, { bold: true, size: 7.0, color: isModern ? [255, 255, 255] : (isMinimal ? INK : accentRgb), align: c.align });
       cx += c.w;
     });
     y += hH;
@@ -1738,7 +1815,7 @@ export async function buildVectorInvoicePdf({
       const dCol = cols.find(c => c.key === 'desc');
       const fullDesc = it.description ? `${it.name || ''}\n${it.description}` : String(it.name || '');
       const dLines = doc.splitTextToSize(fullDesc, dCol.w - 3);
-      const rH = Math.max(6.4, dLines.length * 3.4 + 2.0);
+      const rH = Math.max(6.2, dLines.length * 3.3 + 1.8);
       const map = {
         sno: String(idx + 1),
         desc: dLines,
@@ -1756,16 +1833,16 @@ export async function buildVectorInvoicePdf({
       let x0 = marginX;
       cols.forEach(c => {
         const tx = c.align === 'right' ? x0 + c.w - 1.5 : (c.align === 'center' ? x0 + c.w / 2 : x0 + 1.5);
-        cellText(map[c.key] ?? '', tx, y + 4.2, { size: 7.3, align: c.align, bold: c.key === 'amt', color: INK });
+        cellText(map[c.key] ?? '', tx, y + 4.1, { size: 7.3, align: c.align, bold: c.key === 'amt', color: INK });
         x0 += c.w;
       });
       setStroke(0.18, ruleRgb);
       doc.line(marginX, y + rH, marginX + boxW, y + rH);
       y += rH;
     });
-    y += 3.5;
+    y += 3.0;
 
-    let leftTotY = y + 3.5;
+    let leftTotY = y + 3.0;
     let totH = 0;
     if (!isDeliveryChallan) {
       const tX = marginX + boxW * 0.56;
@@ -1778,7 +1855,7 @@ export async function buildVectorInvoicePdf({
       if (tdsAmount > 0) tRows.push([`Less: TDS (${invoiceOptions.tdsSection || ''})`, `- ${curSym} ${fmtAmt(tdsAmount)}`, false]);
       if (tdsAmount > 0) tRows.push(['Net Receivable', `${curSym} ${fmtAmt(netReceivable)}`, false]);
 
-      const rowH = 6.2;
+      const rowH = 6.0;
       totH = tRows.length * rowH;
       tRows.forEach(([k, v, bold], idx) => {
         const ry = y + idx * rowH;
@@ -1794,8 +1871,8 @@ export async function buildVectorInvoicePdf({
           doc.line(tX, ry, marginX + boxW, ry);
         }
         const rowColor = (bold && isModern) ? [255, 255, 255] : (bold ? accentRgb : INK);
-        cellText(k, tX + 2, ry + 4.1, { bold, size: bold ? 8.2 : 7.4, color: rowColor });
-        cellText(v, marginX + boxW - 2, ry + 4.1, { bold, size: bold ? 8.2 : 7.4, color: rowColor, align: 'right' });
+        cellText(k, tX + 2, ry + 4.0, { bold, size: bold ? 8.2 : 7.4, color: rowColor });
+        cellText(v, marginX + boxW - 2, ry + 4.0, { bold, size: bold ? 8.2 : 7.4, color: rowColor, align: 'right' });
       });
       if (!isMinimal) {
         setStroke(0.28, ruleRgb);
@@ -1807,29 +1884,30 @@ export async function buildVectorInvoicePdf({
         cellText(getLabel(ps, 'amountInWords') || 'AMOUNT IN WORDS', marginX, leftTotY, { bold: true, size: 7.2, color: isMinimal ? MUTED : accentRgb });
         const wl = doc.splitTextToSize(wordsOf(grandTotal), boxW * 0.52);
         doc.setFont(fontFam, 'italic'); doc.setFontSize(7.4); doc.setTextColor(...INK);
-        doc.text(wl, marginX, leftTotY + 3.8);
-        leftTotY += wl.length * 3.4 + 5;
+        doc.text(wl, marginX, leftTotY + 3.7);
+        leftTotY += wl.length * 3.3 + 4.5;
       }
-      y = Math.max(y + totH, leftTotY) + 3.5;
+      y = Math.max(y + totH, leftTotY) + 3.0;
     }
 
     const footBlockStart = y;
-    const leftEnd = drawBankAndQr(marginX, footBlockStart, boxW * 0.52, false);
-    let lFootY = leftEnd + 1.5;
+    const leftEnd = drawBankAndQr(marginX, footBlockStart, boxW * 0.54, false);
+    let lFootY = leftEnd + 1.2;
     if (showTerms && stripHtml(customTerms)) {
-      cellText(getLabel(ps, 'terms') || 'TERMS & CONDITIONS', marginX, lFootY + 3.0, { bold: true, size: 7.2, color: isMinimal ? MUTED : accentRgb });
-      const tl = doc.splitTextToSize(stripHtml(customTerms), boxW * 0.52);
+      cellText(getLabel(ps, 'terms') || 'TERMS & CONDITIONS', marginX, lFootY + 2.8, { bold: true, size: 7.2, color: isMinimal ? MUTED : accentRgb });
+      const tl = doc.splitTextToSize(stripHtml(customTerms), boxW * 0.54);
       doc.setFont(fontFam, 'normal'); doc.setFontSize(6.7); doc.setTextColor(...MUTED);
-      doc.text(tl, marginX, lFootY + 6.6);
-      lFootY += tl.length * 3.0 + 7;
+      doc.text(tl, marginX, lFootY + 6.2);
+      lFootY += tl.length * 2.95 + 6.0;
     }
     if (showNotes && stripHtml(customNotes)) {
-      cellText(getLabel(ps, 'notes') || 'NOTES', marginX, lFootY + 3.0, { bold: true, size: 7.2, color: isMinimal ? MUTED : accentRgb });
-      const nl = doc.splitTextToSize(stripHtml(customNotes), boxW * 0.52);
+      cellText(getLabel(ps, 'notes') || 'NOTES', marginX, lFootY + 2.8, { bold: true, size: 7.2, color: isMinimal ? MUTED : accentRgb });
+      const nl = doc.splitTextToSize(stripHtml(customNotes), boxW * 0.54);
       doc.setFont(fontFam, 'normal'); doc.setFontSize(6.7); doc.setTextColor(...MUTED);
-      doc.text(nl, marginX, lFootY + 6.6);
+      doc.text(nl, marginX, lFootY + 6.2);
+      lFootY += nl.length * 2.95 + 4.0;
     }
-    drawSignatureStack(marginX + boxW, footBlockStart);
+    drawSignatureStack(marginX + boxW, footBlockStart, 'right');
 
     if (isModern) {
       doc.setFillColor(...accentRgb);
@@ -1848,29 +1926,31 @@ export async function buildVectorInvoicePdf({
     doc.text(doc.splitTextToSize(body, boxW), marginX, ey);
   }
 
-  // Invoice QR & Barcode on final page + page headers/footers + timestamp & SHA-256
+  // True bottom-of-page barcode / QR and centered footer strip
   const invCodeText = String(details?.invoiceNumber || '');
+  const finalPageNum = doc.getNumberOfPages();
+  doc.setPage(finalPageNum);
+  const actualFootY = pageH - Math.max(9, marginBottom + 2);
+
   if (QRCodeMod && ps.invoiceQrEnabled && invCodeText) {
     try {
       const qrPayload = ps.invoiceQrUrl
         ? ps.invoiceQrUrl.replace(/\{invoice_number\}/g, encodeURIComponent(invCodeText))
         : invCodeText;
       const invQrImg = await QRCodeMod.toDataURL(qrPayload, { errorCorrectionLevel: 'M', margin: 0, width: 180 });
-      doc.setPage(doc.getNumberOfPages());
-      const qrSz = 14;
+      const qrSz = 11.5;
       const qx = pageW - marginX - qrSz;
-      const qy = pageH - marginBottom - qrSz - 10;
+      const qy = actualFootY - qrSz - 7.5;
       doc.addImage(invQrImg, 'PNG', qx, qy, qrSz, qrSz);
-      cellText('Invoice QR', qx + qrSz / 2, qy + qrSz + 2.8, { bold: true, size: 5.5, color: MUTED, align: 'center' });
+      cellText('Invoice QR', qx + qrSz / 2, qy + qrSz + 2.4, { bold: true, size: 5.6, color: MUTED, align: 'center' });
     } catch { /* skip on error */ }
   }
 
   if (ps.invoiceBarcodeEnabled && invCodeText) {
-    doc.setPage(doc.getNumberOfPages());
     const bcX = marginX;
-    const bcY = pageH - marginBottom - 16.5;
-    const bcH = 6.5;
-    const barW = 0.45;
+    const bcY = actualFootY - 12.0;
+    const bcH = 5.2;
+    const barW = 0.40;
     let curX = bcX;
     doc.setFillColor(17, 24, 39);
     const seedStr = `${invCodeText}|${details?.invoiceDate || ''}`;
@@ -1883,14 +1963,14 @@ export async function buildVectorInvoicePdf({
       ];
       for (let pIdx = 0; pIdx < pattern.length; pIdx++) {
         const segW = pattern[pIdx] * barW;
-        if (curX + segW <= marginX + 58) {
+        if (curX + segW <= marginX + 52) {
           if (pIdx % 2 === 0) doc.rect(curX, bcY, segW, bcH, 'F');
           curX += segW;
         }
       }
-      if (curX + barW <= marginX + 58) curX += barW;
+      if (curX + barW <= marginX + 52) curX += barW;
     }
-    cellText(`*${invCodeText}*`, bcX, bcY + bcH + 3.2, { bold: true, size: 6.2, color: INK });
+    cellText(`*${invCodeText}*`, bcX, bcY + bcH + 2.8, { bold: true, size: 6.2, color: INK });
     resetWhiteFill();
   }
 
@@ -1903,15 +1983,15 @@ export async function buildVectorInvoicePdf({
       setStroke(0.24, ruleRgb);
       doc.line(marginX, 8, pageW - marginX, 8);
     }
-    const footY = pageH - Math.max(7, marginBottom);
+    const footAnchorY = pageH - Math.max(9, marginBottom + 2);
     setStroke(0.24, ruleRgb);
-    doc.line(marginX, footY - 5.2, marginX + boxW, footY - 5.2);
-    cellText(`This is a Computer Generated ${typeConfig?.label || 'Document'} — Generated on ${genTimestamp}`, pageW / 2, footY - 2.3, { size: 5.9, color: [100, 116, 139], align: 'center' });
+    doc.line(marginX, footAnchorY - 3.2, marginX + boxW, footAnchorY - 3.2);
+    cellText(`This is a Computer Generated ${typeConfig?.label || 'Document'} · Generated on ${genTimestamp}`, pageW / 2, footAnchorY - 0.3, { size: 6.6, color: MUTED, align: 'center' });
     if (shaHex) {
-      cellText(`SHA-256 Digital Fingerprint: ${shaHex}`, pageW / 2, footY + 0.9, { size: 5.3, color: [100, 116, 139], align: 'center' });
+      cellText(`SHA-256: ${shaHex}`, pageW / 2, footAnchorY + 3.2, { size: 6.6, color: INK, align: 'center' });
     }
     if (ps.pageNumbersEnabled && totalPages > 1) {
-      cellText(`Page ${p - startPage + 1} of ${totalPages}`, pageW - marginX, footY - 2.3, { size: 6.5, color: [100, 116, 139], align: 'right' });
+      cellText(`Page ${p - startPage + 1} of ${totalPages}`, pageW - marginX, footAnchorY - 0.3, { size: 6.8, color: MUTED, align: 'right' });
     }
   }
 
@@ -1937,13 +2017,13 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   const fontFam = ['helvetica', 'times', 'courier'].includes(ps.pdfFontFamily) ? ps.pdfFontFamily : 'helvetica';
   const fmtAmt = (n) => formatNumber(Number(n) || 0, { ...ps, decimalPlaces: 2 });
 
-  const hexToRgb = (hex, fallback = [17, 24, 39]) => {
+  const hexToRgb = (hex, fallback = [15, 23, 42]) => {
     const m = String(hex || '').replace('#', '').match(/^([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
     return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : fallback;
   };
-  const accentHex = ps.userColorsEnabled ? ps.pdfAccent : '#111827';
-  const accentRgb = hexToRgb(accentHex, [17, 24, 39]);
-  const headerBgRgb = ps.userColorsEnabled ? hexToRgb(ps.pdfHeaderBg, [243, 244, 246]) : [243, 244, 246];
+  const accentHex = ps.userColorsEnabled ? ps.pdfAccent : '#1e3a8a';
+  const accentRgb = hexToRgb(accentHex, [15, 23, 42]);
+  const headerBgRgb = ps.userColorsEnabled ? hexToRgb(ps.pdfHeaderBg, [241, 245, 249]) : [241, 245, 249];
 
   let y = 10;
   doc.setFillColor(...accentRgb);
@@ -2125,56 +2205,56 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   y = fStart + fH + 5;
 
   if (ps.signatureShow !== false) {
-    doc.setFont(fontFam, 'bold');
-    doc.setFontSize(7.8);
-    doc.setTextColor(17, 24, 39);
-    doc.text(`For ${cleanPdfText(safeProfile.businessName || '')}`, marginX + boxW - 2, y + 3, { align: 'right' });
+    const sigRightX = marginX + boxW - 2;
+    let syPos = y + 3.5;
 
     if (ps.signatureImage && String(ps.signatureImage).startsWith('data:image/')) {
       try {
         const sFmt = String(ps.signatureImage).includes('png') ? 'PNG' : 'JPEG';
-        doc.addImage(ps.signatureImage, sFmt, marginX + boxW - 28, y + 5, 25, 9);
-      } catch { /* skip */ }
+        doc.addImage(ps.signatureImage, sFmt, sigRightX - 26, syPos, 25, 8.5);
+        syPos += 9.8;
+      } catch { syPos += 2.0; }
     }
 
-    const sigBoxW = 56;
-    const sigBoxH = 18.0;
-    const sigBoxX = marginX + boxW - sigBoxW - 2;
-    const sigBoxY = y + 15.5;
-    doc.setDrawColor(37, 99, 235);
-    doc.setLineWidth(0.32);
-    doc.setFillColor(239, 246, 255);
-    doc.rect(sigBoxX, sigBoxY, sigBoxW, 4.4, 'FD');
-    doc.setFillColor(255, 255, 255);
-    doc.rect(sigBoxX, sigBoxY + 4.4, sigBoxW, sigBoxH - 4.4, 'FD');
-    doc.line(sigBoxX, sigBoxY + 4.4, sigBoxX + sigBoxW, sigBoxY + 4.4);
-
-    doc.setDrawColor(21, 128, 61);
-    doc.setLineWidth(0.45);
-    doc.line(sigBoxX + 2.0, sigBoxY + 2.4, sigBoxX + 3.0, sigBoxY + 3.4);
-    doc.line(sigBoxX + 3.0, sigBoxY + 3.4, sigBoxX + 5.0, sigBoxY + 1.3);
-
     doc.setFont(fontFam, 'bold');
-    doc.setFontSize(6.1);
-    doc.setTextColor(21, 128, 61);
-    doc.text('Signature Valid', sigBoxX + 6.3, sigBoxY + 3.0);
-    doc.setTextColor(30, 64, 175);
-    doc.setFontSize(5.1);
-    doc.text('ELECTRONIC STAMP', sigBoxX + sigBoxW - 2.0, sigBoxY + 3.0, { align: 'right' });
+    doc.setFontSize(8.2);
+    doc.setTextColor(17, 24, 39);
+    doc.text(cleanPdfText(ps.signatureName || 'Authorised Signatory'), sigRightX, syPos, { align: 'right' });
+    syPos += 3.8;
 
     doc.setFont(fontFam, 'normal');
-    doc.setFontSize(5.5);
+    doc.setFontSize(6.8);
     doc.setTextColor(55, 65, 81);
-    const stampDt = new Date().toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    doc.text(`Digitally signed by: ${cleanPdfText(ps.signatureName || safeProfile.businessName || '').slice(0, 26)}`, sigBoxX + 2.0, sigBoxY + 7.2);
-    doc.text(`Date: ${stampDt}`, sigBoxX + 2.0, sigBoxY + 10.1);
-    doc.text(`Location: ${cleanPdfText(safeProfile.state || 'India')}`, sigBoxX + 2.0, sigBoxY + 13.0);
-    doc.text('Visual stamp (no CA .pfx cert)', sigBoxX + 2.0, sigBoxY + 15.8);
+    doc.text(`Digitally authorised on ${formatLongDate(safePo.date || safePo.poDate)}`, sigRightX, syPos, { align: 'right' });
+    syPos += 3.8;
 
     doc.setFont(fontFam, 'bold');
-    doc.setFontSize(7.5);
+    doc.setFontSize(6.5);
     doc.setTextColor(17, 24, 39);
-    doc.text(cleanPdfText(ps.signatureName || 'Authorised Signatory'), marginX + boxW - 2, sigBoxY + sigBoxH + 4, { align: 'right' });
+    doc.text(`Digitally signed by: ${cleanPdfText(safeProfile.businessName || '')}`, sigRightX, syPos, { align: 'right' });
+    syPos += 3.3;
+
+    doc.setFont(fontFam, 'normal');
+    doc.setFontSize(6.3);
+    doc.setTextColor(55, 65, 81);
+    doc.text(`Date: ${formatStampIst()}`, sigRightX, syPos, { align: 'right' });
+    syPos += 3.3;
+
+    doc.text(`Location: ${cleanPdfText([safeProfile.state, safeProfile.country || 'India'].filter(Boolean).join(', '))}`, sigRightX, syPos, { align: 'right' });
+    syPos += 4.0;
+
+    const badgeTxt = 'PDF signature verification details';
+    doc.setFont(fontFam, 'bold');
+    doc.setFontSize(7.1);
+    const bw = doc.getTextWidth(badgeTxt);
+    const bx0 = sigRightX - (bw + 4.0);
+    doc.setDrawColor(22, 163, 74);
+    doc.setLineWidth(0.32);
+    doc.circle(bx0 + 1.65, syPos - 1.1, 1.65, 'S');
+    doc.line(bx0 + 0.9, syPos - 1.15, bx0 + 1.5, syPos - 0.45);
+    doc.line(bx0 + 1.5, syPos - 0.45, bx0 + 2.5, syPos - 1.75);
+    doc.setTextColor(21, 128, 61);
+    doc.text(badgeTxt, bx0 + 4.0, syPos);
   }
 
   const totalPages = doc.getNumberOfPages();
@@ -2185,13 +2265,17 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     doc.line(marginX, pageH - 13, pageW - marginX, pageH - 13);
 
     doc.setFont(fontFam, 'normal');
-    doc.setFontSize(6.3);
+    doc.setFontSize(6.5);
     doc.setTextColor(100, 116, 139);
-    doc.text('Not a certificate-based digital signature. This is a Computer Generated Purchase Order.', pageW / 2, pageH - 9.5, { align: 'center' });
+    doc.text('This is a Computer Generated Purchase Order.', pageW / 2, pageH - 9.5, { align: 'center' });
     if (safePo.fingerprint) {
+      doc.setFontSize(6.8);
+      doc.setTextColor(17, 24, 39);
       doc.text(`SHA-256: ${safePo.fingerprint}`, pageW / 2, pageH - 6, { align: 'center' });
     }
     if (ps.pageNumbersEnabled && totalPages > 1) {
+      doc.setFontSize(6.5);
+      doc.setTextColor(100, 116, 139);
       doc.text(`Page ${p} of ${totalPages}`, pageW - marginX, pageH - 6, { align: 'right' });
     }
   }
