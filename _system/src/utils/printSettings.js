@@ -1556,7 +1556,12 @@ export async function buildVectorInvoicePdf({
     }
     setStroke(0.28);
     doc.rect(marginX, bodyStart, boxW, y - bodyStart, 'S');
-    // Tally-style items: outer border only — no column grid lines in the item body
+    // Vertical column rules only (no horizontal lines between item rows)
+    let vx = marginX;
+    cols.forEach((c, i) => {
+      if (i) doc.line(vx, bodyStart, vx, y);
+      vx += c.w;
+    });
 
     if (showAmountWords && !isDeliveryChallan) {
       doc.rect(marginX, y, boxW, 8.5, 'S');

@@ -912,6 +912,11 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
       // Seed pdfStyle from Print Settings when opening a new invoice
       let seed = { ...DEFAULT_OPTIONS, ...persisted, ...(draft?.invoiceOptions || {}) };
       try {
+        const ps = getPrintSettings();
+        if (seed.showBankDetails === undefined && ps.showBankDetails !== undefined) seed.showBankDetails = !!ps.showBankDetails;
+        if (seed.showUPI === undefined && ps.showUPI !== undefined) seed.showUPI = !!ps.showUPI;
+      } catch (_) {}
+      try {
         const tpl = getPrintSettings().pdfTemplate;
         if (tpl && (!seed.pdfStyle || seed.pdfStyle === 'classic')) seed = { ...seed, pdfStyle: tpl };
       } catch { /* ignore */ }
@@ -983,6 +988,8 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
   // decide whether subsequent saves need overwrite: true (they do — same
   // invoice number, otherwise the server 409s).
   const hasBeenSaved = useRef(!!editingBill);
+  // True only when user opened an existing bill from the list (not a brand-new invoice that was just saved)
+  const startedAsExistingEdit = useRef(!!(editingBill && editingBill.id && !editingBill._isDuplicate));
   // After final save: lock editor until user clicks Edit (prevents silent re-saves)
   const [formLocked, setFormLocked] = useState(() => {
     if (!editingBill || editingBill._isDuplicate || editingBill._convertToType) return false;
@@ -1044,10 +1051,8 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
   const optionsPersistTimer = useRef(null);
   useEffect(() => {
     // v1.10.20 — Strip paymentAccountSnapshot before persisting.
-    // v1.10.75 — Do NOT write global defaults while editing a saved invoice.
-    // Opening bill A used to overwrite freegstbill_invoiceOptions so new
-    // invoices inherited A's options. Edit path keeps bill options in state only.
-    if (editingBill && !editingBill._isDuplicate) {
+    // Skip global option persist only when session started by opening an existing bill
+    if (startedAsExistingEdit.current) {
       return undefined;
     }
     const { paymentAccountSnapshot: _snap, ...persistable } = invoiceOptions;
