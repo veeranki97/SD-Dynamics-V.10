@@ -6,35 +6,6 @@ import InvoicePreview from './InvoicePreview';
 import { getProfile } from '../store';
 import { DEFAULT_PRINT_SETTINGS, getPrintSettings, savePrintSettings, buildSampleInvoice, BUSINESS_PRESETS, applyBusinessPreset, LABEL_PRESETS } from '../utils/printSettings';
 
-// v1.9.9 — Visual design presets. Each is a starting point that flips
-// the pdfTemplate + color palette + thermal typography + a couple of
-// layout tweaks in one click. Users can still edit every individual
-// setting below afterwards (the preset just seeds sensible defaults for
-// the vibe they picked).
-//
-// v1.9.10 — presets now shape BOTH the PDF and the thermal render.
-// Colors are PDF-only (thermal printers are B&W by physics), but font
-// family / weight / spacing / all-caps / header alignment / content
-// toggles all apply to both, so switching preset visibly changes the
-// thermal preview too.
-// v1.10.36 — Design presets rewrite. Reported: "current ones are not
-// good at all". Prior set had 9 designs with ~3 near-duplicate pairs
-// (Modern/Enterprise/IT Services all used pdfTemplate:'modern' with
-// tiny palette tweaks — hard to tell apart from the swatch bar), a
-// yellow-on-navy Corporate that looked dated, and no real editorial
-// or brand-forward direction. Refreshed to 8 SHARPLY DIFFERENT designs
-// with intentional palettes drawn from modern invoice design references
-// (Stripe, Vercel, Linear, Ramp, boutique retail, editorial press).
-//
-// Each preset keeps the same `id` where the ID slot mapped to a
-// pdfTemplate the codebase already renders — no template code changes,
-// only palette + typographic pairing shifts. That way users with
-// activePresetId already in localStorage continue to see something
-// active, and any per-invoice pdfStyle overrides keep working.
-//
-// The `mockup` array on each preset drives the new mini-preview render
-// (see the DESIGN_PRESETS.map(...) block below) — a proper little
-// invoice thumbnail instead of the old 3-color strip.
 const DESIGN_PRESETS = [
   {
     id: 'modern',
@@ -90,8 +61,6 @@ const DESIGN_PRESETS = [
       contrast: 'high',
     },
   },
-  /* tally-v2 removed — same visual as tally; use Template = Tally */
-  
   {
     id: 'boxed-grid',
     name: 'Boxed Grid',
@@ -246,7 +215,7 @@ const DESIGN_PRESETS = [
   },
 ];
 
-/* ─── Card & Masonry Layout Tokens (Light macOS-inspired cards) ─── */
+/* ─── Card & Balanced Side-by-Side Grid Tokens (Light macOS-inspired cards) ─── */
 const CARD_UI = {
   outerSection: {
     marginTop: '1.15rem',
@@ -255,18 +224,32 @@ const CARD_UI = {
     border: '1px solid var(--border, #e2e8f0)',
     borderRadius: 14,
   },
-  masonryColumns: {
-    columns: '250px auto',
-    columnGap: '0.85rem',
+  pairedGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(275px, 1fr))',
+    gap: '0.85rem',
+    alignItems: 'stretch',
+    marginBottom: '0.85rem',
+  },
+  stackColumn: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '0.85rem',
+    minWidth: 0,
   },
   groupCard: {
-    breakInside: 'avoid',
-    pageBreakInside: 'avoid',
-    WebkitColumnBreakInside: 'avoid',
-    display: 'inline-block',
+    width: '100%',
+    height: '100%',
+    boxSizing: 'border-box',
+    padding: '0.9rem 1rem',
+    background: '#ffffff',
+    border: '1px solid var(--border, #e2e8f0)',
+    borderRadius: 12,
+    boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02)',
+  },
+  compactCard: {
     width: '100%',
     boxSizing: 'border-box',
-    marginBottom: '0.85rem',
     padding: '0.9rem 1rem',
     background: '#ffffff',
     border: '1px solid var(--border, #e2e8f0)',
@@ -292,12 +275,6 @@ const CARD_UI = {
     boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02)',
   },
 };
-
-// ============================================================================
-// Print Settings — app-wide defaults for the thermal printer render.
-// Persisted to localStorage key `gst_printSettings`. InvoicePreview merges
-// these with per-invoice overrides from invoiceOptions.
-// ============================================================================
 
 export default function PrintSettings() {
   const [settings, setSettings] = useState(getPrintSettings);
@@ -658,7 +635,7 @@ export default function PrintSettings() {
         </div>
       </div>
 
-      {/* Thermal receipt settings — Masonry card layout eliminates vertical gaps */}
+      {/* Thermal receipt settings — balanced paired rows */}
       {isVisibleFor(['retail_shop', 'restaurant']) ? (
       <div style={CARD_UI.outerSection}>
         <h4 style={{ margin: '0 0 0.25rem', fontSize: '0.95rem', color: 'var(--primary)' }}>
@@ -667,8 +644,8 @@ export default function PrintSettings() {
         <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: '0 0 0.9rem' }}>
           Controls 58mm / 80mm thermal receipt styling, density, and cut marks.
         </p>
-        <div style={CARD_UI.masonryColumns}>
-          {/* TYPOGRAPHY */}
+
+        <div style={CARD_UI.pairedGrid}>
           <SettingGroup title="Typography (Thermal receipts)">
             <SelectRow label="Font family" value={settings.fontFamily} onChange={v => set({ fontFamily: v })}
               options={[
@@ -694,7 +671,6 @@ export default function PrintSettings() {
               hint="Renders every text element in UPPERCASE — matches the SMART BAZAAR / Reliance receipt style. Best for high legibility." />
           </SettingGroup>
 
-          {/* LAYOUT */}
           <SettingGroup title="Layout">
             <SelectRow label="Line spacing" value={settings.lineSpacing} onChange={v => set({ lineSpacing: v })}
               options={[
@@ -717,8 +693,9 @@ export default function PrintSettings() {
             <ToggleRow label="Force ALL CAPS in header" value={settings.headerCaps} onChange={v => set({ headerCaps: v })}
               hint="Business name always uppercase (independent of ALL CAPS mode)." />
           </SettingGroup>
+        </div>
 
-          {/* CONTENT */}
+        <div style={{ ...CARD_UI.pairedGrid, marginBottom: 0 }}>
           <SettingGroup title="Content">
             <ToggleRow label="Show business logo" value={settings.showLogo} onChange={v => set({ showLogo: v })} />
             <ToggleRow label="Show HSN code per item" value={settings.showHSN} onChange={v => set({ showHSN: v })}
@@ -739,7 +716,6 @@ export default function PrintSettings() {
             )}
           </SettingGroup>
 
-          {/* FOOTER */}
           <SettingGroup title="Footer">
             <TextRow label="Custom footer message" value={settings.footerMessage} onChange={v => set({ footerMessage: v })}
               placeholder="Thank you for your business!"
@@ -765,7 +741,7 @@ export default function PrintSettings() {
       )}
 
       {/* ============================================================ */}
-      {/* PDF & UNIVERSAL PRINT FEATURES (Masonry card layout — no gaps) */}
+      {/* PDF & UNIVERSAL PRINT FEATURES (Balanced paired rows — no gaps) */}
       {/* ============================================================ */}
       <div style={CARD_UI.outerSection}>
         <h4 style={{ margin: '0 0 0.25rem', fontSize: '0.95rem', color: 'var(--primary)' }}>
@@ -775,15 +751,175 @@ export default function PrintSettings() {
           Applies to A4 / A5 / Letter / Legal / thermal — every option here is dynamic (turn on / off any time).
         </p>
 
-        <div style={CARD_UI.masonryColumns}>
+        {/* Row 1: Short cards paired side-by-side */}
+        <div style={CARD_UI.pairedGrid}>
+          <SettingGroup title="Multi-page invoices">
+            <ToggleRow label="Page numbers on every page" value={settings.pageNumbersEnabled} onChange={v => set({ pageNumbersEnabled: v })}
+              hint='Shows "Page 2 of 5" bottom-right on pages 2+.' />
+            <ToggleRow label="Business name header on pages 2+" value={settings.pageHeaderEnabled} onChange={v => set({ pageHeaderEnabled: v })}
+              hint="Repeats your business name at the top so multi-page invoices look professional." />
+          </SettingGroup>
 
-          {/* AUTO-PRINT */}
+          <SettingGroup title="PDF font family">
+            <SelectRow label="Font used in generated PDFs" value={settings.pdfFontFamily} onChange={v => set({ pdfFontFamily: v })}
+              options={[
+                ['helvetica', 'Helvetica (default, cleanest)'],
+                ['times', 'Times New Roman (traditional / formal)'],
+                ['courier', 'Courier (monospace / retro / receipt style)'],
+              ]}
+              hint="Applies to the letterhead, table, and totals. Affects sheet formats (A4/A5/Letter/Legal); thermal has its own font setting above." />
+          </SettingGroup>
+        </div>
+
+        {/* Row 2: Margins + Verification codes */}
+        <div style={CARD_UI.pairedGrid}>
+          <SettingGroup title="Print margins (mm)">
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem' }}>
+              <NumInput label="Top" value={settings.marginTop} onChange={v => set({ marginTop: v })} />
+              <NumInput label="Bottom" value={settings.marginBottom} onChange={v => set({ marginBottom: v })} />
+              <NumInput label="Left" value={settings.marginLeft} onChange={v => set({ marginLeft: v })} />
+              <NumInput label="Right" value={settings.marginRight} onChange={v => set({ marginRight: v })} />
+            </div>
+            <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '2px 0 0' }}>
+              For users printing on pre-printed letterhead — shift content down to avoid your logo, or in from the edge to fit binding.
+            </p>
+          </SettingGroup>
+
+          <SettingGroup title="Verification codes">
+            <ToggleRow label="Invoice number as QR" value={settings.invoiceQrEnabled} onChange={v => set({ invoiceQrEnabled: v })}
+              tag={isRecommendedForActive(['manufacturer', 'wholesale']) ? 'Recommended for your business' : null}
+              hint="Prints a QR of the invoice number (or verification URL if set below) in the bottom-right corner." />
+            {settings.invoiceQrEnabled && (
+              <TextRow label="Verification URL (optional)" value={settings.invoiceQrUrl} onChange={v => set({ invoiceQrUrl: v })}
+                placeholder="https://mycompany.com/verify/{invoice_number}"
+                hint="{invoice_number} gets replaced with the actual invoice #. Leave blank to encode just the number." />
+            )}
+            <ToggleRow label="Invoice number as barcode text" value={settings.invoiceBarcodeEnabled} onChange={v => set({ invoiceBarcodeEnabled: v })}
+              hint="Prints the invoice number in large monospace at the bottom-left for warehouse scanning / filing." />
+          </SettingGroup>
+        </div>
+
+        {/* Row 3: Tall Layout & Printer Compatibility card paired with stacked Letterhead + Print Darkness */}
+        <div style={CARD_UI.pairedGrid}>
+          <SettingGroup title="Layout & printer compatibility">
+            <ToggleRow label="Compact upper header (fit more items on page 1)"
+              value={settings.headerCompact} onChange={v => set({ headerCompact: v })}
+              hint="Shrinks the header, billing block, and Place-of-Supply spacing so the items table starts higher up. Best when your invoices routinely spill to page 2 because of large headers." />
+            <ToggleRow label="Thermal buffer-safe mode (for old / low-memory receipt printers)"
+              value={settings.thermalBufferSafe} onChange={v => set({ thermalBufferSafe: v })}
+              tag={isRecommendedForActive(['retail_shop', 'restaurant']) ? 'Recommended for your business' : null}
+              hint="Uses grayscale, drops render scale for thermal captures, and lowers JPEG quality. Helps ₹800–₹2000 thermal printers with small internal buffers avoid stuck B/W print jobs." />
+            <SelectRow label="Thermal print method"
+              value={settings.thermalPrintMode || 'direct'}
+              onChange={v => set({ thermalPrintMode: v })}
+              options={[
+                ['direct', 'Direct HTML — sharper, faster (recommended)'],
+                ['pdf',    'Via PDF — safer fallback for finicky printers'],
+              ]}
+              hint="Direct sends invoice text as vector to the printer — 203-dpi thermal renders it sharply. If your printer or browser mis-handles the direct path, switch to Via PDF for the pre-v1.10.42 raster behaviour." />
+          </SettingGroup>
+
+          <div style={CARD_UI.stackColumn}>
+            <div style={CARD_UI.compactCard}>
+              <div style={CARD_UI.groupHeader}>Company letterhead</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                <ToggleRow label="Use pre-printed letterhead image" value={settings.letterheadEnabled} onChange={v => set({ letterheadEnabled: v })}
+                  hint="Upload your own designed letterhead as a full-page background. Invoice content prints on top. Best for businesses with formal branded stationery." />
+                {settings.letterheadEnabled && (
+                  <>
+                    {settings.letterheadImage ? (
+                      <>
+                        <div style={{ padding: '0.5rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, textAlign: 'center', marginBottom: '0.4rem' }}>
+                          <img src={settings.letterheadImage} alt="letterhead" style={{ maxHeight: 100, maxWidth: '100%' }} />
+                        </div>
+                        <button className="btn btn-secondary" style={{ fontSize: '0.75rem', padding: '0.25rem 0.6rem', borderRadius: 8 }}
+                          onClick={() => set({ letterheadImage: '' })}>
+                          Remove letterhead
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ padding: '0.5rem 0.75rem', background: 'var(--warn-bg)', border: '1px solid var(--warn-border)', color: 'var(--warn-text)', borderRadius: 8, fontSize: '0.78rem', marginBottom: '0.5rem' }}>
+                          ⚠ Letterhead is enabled but no image is uploaded yet. Upload a PNG or JPG below (A4 recommended, max 3 MB) — the toggle does nothing until an image is set.
+                        </div>
+                        <label style={{ fontSize: '0.78rem', display: 'block', marginBottom: 3 }}>Upload letterhead (PNG / JPG, A4 recommended)</label>
+                        <input type="file" accept="image/png,image/jpeg,image/webp"
+                          onChange={e => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            if (file.size > 3 * 1024 * 1024) { toast('Image too large (max 3MB)', 'warning'); return; }
+                            const reader = new FileReader();
+                            reader.onload = (ev) => set({ letterheadImage: ev.target.result });
+                            reader.readAsDataURL(file);
+                          }}
+                          style={{ fontSize: '0.78rem' }} />
+                      </>
+                    )}
+                    <ToggleRow label="Hide invoice header block" value={settings.letterheadHideHeader} onChange={v => set({ letterheadHideHeader: v })}
+                      hint="When letterhead already has your business info, hide the generated header block to avoid duplication." />
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div style={CARD_UI.compactCard}>
+              <div style={CARD_UI.groupHeader}>Print darkness</div>
+              <ToggleRow label="Force darker text on printed PDF" value={settings.pdfDarkenOnPrint} onChange={v => set({ pdfDarkenOnPrint: v })}
+                hint="Fixes light-gray labels + addresses fading on paper printers. Applies automatically when generating the PDF (screen view is unchanged). Turn off if your printer already prints greys crisply." />
+            </div>
+          </div>
+        </div>
+
+        {/* Row 4: PDF template style + PDF font scale */}
+        <div style={CARD_UI.pairedGrid}>
+          <SettingGroup title="PDF template style (visual design)">
+            <SelectRow label="Template" value={settings.pdfTemplate} onChange={v => set({ pdfTemplate: v })}
+              options={[
+                ['saidurga', 'Sai Durga (traditional Indian tax invoice)'],
+                ['tally', 'Tally v1 (SD Dynamics current — ruled grid)'],
+                ['boxed', 'Boxed grid (ruled quotation-pad)'],
+                ['boxed-grid', 'Boxed grid (full cell borders)'],
+                ['modern', 'Modern (colorful header)'],
+                ['classic', 'Classic (professional / conservative)'],
+                ['minimal', 'Minimal (clean / whitespace)'],
+                ['corporate', 'Corporate (formal blue/navy)'],
+                ['minimalist', 'Minimalist (grayscale + Inter)'],
+              ]}
+              hint="Tally v1 / v2 / Boxed grid use ruled Indian GST layouts. Other options change header + table styling. Thermal receipts use their own compact template." />
+          </SettingGroup>
+
+          <SettingGroup title="PDF font scale">
+            <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, marginBottom: 4 }}>
+              Overall size: <strong>{Math.round((settings.pdfFontScale || 1) * 100)}%</strong>
+            </label>
+            <input type="range" min="80" max="140" step="5"
+              value={Math.round((settings.pdfFontScale || 1) * 100)}
+              onChange={e => set({ pdfFontScale: parseInt(e.target.value, 10) / 100 })}
+              style={{ width: '100%', accentColor: 'var(--primary)' }} />
+            <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '3px 0 0' }}>
+              80% = compact (fits more per page) · 100% = default · 140% = large. Scales the entire PDF proportionally.
+            </p>
+            <p style={{ fontSize: '0.68rem', color: 'var(--text-muted)', margin: '3px 0 0', fontStyle: 'italic' }}>
+              v1.10.10 note: applied at PDF export time. The on-screen preview always renders at 100% — download a PDF to see the actual scale.
+            </p>
+          </SettingGroup>
+        </div>
+
+        {/* Row 5: Auto-print + Watermark + Terms */}
+        <div style={CARD_UI.pairedGrid}>
           <SettingGroup title="Auto-print">
             <ToggleRow label="Auto-print on save" value={settings.autoPrintOnSave} onChange={v => set({ autoPrintOnSave: v })}
               hint="Send to your default printer immediately after Save & Download PDF. Perfect for POS counters — no manual click needed." />
           </SettingGroup>
 
-          {/* WATERMARK */}
+          <SettingGroup title="Terms & Conditions">
+            <ToggleRow label="Print T&C on a separate page" value={settings.termsSeparatePage} onChange={v => set({ termsSeparatePage: v })}
+              hint="For long terms — puts them on page 2 instead of squishing on page 1. Only affects invoices with T&C enabled." />
+          </SettingGroup>
+        </div>
+
+        {/* Row 6: Watermark + Digital signature */}
+        <div style={CARD_UI.pairedGrid}>
           <SettingGroup title="Watermark">
             <ToggleRow label="Show watermark" value={settings.watermarkEnabled} onChange={v => set({ watermarkEnabled: v })}
               hint="Big diagonal stamp across the PDF (e.g. PAID / DUPLICATE / DRAFT)." />
@@ -810,72 +946,6 @@ export default function PrintSettings() {
             )}
           </SettingGroup>
 
-          {/* MULTI-COPY */}
-          {isVisibleFor(['wholesale', 'manufacturer']) && (
-          <SettingGroup title="Multi-copy (GST rule 48)">
-            <ToggleRow label="Print multiple copies with labels" value={settings.multiCopyEnabled} onChange={v => set({ multiCopyEnabled: v })}
-              tag={isRecommendedForActive(['wholesale', 'manufacturer']) ? 'Recommended for your business' : null}
-              hint="Prints your invoice N times with corner labels (ORIGINAL FOR RECIPIENT / DUPLICATE FOR TRANSPORTER / etc.). GST rule 48 requires 3 copies for goods, 2 for services." />
-            {settings.multiCopyEnabled && (
-              <SelectRow label="Number of copies" value={String(settings.multiCopyCount)} onChange={v => set({ multiCopyCount: parseInt(v, 10) })}
-                options={[['2', '2 (Original + Duplicate — services)'], ['3', '3 (Original + Duplicate + Triplicate — goods)']]} />
-            )}
-          </SettingGroup>
-          )}
-
-          {/* PAGE NUMBERS + HEADER */}
-          <SettingGroup title="Multi-page invoices">
-            <ToggleRow label="Page numbers on every page" value={settings.pageNumbersEnabled} onChange={v => set({ pageNumbersEnabled: v })}
-              hint='Shows "Page 2 of 5" bottom-right on pages 2+.' />
-            <ToggleRow label="Business name header on pages 2+" value={settings.pageHeaderEnabled} onChange={v => set({ pageHeaderEnabled: v })}
-              hint="Repeats your business name at the top so multi-page invoices look professional." />
-          </SettingGroup>
-
-          {/* MARGINS */}
-          <SettingGroup title="Print margins (mm)">
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem' }}>
-              <NumInput label="Top" value={settings.marginTop} onChange={v => set({ marginTop: v })} />
-              <NumInput label="Bottom" value={settings.marginBottom} onChange={v => set({ marginBottom: v })} />
-              <NumInput label="Left" value={settings.marginLeft} onChange={v => set({ marginLeft: v })} />
-              <NumInput label="Right" value={settings.marginRight} onChange={v => set({ marginRight: v })} />
-            </div>
-            <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '2px 0 0' }}>
-              For users printing on pre-printed letterhead — shift content down to avoid your logo, or in from the edge to fit binding.
-            </p>
-          </SettingGroup>
-
-          {/* BARCODE + QR */}
-          <SettingGroup title="Verification codes">
-            <ToggleRow label="Invoice number as QR" value={settings.invoiceQrEnabled} onChange={v => set({ invoiceQrEnabled: v })}
-              tag={isRecommendedForActive(['manufacturer', 'wholesale']) ? 'Recommended for your business' : null}
-              hint="Prints a QR of the invoice number (or verification URL if set below) in the bottom-right corner." />
-            {settings.invoiceQrEnabled && (
-              <TextRow label="Verification URL (optional)" value={settings.invoiceQrUrl} onChange={v => set({ invoiceQrUrl: v })}
-                placeholder="https://mycompany.com/verify/{invoice_number}"
-                hint="{invoice_number} gets replaced with the actual invoice #. Leave blank to encode just the number." />
-            )}
-            <ToggleRow label="Invoice number as barcode text" value={settings.invoiceBarcodeEnabled} onChange={v => set({ invoiceBarcodeEnabled: v })}
-              hint="Prints the invoice number in large monospace at the bottom-left for warehouse scanning / filing." />
-          </SettingGroup>
-
-          {/* FEEDBACK QR */}
-          {isVisibleFor(['retail_shop', 'restaurant']) && (
-          <SettingGroup title="Customer feedback QR">
-            <ToggleRow label="Feedback / review QR" value={settings.feedbackQrEnabled} onChange={v => set({ feedbackQrEnabled: v })}
-              tag={isRecommendedForActive(['retail_shop', 'restaurant']) ? 'Recommended for your business' : null}
-              hint="Adds a QR at the bottom-left of the PDF that opens a URL — Google Reviews, feedback form, WhatsApp chat, anything you want." />
-            {settings.feedbackQrEnabled && (
-              <>
-                <TextRow label="URL to encode" value={settings.feedbackQrUrl} onChange={v => set({ feedbackQrUrl: v })}
-                  placeholder="e.g. https://g.page/r/YOUR_ID/review" />
-                <TextRow label="Label above QR" value={settings.feedbackQrLabel} onChange={v => set({ feedbackQrLabel: v })}
-                  placeholder="Rate us · Give feedback" />
-              </>
-            )}
-          </SettingGroup>
-          )}
-
-          {/* DIGITAL SIGNATURE */}
           <SettingGroup title="Digital signature">
             <ToggleRow label="Show signature on invoice" value={settings.signatureShow} onChange={v => set({ signatureShow: v })} />
             {settings.signatureShow && (
@@ -911,48 +981,93 @@ export default function PrintSettings() {
               </>
             )}
           </SettingGroup>
+        </div>
 
-          {/* T&C SEPARATE PAGE */}
-          <SettingGroup title="Terms & Conditions">
-            <ToggleRow label="Print T&C on a separate page" value={settings.termsSeparatePage} onChange={v => set({ termsSeparatePage: v })}
-              hint="For long terms — puts them on page 2 instead of squishing on page 1. Only affects invoices with T&C enabled." />
+        {/* Row 7: Multi-copy + Print quality */}
+        <div style={CARD_UI.pairedGrid}>
+          {isVisibleFor(['wholesale', 'manufacturer']) && (
+          <SettingGroup title="Multi-copy (GST rule 48)">
+            <ToggleRow label="Print multiple copies with labels" value={settings.multiCopyEnabled} onChange={v => set({ multiCopyEnabled: v })}
+              tag={isRecommendedForActive(['wholesale', 'manufacturer']) ? 'Recommended for your business' : null}
+              hint="Prints your invoice N times with corner labels (ORIGINAL FOR RECIPIENT / DUPLICATE FOR TRANSPORTER / etc.). GST rule 48 requires 3 copies for goods, 2 for services." />
+            {settings.multiCopyEnabled && (
+              <SelectRow label="Number of copies" value={String(settings.multiCopyCount)} onChange={v => set({ multiCopyCount: parseInt(v, 10) })}
+                options={[['2', '2 (Original + Duplicate — services)'], ['3', '3 (Original + Duplicate + Triplicate — goods)']]} />
+            )}
           </SettingGroup>
+          )}
 
-          {/* FONT FAMILY (PDF) */}
-          <SettingGroup title="PDF font family">
-            <SelectRow label="Font used in generated PDFs" value={settings.pdfFontFamily} onChange={v => set({ pdfFontFamily: v })}
+          <SettingGroup title="PDF quality vs file size">
+            <SelectRow label="Print quality" value={settings.pdfQuality} onChange={v => set({ pdfQuality: v })}
               options={[
-                ['helvetica', 'Helvetica (default, cleanest)'],
-                ['times', 'Times New Roman (traditional / formal)'],
-                ['courier', 'Courier (monospace / retro / receipt style)'],
+                ['draft', 'Draft — smallest file (email-friendly)'],
+                ['standard', 'Standard — default balance'],
+                ['hd', 'HD — archival quality (largest file)'],
               ]}
-              hint="Applies to the letterhead, table, and totals. Affects sheet formats (A4/A5/Letter/Legal); thermal has its own font setting above." />
+              hint="Draft = ~50% smaller PDFs, fine for emailing. HD = crisper text at 100% zoom, larger file, better for physical archive." />
           </SettingGroup>
+        </div>
 
-          {/* COMPACT HEADER + THERMAL BUFFER-SAFE MODE */}
-          <SettingGroup title="Layout & printer compatibility">
-            <ToggleRow label="Compact upper header (fit more items on page 1)"
-              value={settings.headerCompact} onChange={v => set({ headerCompact: v })}
-              hint="Shrinks the header, billing block, and Place-of-Supply spacing so the items table starts higher up. Best when your invoices routinely spill to page 2 because of large headers." />
-            <ToggleRow label="Thermal buffer-safe mode (for old / low-memory receipt printers)"
-              value={settings.thermalBufferSafe} onChange={v => set({ thermalBufferSafe: v })}
-              tag={isRecommendedForActive(['retail_shop', 'restaurant']) ? 'Recommended for your business' : null}
-              hint="Uses grayscale, drops render scale for thermal captures, and lowers JPEG quality. Helps ₹800–₹2000 thermal printers with small internal buffers avoid stuck B/W print jobs." />
-            <SelectRow label="Thermal print method"
-              value={settings.thermalPrintMode || 'direct'}
-              onChange={v => set({ thermalPrintMode: v })}
-              options={[
-                ['direct', 'Direct HTML — sharper, faster (recommended)'],
-                ['pdf',    'Via PDF — safer fallback for finicky printers'],
-              ]}
-              hint="Direct sends invoice text as vector to the printer — 203-dpi thermal renders it sharply. If your printer or browser mis-handles the direct path, switch to Via PDF for the pre-v1.10.42 raster behaviour." />
-          </SettingGroup>
+        {/* Row 8: Optional business-specific cards */}
+        {(isVisibleFor(['retail_shop', 'restaurant']) || isVisibleFor(['freelancer', 'service'])) && (
+          <div style={CARD_UI.pairedGrid}>
+            {isVisibleFor(['retail_shop', 'restaurant']) && (
+              <SettingGroup title="Customer feedback QR">
+                <ToggleRow label="Feedback / review QR" value={settings.feedbackQrEnabled} onChange={v => set({ feedbackQrEnabled: v })}
+                  tag={isRecommendedForActive(['retail_shop', 'restaurant']) ? 'Recommended for your business' : null}
+                  hint="Adds a QR at the bottom-left of the PDF that opens a URL — Google Reviews, feedback form, WhatsApp chat, anything you want." />
+                {settings.feedbackQrEnabled && (
+                  <>
+                    <TextRow label="URL to encode" value={settings.feedbackQrUrl} onChange={v => set({ feedbackQrUrl: v })}
+                      placeholder="e.g. https://g.page/r/YOUR_ID/review" />
+                    <TextRow label="Label above QR" value={settings.feedbackQrLabel} onChange={v => set({ feedbackQrLabel: v })}
+                      placeholder="Rate us · Give feedback" />
+                  </>
+                )}
+              </SettingGroup>
+            )}
 
-          {/* PER-TYPE INVOICE PREFIX OVERRIDES */}
-          <SettingGroup title="Custom prefix per invoice type">
-            <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.45rem' }}>
-              Leave blank to use the built-in default. Each type has its own atomic counter — changing a prefix starts a fresh count for the new one.
-            </p>
+            {isVisibleFor(['retail_shop', 'restaurant']) && (
+              <SettingGroup title="Reprint tracking">
+                <ToggleRow label="Show REPRINT badge on reprints" value={settings.reprintLabelEnabled} onChange={v => set({ reprintLabelEnabled: v })}
+                  tag={isRecommendedForActive(['retail_shop', 'restaurant']) ? 'Recommended for your business' : null}
+                  hint="Automatic red badge in the top-left of the PDF when an invoice has been printed before. Tracks how many times each bill was printed." />
+              </SettingGroup>
+            )}
+
+            {isVisibleFor(['freelancer', 'service']) && (
+              <SettingGroup title="Dual currency display">
+                <ToggleRow label="Show foreign-currency equivalent" value={settings.dualCurrencyEnabled} onChange={v => set({ dualCurrencyEnabled: v })}
+                  tag={isRecommendedForActive(['freelancer', 'service']) ? 'Recommended for your business' : null}
+                  hint="For INR invoices to foreign clients, shows the total in a second currency next to the ₹ amount. Uses YOUR manually set rate — no live conversion." />
+                {settings.dualCurrencyEnabled && (
+                  <>
+                    <SelectRow label="Secondary currency" value={settings.dualCurrencyCode} onChange={v => set({ dualCurrencyCode: v })}
+                      options={[
+                        ['USD', 'USD ($)'], ['EUR', 'EUR (€)'], ['GBP', 'GBP (£)'],
+                        ['AED', 'AED (د.إ)'], ['SGD', 'SGD (S$)'], ['AUD', 'AUD (A$)'], ['JPY', 'JPY (¥)'],
+                      ]} />
+                    <NumInput label={`Rate (1 ${settings.dualCurrencyCode} = ? INR)`} value={settings.dualCurrencyRate}
+                      onChange={v => set({ dualCurrencyRate: v })} min={0.01} max={10000} />
+                    <SelectRow label="Display position" value={settings.dualCurrencyPosition} onChange={v => set({ dualCurrencyPosition: v })}
+                      options={[
+                        ['below', 'On a line below the ₹ amount'],
+                        ['inline', 'Inline in parentheses'],
+                      ]} />
+                  </>
+                )}
+              </SettingGroup>
+            )}
+          </div>
+        )}
+
+        {/* Row 9: Tall Custom Prefix card in a clean 2-column inner layout */}
+        <div style={{ ...CARD_UI.compactCard, marginBottom: 0 }}>
+          <div style={CARD_UI.groupHeader}>Custom prefix per invoice type</div>
+          <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.65rem' }}>
+            Leave blank to use the built-in default. Each type has its own atomic counter — changing a prefix starts a fresh count for the new one.
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.55rem 0.9rem' }}>
             {[
               { key: 'tax-invoice',     label: 'Tax Invoice',       def: 'INV'  },
               { key: 'quotation',       label: 'Quotation',         def: 'QUO'  },
@@ -963,7 +1078,7 @@ export default function PrintSettings() {
               { key: 'credit-note',     label: 'Credit Note',       def: 'CN'   },
               { key: 'delivery-challan',label: 'Delivery Challan',  def: 'DC'   },
             ].map(({ key, label, def }) => (
-              <div key={key} style={{ display: 'grid', gridTemplateColumns: '1fr 110px', gap: '0.5rem', alignItems: 'center' }}>
+              <div key={key} style={{ display: 'grid', gridTemplateColumns: '1fr 105px', gap: '0.5rem', alignItems: 'center' }}>
                 <span style={{ fontSize: '0.8rem', fontWeight: 500 }}>{label}</span>
                 <input type="text" className="form-input"
                   value={settings.customPrefixes?.[key] || ''}
@@ -972,133 +1087,7 @@ export default function PrintSettings() {
                   style={{ fontSize: '0.8rem', padding: '0.3rem 0.5rem', borderRadius: 8 }} />
               </div>
             ))}
-          </SettingGroup>
-
-          {/* REPRINT INDICATOR */}
-          {isVisibleFor(['retail_shop', 'restaurant']) && (
-          <SettingGroup title="Reprint tracking">
-            <ToggleRow label="Show REPRINT badge on reprints" value={settings.reprintLabelEnabled} onChange={v => set({ reprintLabelEnabled: v })}
-              tag={isRecommendedForActive(['retail_shop', 'restaurant']) ? 'Recommended for your business' : null}
-              hint="Automatic red badge in the top-left of the PDF when an invoice has been printed before. Tracks how many times each bill was printed." />
-          </SettingGroup>
-          )}
-
-          {/* PRINT QUALITY */}
-          <SettingGroup title="PDF quality vs file size">
-            <SelectRow label="Print quality" value={settings.pdfQuality} onChange={v => set({ pdfQuality: v })}
-              options={[
-                ['draft', 'Draft — smallest file (email-friendly)'],
-                ['standard', 'Standard — default balance'],
-                ['hd', 'HD — archival quality (largest file)'],
-              ]}
-              hint="Draft = ~50% smaller PDFs, fine for emailing. HD = crisper text at 100% zoom, larger file, better for physical archive." />
-          </SettingGroup>
-
-          {/* DUAL CURRENCY */}
-          {isVisibleFor(['freelancer', 'service']) && (
-          <SettingGroup title="Dual currency display">
-            <ToggleRow label="Show foreign-currency equivalent" value={settings.dualCurrencyEnabled} onChange={v => set({ dualCurrencyEnabled: v })}
-              tag={isRecommendedForActive(['freelancer', 'service']) ? 'Recommended for your business' : null}
-              hint="For INR invoices to foreign clients, shows the total in a second currency next to the ₹ amount. Uses YOUR manually set rate — no live conversion." />
-            {settings.dualCurrencyEnabled && (
-              <>
-                <SelectRow label="Secondary currency" value={settings.dualCurrencyCode} onChange={v => set({ dualCurrencyCode: v })}
-                  options={[
-                    ['USD', 'USD ($)'], ['EUR', 'EUR (€)'], ['GBP', 'GBP (£)'],
-                    ['AED', 'AED (د.إ)'], ['SGD', 'SGD (S$)'], ['AUD', 'AUD (A$)'], ['JPY', 'JPY (¥)'],
-                  ]} />
-                <NumInput label={`Rate (1 ${settings.dualCurrencyCode} = ? INR)`} value={settings.dualCurrencyRate}
-                  onChange={v => set({ dualCurrencyRate: v })} min={0.01} max={10000} />
-                <SelectRow label="Display position" value={settings.dualCurrencyPosition} onChange={v => set({ dualCurrencyPosition: v })}
-                  options={[
-                    ['below', 'On a line below the ₹ amount'],
-                    ['inline', 'Inline in parentheses'],
-                  ]} />
-              </>
-            )}
-          </SettingGroup>
-          )}
-
-          {/* COMPANY LETTERHEAD */}
-          <SettingGroup title="Company letterhead">
-            <ToggleRow label="Use pre-printed letterhead image" value={settings.letterheadEnabled} onChange={v => set({ letterheadEnabled: v })}
-              hint="Upload your own designed letterhead as a full-page background. Invoice content prints on top. Best for businesses with formal branded stationery." />
-            {settings.letterheadEnabled && (
-              <>
-                {settings.letterheadImage ? (
-                  <>
-                    <div style={{ padding: '0.5rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, textAlign: 'center', marginBottom: '0.4rem' }}>
-                      <img src={settings.letterheadImage} alt="letterhead" style={{ maxHeight: 100, maxWidth: '100%' }} />
-                    </div>
-                    <button className="btn btn-secondary" style={{ fontSize: '0.75rem', padding: '0.25rem 0.6rem', borderRadius: 8 }}
-                      onClick={() => set({ letterheadImage: '' })}>
-                      Remove letterhead
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <div style={{ padding: '0.5rem 0.75rem', background: 'var(--warn-bg)', border: '1px solid var(--warn-border)', color: 'var(--warn-text)', borderRadius: 8, fontSize: '0.78rem', marginBottom: '0.5rem' }}>
-                      ⚠ Letterhead is enabled but no image is uploaded yet. Upload a PNG or JPG below (A4 recommended, max 3 MB) — the toggle does nothing until an image is set.
-                    </div>
-                    <label style={{ fontSize: '0.78rem', display: 'block', marginBottom: 3 }}>Upload letterhead (PNG / JPG, A4 recommended)</label>
-                    <input type="file" accept="image/png,image/jpeg,image/webp"
-                      onChange={e => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        if (file.size > 3 * 1024 * 1024) { toast('Image too large (max 3MB)', 'warning'); return; }
-                        const reader = new FileReader();
-                        reader.onload = (ev) => set({ letterheadImage: ev.target.result });
-                        reader.readAsDataURL(file);
-                      }}
-                      style={{ fontSize: '0.78rem' }} />
-                  </>
-                )}
-                <ToggleRow label="Hide invoice header block" value={settings.letterheadHideHeader} onChange={v => set({ letterheadHideHeader: v })}
-                  hint="When letterhead already has your business info, hide the generated header block to avoid duplication." />
-              </>
-            )}
-          </SettingGroup>
-
-          {/* PDF TEMPLATE STYLE */}
-          <SettingGroup title="PDF template style (visual design)">
-            <SelectRow label="Template" value={settings.pdfTemplate} onChange={v => set({ pdfTemplate: v })}
-              options={[
-                ['saidurga', 'Sai Durga (traditional Indian tax invoice)'],
-                ['tally', 'Tally v1 (SD Dynamics current — ruled grid)'],
-                ['boxed', 'Boxed grid (ruled quotation-pad)'],
-                ['boxed-grid', 'Boxed grid (full cell borders)'],
-                ['modern', 'Modern (colorful header)'],
-                ['classic', 'Classic (professional / conservative)'],
-                ['minimal', 'Minimal (clean / whitespace)'],
-                ['corporate', 'Corporate (formal blue/navy)'],
-                ['minimalist', 'Minimalist (grayscale + Inter)'],
-              ]}
-              hint="Tally v1 / v2 / Boxed grid use ruled Indian GST layouts. Other options change header + table styling. Thermal receipts use their own compact template." />
-          </SettingGroup>
-
-          {/* DARKEN ON PRINT */}
-          <SettingGroup title="Print darkness">
-            <ToggleRow label="Force darker text on printed PDF" value={settings.pdfDarkenOnPrint} onChange={v => set({ pdfDarkenOnPrint: v })}
-              hint="Fixes light-gray labels + addresses fading on paper printers. Applies automatically when generating the PDF (screen view is unchanged). Turn off if your printer already prints greys crisply." />
-          </SettingGroup>
-
-          {/* FONT SIZE SCALE */}
-          <SettingGroup title="PDF font scale">
-            <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, marginBottom: 4 }}>
-              Overall size: <strong>{Math.round((settings.pdfFontScale || 1) * 100)}%</strong>
-            </label>
-            <input type="range" min="80" max="140" step="5"
-              value={Math.round((settings.pdfFontScale || 1) * 100)}
-              onChange={e => set({ pdfFontScale: parseInt(e.target.value, 10) / 100 })}
-              style={{ width: '100%', accentColor: 'var(--primary)' }} />
-            <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '3px 0 0' }}>
-              80% = compact (fits more per page) · 100% = default · 140% = large. Scales the entire PDF proportionally.
-            </p>
-            <p style={{ fontSize: '0.68rem', color: 'var(--text-muted)', margin: '3px 0 0', fontStyle: 'italic' }}>
-              v1.10.10 note: applied at PDF export time. The on-screen preview always renders at 100% — download a PDF to see the actual scale.
-            </p>
-          </SettingGroup>
-
+          </div>
         </div>
       </div>
 
@@ -1444,41 +1433,6 @@ function CustomListEditor({ values, onChange, placeholder }) {
             setInput('');
           }}>Add</button>
       </div>
-    </div>
-  );
-}
-
-function ExtraFieldsEditor({ fields, onChange }) {
-  const [label, setLabel] = useState('');
-  return (
-    <div>
-      {(fields || []).map((f, i) => (
-        <div key={i} style={{ display: 'flex', gap: '0.35rem', marginBottom: '0.35rem' }}>
-          <input type="text" value={f.label} className="form-input"
-            style={{ fontSize: '0.82rem', padding: '0.35rem', flex: 1, borderRadius: 8 }}
-            onChange={e => {
-              const next = [...fields];
-              next[i] = { ...next[i], label: e.target.value };
-              onChange(next);
-            }} />
-          <button type="button" className="icon-btn icon-btn-red"
-            onClick={() => onChange(fields.filter((_, j) => j !== i))}
-            title="Remove"><Trash2 size={14} /></button>
-        </div>
-      ))}
-      {(fields || []).length < 5 && (
-        <div style={{ display: 'flex', gap: '0.35rem', marginTop: '0.35rem' }}>
-          <input type="text" value={label} onChange={e => setLabel(e.target.value)}
-            placeholder="e.g. PO Reference"
-            className="form-input" style={{ fontSize: '0.82rem', padding: '0.35rem', flex: 1, borderRadius: 8 }} />
-          <button type="button" className="btn btn-secondary" style={{ fontSize: '0.78rem', borderRadius: 8 }}
-            onClick={() => {
-              if (!label.trim()) return;
-              onChange([...(fields || []), { label: label.trim(), value: '' }]);
-              setLabel('');
-            }}>Add field</button>
-        </div>
-      )}
     </div>
   );
 }
