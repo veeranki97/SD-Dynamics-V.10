@@ -413,14 +413,7 @@ function AppLockSettingsPanel() {
 
 export default function SettingsView({ onSaved }) {
   const [settingsSearch, setSettingsSearch] = useState('');
-  useEffect(() => {
-    const q = settingsSearch.trim().toLowerCase();
-    document.querySelectorAll('[data-settings-section]').forEach((el) => {
-      if (!q) { el.style.display = ''; return; }
-      const text = (el.textContent || '').toLowerCase();
-      el.style.display = text.includes(q) ? '' : 'none';
-    });
-  }, [settingsSearch]);
+
   const [profile, setProfile] = useState({
     businessName: '', address: '', state: '', gstin: '', pan: '',
     email: '', phone: '', bankName: '', accountNumber: '', ifsc: '',
@@ -433,15 +426,21 @@ export default function SettingsView({ onSaved }) {
   const [activeSection, setActiveSection] = useState(JUMP_NAV_SECTIONS[0]?.[0] || 'section-company');
   const [settingsTab, setSettingsTab] = useState('company');
 
-  // Tab filter: show only sections for active settings tab
+  // Search takes priority over tab filter; otherwise show active settings tab only
   useEffect(() => {
+    const q = settingsSearch.trim().toLowerCase();
     const tab = SETTINGS_TABS.find((t) => t.id === settingsTab);
     const allow = new Set(tab?.sections || []);
     document.querySelectorAll('[data-settings-section]').forEach((el) => {
-      const id = el.getAttribute('data-settings-section') || el.id;
-      el.style.display = allow.has(id) || allow.has(el.id) ? '' : 'none';
+      const id = el.getAttribute('data-settings-section') || el.id || '';
+      const title = (el.querySelector('h3,h4,.section-title')?.textContent || '').toLowerCase();
+      const text = (el.textContent || '').toLowerCase();
+      const matchesSearch = !q || title.includes(q) || text.includes(q) || id.toLowerCase().includes(q);
+      const matchesTab = allow.has(id) || allow.has(el.id);
+      // While searching, scan all sections; otherwise respect tab pills
+      el.style.display = q ? (matchesSearch ? '' : 'none') : (matchesTab ? '' : 'none');
     });
-  }, [settingsTab]);
+  }, [settingsSearch, settingsTab]);
 
 
   // v1.10.55 — reported (#43, @sangwanmail-eng): "Some time details not save

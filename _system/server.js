@@ -780,37 +780,37 @@ app.post('/api/bills', (req, res) => {
     }
   }
 
-  // Final (docstatus 1) = locked: only paidAmount, payments, status may change
+  // Final (docstatus 1): payment-only edits when paid OR period-locked.
+  // Unpaid + open period: allow line/header corrections (common offline ERP need).
+  // Cancel path still works via status change. Force never unlocks paid invoices here.
   if (beforeBill && isSubmitted(beforeBill)) {
-    const paymentOnly = {
-      ...beforeBill,
-      status: bill.status,
-      paidAmount: bill.paidAmount,
-      payments: bill.payments,
-      updatedAt: bill.updatedAt || beforeBill.updatedAt,
-    };
-    const strip = (o) => {
-      const c = { ...o };
-      delete c.updatedAt;
-      delete c._rev;
-      return c;
-    };
-    const sameCore = JSON.stringify(strip(paymentOnly)) === JSON.stringify(strip({
-      ...bill,
-      status: bill.status,
-      paidAmount: bill.paidAmount,
-      payments: bill.payments,
-    }));
-    // Allow if only payment fields differ from before; reject taxable/line rewrites
     const coreKeysChanged = ['totalAmount', 'taxableAmount', 'totalTaxAmount', 'invoiceNumber', 'clientName', 'data']
       .some((k) => JSON.stringify(beforeBill[k]) !== JSON.stringify(bill[k]));
     if (coreKeysChanged) {
-      return res.status(403).json({
-        error: 'Final invoice is locked. Only payment fields (paidAmount, payments, status) may change. Cancel instead of editing lines.',
-        code: 'final-locked',
-      });
+      const paidAmt = Number(beforeBill.paidAmount || beforeBill.paid || 0) || 0;
+      const hasPayRows = Array.isArray(beforeBill.payments) && beforeBill.payments.length > 0;
+      const isPaid = paidAmt > 0.009 || hasPayRows
+        || ['paid', 'partial'].includes(String(beforeBill.status || '').toLowerCase());
+      let periodLocked = false;
+      try {
+        const metaPath = path.join(DATA_DIR, 'meta.json');
+        const meta = fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, 'utf8') || '{}') : {};
+        const locked = meta.lockedMonths || [];
+        const d = String(beforeBill.invoiceDate || beforeBill.date || beforeBill.data?.details?.invoiceDate || '').slice(0, 7);
+        if (d && Array.isArray(locked) && locked.includes(d)) periodLocked = true;
+      } catch (_) {}
+      if (isPaid || periodLocked) {
+        return res.status(403).json({
+          error: isPaid
+            ? 'Invoice has payments recorded. Only payment fields (paidAmount, payments, status) may change. Cancel is blocked until payments are reversed.'
+            : 'Period is locked for this invoice date. Only payment fields may change. Admin unlock required.',
+          code: 'final-locked',
+          reason: isPaid ? 'has-payments' : 'period-locked',
+        });
+      }
+      // Unpaid + open period: allow correction; keep submitted docstatus
     }
-    bill.docstatus = beforeBill.docstatus;
+    bill.docstatus = beforeBill.docstatus != null ? beforeBill.docstatus : 1;
   }
   // Cancel: keep row, set status cancelled (never delete) + reverse GL sales postings
   const becomingCancelled =

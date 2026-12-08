@@ -1052,6 +1052,15 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
     }
     const { paymentAccountSnapshot: _snap, ...persistable } = invoiceOptions;
     localStorage.setItem('freegstbill_invoiceOptions', JSON.stringify(persistable));
+    // Keep server meta in sync so "next invoice" does not fall back to DEFAULT_OPTIONS
+    try {
+      if (typeof saveInvoiceDisplayOptions === 'function') {
+        clearTimeout(window.__sdInvOptSaveT);
+        window.__sdInvOptSaveT = setTimeout(() => {
+          saveInvoiceDisplayOptions(persistable).catch(() => {});
+        }, 600);
+      }
+    } catch (_) {}
     if (hasInitialized.current) {
       clearTimeout(optionsPersistTimer.current);
       optionsPersistTimer.current = setTimeout(() => {
@@ -1069,7 +1078,9 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
         // from any stale server-persisted options (pre-v1.10.20 clients would
         // have posted it). Preserves the current bill's snapshot in `prev`.
         delete serverOpts.paymentAccountSnapshot;
-        const merged = { ...DEFAULT_OPTIONS, ...serverOpts };
+        // Server opts only fill gaps — localStorage / in-session choices win
+        const local = (() => { try { return JSON.parse(localStorage.getItem('freegstbill_invoiceOptions') || '{}'); } catch { return {}; } })();
+        const merged = { ...DEFAULT_OPTIONS, ...(serverOpts && typeof serverOpts === 'object' ? serverOpts : {}), ...local };
         // Never let server/local defaults permanently hide GST on Tax Invoices
         if (merged.showGST === false) merged.showGST = true;
         setInvoiceOptions(prev => {

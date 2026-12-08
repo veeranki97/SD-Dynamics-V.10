@@ -1636,7 +1636,18 @@ export const FEATURE_GROUPS = [
     modules: [
       { id: 'expenses',  label: 'Expense tracker', nav: 'expenses',  defaultOn: true },
       { id: 'purchases', label: 'Purchase bills',  nav: 'purchases', defaultOn: true },
+      { id: 'purchaseorders', label: 'Purchase orders', nav: 'purchaseorders', defaultOn: true },
       { id: 'gstr2b',    label: 'GSTR-2B reconciliation (purchase ITC matching)', nav: null, defaultOn: true, indiaOnly: true },
+    ],
+  },
+  {
+    id: 'operations',
+    label: 'Operations',
+    description: 'Work orders, projects, payroll and tasks',
+    modules: [
+      { id: 'workorders', label: 'Work orders', nav: 'workorders', defaultOn: true },
+      { id: 'hrm', label: 'HRMS / payroll', nav: 'hrm', defaultOn: true },
+      { id: 'tasks', label: 'Tasks & SES follow-ups', nav: 'tasks', defaultOn: true },
     ],
   },
   {

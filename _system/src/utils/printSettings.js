@@ -1067,7 +1067,7 @@ export async function buildVectorInvoicePdf({
 
     const metaRows = [];
     if (showInvoiceNumber && details.invoiceNumber) metaRows.push([`${typeConfig?.label || 'Invoice'} No`, details.invoiceNumber]);
-    if (showInvoiceDate && details.invoiceDate) metaRows.push(['Date', shortDate(details.invoiceDate)]);
+    if (showInvoiceDate && details.invoiceDate) metaRows.push(['Invoice Date', shortDate(details.invoiceDate)]);
     if (showDueDate && details.dueDate) metaRows.push(['Due Date', shortDate(details.dueDate)]);
     const woNo = details.workOrderNo || details.workOrderNumber || details.buyerOrderNo || details.woNumber || '';
     if (woNo) metaRows.push(['Order No', woNo]);
@@ -1374,7 +1374,7 @@ export async function buildVectorInvoicePdf({
 
     // Double-box top right: Row 0 = Invoice No. & Dated; Row 1 = Service Period & Buyer's Order No.; Row 2 = Delivery Note & Delivery Note Date; Row 3 = Due Date & Reverse Charge
     const topRightRows = [
-      ['Invoice No.', details.invoiceNumber || '', 'Dated', shortDate(details.invoiceDate)],
+      ['Invoice No.', details.invoiceNumber || '', 'Invoice Date', shortDate(details.invoiceDate)],
       ['Service Period', servicePeriodText, "Buyer's Order No.", woNo],
       ['Delivery Note', delivNote, 'Delivery Note Date', delivNoteDate],
       ['Due Date', showDueDate && details.dueDate ? shortDate(details.dueDate) : '', 'Reverse Charge', (isIndia && showGST && (invoiceType === 'tax-invoice' || invoiceType === 'credit-note')) ? (invoiceOptions.reverseCharge ? 'Yes' : 'No') : ''],
@@ -1556,8 +1556,7 @@ export async function buildVectorInvoicePdf({
     }
     setStroke(0.28);
     doc.rect(marginX, bodyStart, boxW, y - bodyStart, 'S');
-    let vx = marginX;
-    cols.forEach((c, i) => { if (i) doc.line(vx, bodyStart, vx, y); vx += c.w; });
+    // Tally-style items: outer border only — no column grid lines in the item body
 
     if (showAmountWords && !isDeliveryChallan) {
       doc.rect(marginX, y, boxW, 8.5, 'S');
