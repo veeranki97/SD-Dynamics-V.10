@@ -182,6 +182,33 @@ export function getPrintSettings() {
 export function savePrintSettings(settings) {
   try {
     localStorage.setItem('gst_printSettings', JSON.stringify(settings));
+    // Keep new-invoice defaults in sync with Print Settings bank/UPI toggles.
+    // Invoice Customize can still override per bill; this only updates the
+    // shared freegstbill_invoiceOptions seed so the next new invoice follows
+    // Settings without requiring a manual Customize toggle.
+    try {
+      if (settings && typeof settings === 'object') {
+        var invRaw = localStorage.getItem('freegstbill_invoiceOptions');
+        var inv = invRaw ? JSON.parse(invRaw) : {};
+        if (typeof inv !== 'object' || inv === null) inv = {};
+        if (Object.prototype.hasOwnProperty.call(settings, 'showBankDetails')) {
+          inv.showBankDetails = !!settings.showBankDetails;
+        }
+        if (Object.prototype.hasOwnProperty.call(settings, 'showUPI')) {
+          inv.showUPI = !!settings.showUPI;
+        }
+        delete inv.paymentAccountSnapshot;
+        localStorage.setItem('freegstbill_invoiceOptions', JSON.stringify(inv));
+        try {
+          window.dispatchEvent(new CustomEvent('sd-print-bank-sync', {
+            detail: {
+              showBankDetails: inv.showBankDetails,
+              showUPI: inv.showUPI,
+            },
+          }));
+        } catch (_) {}
+      }
+    } catch (_) { /* ignore */ }
     try {
       fetch('/api/meta/printSettings', {
         method: 'POST',
@@ -533,7 +560,12 @@ export async function buildVectorInvoicePdf({
 
   const isDeliveryChallan = /challan|delivery/i.test(String(invoiceType || ''));
   const typeConfig = INVOICE_TYPES[invoiceType] || INVOICE_TYPES['tax-invoice'];
-  const opt = (key, fallback = true) => invoiceOptions[key] !== undefined ? invoiceOptions[key] : fallback;
+  const opt = (key, fallback = true) => {
+    if (invoiceOptions && invoiceOptions[key] !== undefined) return invoiceOptions[key];
+    if (key === 'showBankDetails' && ps && ps.showBankDetails !== undefined) return !!ps.showBankDetails;
+    if (key === 'showUPI' && ps && ps.showUPI !== undefined) return !!ps.showUPI;
+    return fallback;
+  };
 
   const showLogo = opt('showLogo', true);
   const showBusinessName = opt('showBusinessName', true);
@@ -820,7 +852,7 @@ export async function buildVectorInvoicePdf({
     } catch { qrDataUrl = null; }
   }
 
-  // Side-by-side Bank Details + UPI QR so extra vertical space is saved
+  // Side-by-side Bank Details + UPI QR without duplicate PAN
   const drawBankAndQr = (x, startY, maxW, tallyHeading = false) => {
     let cy = startY;
     const hasBank = showBankDetails && (acct.bankName || profile.bankName);
@@ -846,7 +878,6 @@ export async function buildVectorInvoicePdf({
         ['A/c No.', `${acct.accountNumber || profile.accountNumber || ''}${acct.accountType ? ` (${acct.accountType.toUpperCase()})` : ''}`],
         ['IFSC', [acct.branch, acct.ifsc || profile.ifsc].filter(Boolean).join(' & ')],
         ['SWIFT', acct.swift || profile.swift],
-        ['PAN', isIndia ? profile.pan : ''],
       ].filter(([, v]) => v);
       bankLines.forEach(([k, v]) => {
         const wrapped = doc.splitTextToSize(`${k}: ${v}`, bankColW);
@@ -882,7 +913,6 @@ export async function buildVectorInvoicePdf({
         ['A/c No.', `${acct.accountNumber || profile.accountNumber || ''}${acct.accountType ? ` (${acct.accountType.toUpperCase()})` : ''}`],
         ['IFSC', [acct.branch, acct.ifsc || profile.ifsc].filter(Boolean).join(' & ')],
         ['SWIFT', acct.swift || profile.swift],
-        ['PAN', isIndia ? profile.pan : ''],
       ].filter(([, v]) => v);
       bankLines.forEach(([k, v]) => {
         const wrapped = doc.splitTextToSize(`${k}: ${v}`, maxW);
@@ -1605,11 +1635,7 @@ export async function buildVectorInvoicePdf({
     const termsLines = termsText ? doc.splitTextToSize(termsText, boxW * 0.46) : [];
     const notesLines = notesText ? doc.splitTextToSize(notesText, boxW * 0.46) : [];
 
-    let leftTopY = fStart + 3.6;
-    if (isIndia && profile.pan) {
-      cellText(`Company's PAN : ${profile.pan}`, marginX + 2.5, leftTopY, { bold: true, size: 7.0, color: INK });
-      leftTopY += 3.6;
-    }
+    let leftTopY = fStart + 3.8;
     if (termsLines.length) {
       cellText(getLabel(ps, 'terms') || 'Terms & Conditions', marginX + 2.5, leftTopY, { bold: true, size: 7.1, color: accentRgb });
       doc.setFont(fontFam, 'normal'); doc.setFontSize(6.5); doc.setTextColor(...MUTED);

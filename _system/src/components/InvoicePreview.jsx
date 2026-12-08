@@ -101,6 +101,14 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
 
   // Options with defaults. Each toggle defaults to ON so old invoices keep rendering as
   // before; users opt INTO hiding fields via Customize.
+  // Bank/UPI: if invoice options omit the flag, follow Print Settings.
+  let _psBank = true;
+  let _psUpi = true;
+  try {
+    const _ps = getPrintSettings();
+    if (_ps && _ps.showBankDetails !== undefined) _psBank = !!_ps.showBankDetails;
+    if (_ps && _ps.showUPI !== undefined) _psUpi = !!_ps.showUPI;
+  } catch (_) {}
   const opt = (key, fallback = true) => dcOpts[key] !== undefined ? dcOpts[key] : fallback;
   const showGST = opt('showGST', typeConfig.showGST);
   const showState = opt('showState');
@@ -108,8 +116,8 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
   const showPlaceOfSupply = opt('showPlaceOfSupply', showGST);
   const showHSN = opt('showHSN');
   const showDiscount = opt('showDiscount');
-  const showBankDetails = opt('showBankDetails');
-  const showUPI = opt('showUPI');
+  const showBankDetails = dcOpts.showBankDetails !== undefined ? !!dcOpts.showBankDetails : _psBank;
+  const showUPI = dcOpts.showUPI !== undefined ? !!dcOpts.showUPI : _psUpi;
   const showLogo = opt('showLogo');
   const showSignature = opt('showSignature');
   const showSignatoryText = opt('showSignatoryText');

@@ -913,8 +913,13 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
       let seed = { ...DEFAULT_OPTIONS, ...persisted, ...(draft?.invoiceOptions || {}) };
       try {
         const ps = getPrintSettings();
-        if (seed.showBankDetails === undefined && ps.showBankDetails !== undefined) seed.showBankDetails = !!ps.showBankDetails;
-        if (seed.showUPI === undefined && ps.showUPI !== undefined) seed.showUPI = !!ps.showUPI;
+        // Always seed bank/UPI from Print Settings for new invoices.
+        // Per-invoice Customize still overrides after the form is open;
+        // saved bills load their own invoiceOptions and are not affected here.
+        if (ps && typeof ps === 'object') {
+          if (ps.showBankDetails !== undefined) seed.showBankDetails = !!ps.showBankDetails;
+          if (ps.showUPI !== undefined) seed.showUPI = !!ps.showUPI;
+        }
       } catch (_) {}
       try {
         const tpl = getPrintSettings().pdfTemplate;
@@ -1075,6 +1080,26 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
     return () => clearTimeout(optionsPersistTimer.current);
   }, [invoiceOptions, editingBill]);
 
+  // When Print Settings bank/UPI toggles change, apply to the open form only if
+  // this is a NEW invoice (not editing a saved bill). Saved bills keep their
+  // stored Customize flags.
+  useEffect(() => {
+    const onBankSync = (e) => {
+      if (startedAsExistingEdit.current) return;
+      if (editingBill && editingBill.id && !editingBill._isDuplicate) return;
+      const d = e && e.detail ? e.detail : null;
+      if (!d) return;
+      setInvoiceOptions((prev) => {
+        const next = { ...prev };
+        if (d.showBankDetails !== undefined) next.showBankDetails = !!d.showBankDetails;
+        if (d.showUPI !== undefined) next.showUPI = !!d.showUPI;
+        return next;
+      });
+    };
+    window.addEventListener('sd-print-bank-sync', onBankSync);
+    return () => window.removeEventListener('sd-print-bank-sync', onBankSync);
+  }, [editingBill]);
+
   // Load saved display options from server on mount (overrides localStorage if available)
   useEffect(() => {
     getInvoiceDisplayOptions().then(serverOpts => {
@@ -1092,6 +1117,14 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
           const changed = Object.keys(merged).some(k => merged[k] !== prev[k]);
           if (changed) {
             const nextOpts = { ...merged, paymentAccountSnapshot: prev.paymentAccountSnapshot, showGST: true, showPlaceOfSupply: true };
+            // Prefer Print Settings for bank/UPI on new invoices (not when editing a saved bill)
+            if (!startedAsExistingEdit.current) {
+              try {
+                const ps = getPrintSettings();
+                if (ps && ps.showBankDetails !== undefined) nextOpts.showBankDetails = !!ps.showBankDetails;
+                if (ps && ps.showUPI !== undefined) nextOpts.showUPI = !!ps.showUPI;
+              } catch (_) {}
+            }
             const { paymentAccountSnapshot: _skip, ...toPersist } = nextOpts;
             localStorage.setItem('freegstbill_invoiceOptions', JSON.stringify(toPersist));
             return nextOpts;
@@ -1570,12 +1603,19 @@ const validateForSave = useCallback(() => {
     if (type === 'bill-of-supply') {
       setInvoiceOptions(prev => ({ ...prev, showGST: false, showPlaceOfSupply: false }));
     } else {
-      setInvoiceOptions(prev => ({
-        ...prev,
-        showGST: config.showGST,
-        showPlaceOfSupply: config.showGST,
-        showBankDetails: type === 'tax-invoice' || type === 'proforma' || type === 'proforma-invoice',
-      }));
+      setInvoiceOptions(prev => {
+        let bankOn = type === 'tax-invoice' || type === 'proforma' || type === 'proforma-invoice';
+        try {
+          const ps = getPrintSettings();
+          if (bankOn && ps && ps.showBankDetails === false) bankOn = false;
+        } catch (_) {}
+        return {
+          ...prev,
+          showGST: config.showGST,
+          showPlaceOfSupply: config.showGST,
+          showBankDetails: bankOn,
+        };
+      });
     }
   };
 
