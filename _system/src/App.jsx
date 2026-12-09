@@ -599,7 +599,8 @@ function App() {
     { id: 'incometax', icon: Calculator, label: 'Income Tax', module: 'incomeTax', group: 'Tax & Compliance' },
     { id: 'hrm', icon: Users, label: 'HRMS', module: 'hrm', group: 'HR & Payroll' },
     { id: 'tasks', icon: CheckSquare, label: 'Tasks', module: 'tasks', group: 'Administration' },
-    { id: 'workflows', icon: CheckSquare, label: 'Workflow rules', module: 'dashboard', group: 'Administration' },
+    // Workflow rules: keep route, open from Settings → Modules (reduces Administration clutter)
+    // { id: 'workflows', icon: CheckSquare, label: 'Workflow rules', module: 'dashboard', group: 'Administration' },
     { id: 'activity-log', icon: Activity, label: 'Activity Log', module: 'dashboard', group: 'Administration' },
     { id: 'system-health', icon: Activity, label: 'System Health', module: 'dashboard', group: 'Administration' },
     { id: 'guide', icon: HelpCircle, label: 'User Guide', module: 'dashboard', group: 'Administration' },

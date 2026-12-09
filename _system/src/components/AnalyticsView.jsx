@@ -1,7 +1,8 @@
 /**
- * AnalyticsView.jsx — Service & Supply Analytics (no discount logic/columns).
- * Combines monthly billing + avg invoice chart/table with cash flow,
- * service/supply line items, client/state breakdown, GST mix, and expenses/purchases.
+ * AnalyticsView.jsx — Streamlined Service & Supply Analytics (no discount logic/columns).
+ * Upgrades the existing implementation with profile scoping when available,
+ * previous-period billing comparison, and clear separation of billing, receipts,
+ * expenses, and purchase commitments.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, Download, RotateCcw } from 'lucide-react';
@@ -35,6 +36,16 @@ function fyBounds(fyLabel) {
   };
 }
 
+function shiftDateRangeBackOneYear(fromIso, toIso) {
+  const shift = (iso) => {
+    const d = new Date(`${String(iso || '').slice(0, 10)}T12:00:00`);
+    if (Number.isNaN(d.getTime())) return '';
+    d.setFullYear(d.getFullYear() - 1);
+    return d.toISOString().slice(0, 10);
+  };
+  return { from: shift(fromIso), to: shift(toIso) };
+}
+
 function monthKey(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
@@ -60,6 +71,24 @@ function monthOrder(from, to) {
     guard += 1;
   }
   return out;
+}
+
+function matchesActiveProfile(record, profile) {
+  if (!profile || !record || typeof record !== 'object') return true;
+  const activeId = String(profile.id || profile.profileId || '').trim();
+  const activeName = String(profile.businessName || profile.name || '').trim().toLowerCase();
+  const recId = String(record.profileId || record.businessProfileId || '').trim();
+  const recName = String(record.profileName || record.businessName || '').trim().toLowerCase();
+
+  if (activeId && recId) return activeId === recId;
+  if (activeName && recName) return activeName === recName;
+  return true;
+}
+
+function isPurchaseCommitmentOnly(record) {
+  const docType = String(record?.docType || record?.type || record?.kind || '').toLowerCase();
+  const status = String(record?.status || '').toLowerCase();
+  return /purchase.?order|\bpo\b|indent|requisition/.test(docType) && !/bill|invoice|tax/.test(status);
 }
 
 function normalizeMode(raw) {
@@ -120,6 +149,7 @@ export default function AnalyticsView() {
   const [from, setFrom] = useState(nowFy.from);
   const [to, setTo] = useState(nowFy.to);
   const [clientQuery, setClientQuery] = useState('');
+  const [comparePriorYear, setComparePriorYear] = useState(true);
   const [tab, setTab] = useState('month'); // 'month' | 'items' | 'operations'
   const [chartMode, setChartMode] = useState('billing'); // 'billing' | 'cashflow' | 'gst'
 
@@ -161,23 +191,24 @@ export default function AnalyticsView() {
     setTo(b.to);
   }, [fy]);
 
-  const inRange = (isoDate) => {
+  const inRange = (isoDate, rangeFrom = from, rangeTo = to) => {
     const dt = String(isoDate || '').slice(0, 10);
     if (!dt) return false;
-    if (from && dt < from) return false;
-    if (to && dt > to) return false;
+    if (rangeFrom && dt < rangeFrom) return false;
+    if (rangeTo && dt > rangeTo) return false;
     return true;
   };
 
-  const scopedBills = useMemo(() => {
+  const filterBillsForRange = (rangeFrom, rangeTo) => {
     const q = clientQuery.trim().toLowerCase();
     return bills.filter((b) => {
+      if (!matchesActiveProfile(b, profile)) return false;
       const st = String(b.status || '').toLowerCase();
       if (st === 'cancelled' || st === 'draft') return false;
       const typ = String(b.invoiceType || b.data?.invoiceType || 'tax-invoice');
       if (/challan|quotation|proforma|estimate/i.test(typ)) return false;
       const dt = b.invoiceDate || b.data?.details?.invoiceDate || b.date || '';
-      if (!inRange(dt)) return false;
+      if (!inRange(dt, rangeFrom, rangeTo)) return false;
       if (q) {
         const cname = String(b.clientName || b.data?.client?.name || '').toLowerCase();
         const cgstin = String(b.clientGstin || b.data?.client?.gstin || '').toLowerCase();
@@ -185,11 +216,20 @@ export default function AnalyticsView() {
       }
       return true;
     });
-  }, [bills, from, to, clientQuery]);
+  };
+
+  const scopedBills = useMemo(() => filterBillsForRange(from, to), [bills, from, to, clientQuery, profile]);
+  const priorRange = useMemo(() => shiftDateRangeBackOneYear(from, to), [from, to]);
+  const priorBills = useMemo(
+    () => (comparePriorYear ? filterBillsForRange(priorRange.from, priorRange.to) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bills, priorRange.from, priorRange.to, clientQuery, profile, comparePriorYear]
+  );
 
   const scopedReceipts = useMemo(() => {
     const q = clientQuery.trim().toLowerCase();
     return receipts.filter((r) => {
+      if (!matchesActiveProfile(r, profile)) return false;
       const dt = r.date || r.receiptDate || r.createdAt || '';
       if (!inRange(dt)) return false;
       if (q) {
@@ -198,36 +238,67 @@ export default function AnalyticsView() {
       }
       return true;
     });
-  }, [receipts, from, to, clientQuery]);
+  }, [receipts, from, to, clientQuery, profile]);
 
   const scopedExpenses = useMemo(
-    () => expenses.filter((e) => {
-      const st = String(e.status || '').toLowerCase();
-      if (st === 'cancelled') return false;
-      return inRange(e.date || e.expenseDate || '');
-    }),
-    [expenses, from, to]
+    () =>
+      expenses.filter((e) => {
+        if (!matchesActiveProfile(e, profile)) return false;
+        const st = String(e.status || '').toLowerCase();
+        if (st === 'cancelled' || st === 'draft') return false;
+        return inRange(e.date || e.expenseDate || '');
+      }),
+    [expenses, from, to, profile]
   );
 
-  const scopedPurchases = useMemo(
-    () => purchases.filter((p) => {
-      const st = String(p.status || '').toLowerCase();
-      if (st === 'cancelled') return false;
-      return inRange(p.date || p.poDate || p.invoiceDate || '');
-    }),
-    [purchases, from, to]
+  const scopedPurchaseBills = useMemo(
+    () =>
+      purchases.filter((p) => {
+        if (!matchesActiveProfile(p, profile)) return false;
+        if (isPurchaseCommitmentOnly(p)) return false;
+        const st = String(p.status || '').toLowerCase();
+        if (st === 'cancelled' || st === 'draft') return false;
+        return inRange(p.date || p.poDate || p.invoiceDate || '');
+      }),
+    [purchases, from, to, profile]
+  );
+
+  const scopedPurchaseOrders = useMemo(
+    () =>
+      purchases.filter((p) => {
+        if (!matchesActiveProfile(p, profile)) return false;
+        if (!isPurchaseCommitmentOnly(p)) return false;
+        const st = String(p.status || '').toLowerCase();
+        if (st === 'cancelled' || st === 'draft') return false;
+        return inRange(p.date || p.poDate || p.invoiceDate || '');
+      }),
+    [purchases, from, to, profile]
   );
 
   const monthRows = useMemo(() => {
     const keys = monthOrder(from, to);
+    const priorKeys = monthOrder(priorRange.from, priorRange.to);
+    const priorByIndex = {};
+    priorKeys.forEach((pk, idx) => {
+      priorByIndex[idx] = pk;
+    });
+    const priorTotalsByKey = {};
+    priorBills.forEach((b) => {
+      const dt = b.invoiceDate || b.data?.details?.invoiceDate || b.date || '';
+      const k = monthKey(dt);
+      if (!k) return;
+      priorTotalsByKey[k] = (priorTotalsByKey[k] || 0) + (Number(b.totalAmount ?? b.data?.totals?.total ?? 0) || 0);
+    });
+
     const map = Object.fromEntries(
-      keys.map((k) => [
+      keys.map((k, idx) => [
         k,
         {
           key: k,
           label: monthLabel(k),
           invoices: 0,
           total: 0,
+          priorTotal: comparePriorYear ? (priorTotalsByKey[priorByIndex[idx]] || 0) : 0,
           taxable: 0,
           gst: 0,
           received: 0,
@@ -265,7 +336,7 @@ export default function AnalyticsView() {
       map[k].outflow += Number(e.amount ?? e.totalAmount ?? 0) || 0;
     });
 
-    scopedPurchases.forEach((p) => {
+    scopedPurchaseBills.forEach((p) => {
       const k = monthKey(p.date || p.poDate || p.invoiceDate || '');
       if (!k || !map[k]) return;
       map[k].outflow += Number(p.totalAmount ?? p.grandTotal ?? p.amount ?? 0) || 0;
@@ -276,7 +347,7 @@ export default function AnalyticsView() {
       const avg = r.invoices ? r.total / r.invoices : 0;
       return { ...r, avg };
     });
-  }, [scopedBills, scopedReceipts, scopedExpenses, scopedPurchases, from, to]);
+  }, [scopedBills, priorBills, scopedReceipts, scopedExpenses, scopedPurchaseBills, from, to, priorRange, comparePriorYear]);
 
   const itemRows = useMemo(() => {
     const map = {};
@@ -306,24 +377,30 @@ export default function AnalyticsView() {
 
   const summary = useMemo(() => {
     const billedTotal = monthRows.reduce((s, r) => s + r.total, 0);
+    const priorBilledTotal = monthRows.reduce((s, r) => s + r.priorTotal, 0);
     const taxableTotal = monthRows.reduce((s, r) => s + r.taxable, 0);
     const gstCollected = monthRows.reduce((s, r) => s + r.gst, 0);
     const receivedTotal = scopedReceipts.reduce((s, r) => s + (Number(r.amount ?? r.totalAmount ?? 0) || 0), 0);
     const expenseTotal = scopedExpenses.reduce((s, e) => s + (Number(e.amount ?? e.totalAmount ?? 0) || 0), 0);
-    const purchaseTotal = scopedPurchases.reduce((s, p) => s + (Number(p.totalAmount ?? p.grandTotal ?? p.amount ?? 0) || 0), 0);
+    const purchaseBillTotal = scopedPurchaseBills.reduce((s, p) => s + (Number(p.totalAmount ?? p.grandTotal ?? p.amount ?? 0) || 0), 0);
+    const poCommitmentTotal = scopedPurchaseOrders.reduce((s, p) => s + (Number(p.totalAmount ?? p.grandTotal ?? p.amount ?? 0) || 0), 0);
     const invoiceCount = monthRows.reduce((s, r) => s + r.invoices, 0);
-    const receivablesEst = Math.max(0, billedTotal - receivedTotal);
+    const collectionRatePct = billedTotal > 0 ? Math.min(100, (receivedTotal / billedTotal) * 100) : 0;
+    const growthPct = priorBilledTotal > 0 ? ((billedTotal - priorBilledTotal) / priorBilledTotal) * 100 : null;
     return {
       billedTotal,
+      priorBilledTotal,
       taxableTotal,
       gstCollected,
       receivedTotal,
       expenseTotal,
-      purchaseTotal,
+      purchaseBillTotal,
+      poCommitmentTotal,
       invoiceCount,
-      receivablesEst,
+      collectionRatePct,
+      growthPct,
     };
-  }, [monthRows, scopedReceipts, scopedExpenses, scopedPurchases]);
+  }, [monthRows, scopedReceipts, scopedExpenses, scopedPurchaseBills, scopedPurchaseOrders]);
 
   const topClients = useMemo(() => {
     const map = {};
@@ -369,13 +446,13 @@ export default function AnalyticsView() {
 
   const supplierOutflow = useMemo(() => {
     const map = {};
-    scopedPurchases.forEach((p) => {
+    scopedPurchaseBills.forEach((p) => {
       const sup = String(p.vendorName || p.supplierName || 'Supplier').trim() || 'Supplier';
       if (!map[sup]) map[sup] = { label: sup, value: 0, color: '#0891b2' };
       map[sup].value += Number(p.totalAmount ?? p.grandTotal ?? p.amount ?? 0) || 0;
     });
     return Object.values(map).sort((a, b) => b.value - a.value).slice(0, 8);
-  }, [scopedPurchases]);
+  }, [scopedPurchaseBills]);
 
   const paymentModes = useMemo(() => {
     const map = {};
@@ -426,7 +503,7 @@ export default function AnalyticsView() {
             },
             {
               type: 'bar',
-              label: 'Expenses & Purchases',
+              label: 'Expenses & Purchase Bills',
               data: monthRows.map((r) => r.outflow),
               backgroundColor: '#dc2626',
               borderRadius: 4,
@@ -471,6 +548,18 @@ export default function AnalyticsView() {
               borderRadius: 4,
               yAxisID: 'y',
             },
+            ...(comparePriorYear
+              ? [
+                  {
+                    type: 'bar',
+                    label: 'Prior FY Billed',
+                    data: monthRows.map((r) => r.priorTotal),
+                    backgroundColor: '#94a3b8',
+                    borderRadius: 4,
+                    yAxisID: 'y',
+                  },
+                ]
+              : []),
             {
               type: 'line',
               label: 'Avg Invoice Value',
@@ -522,7 +611,7 @@ export default function AnalyticsView() {
         mainChartRef.current = null;
       }
     };
-  }, [monthRows, tab, chartMode]);
+  }, [monthRows, tab, chartMode, comparePriorYear]);
 
   // Secondary chart in Operations tab (Collection Modes)
   useEffect(() => {
@@ -570,45 +659,42 @@ export default function AnalyticsView() {
   }, [tab, paymentModes]);
 
   const exportCsv = () => {
-    let rows = [];
-    let filename = 'analytics-month-wise.csv';
-    if (tab === 'month') {
-      filename = 'analytics-month-wise.csv';
-      rows = [
-        ['Month', 'Invoices', 'Taxable Value', 'GST Collected', 'Total Billed', 'Cash Received', 'Avg Invoice Value'],
-        ...monthRows.map((r) => [
-          r.label,
-          r.invoices,
-          r.taxable.toFixed(2),
-          r.gst.toFixed(2),
-          r.total.toFixed(2),
-          r.received.toFixed(2),
-          r.avg.toFixed(2),
-        ]),
-      ];
-    } else if (tab === 'items') {
-      filename = 'analytics-services-supply.csv';
-      rows = [
-        ['Service / Supply Item', 'HSN / SAC', 'Qty', 'Taxable Value', 'Total Amount', 'Lines'],
-        ...itemRows.map((r) => [r.name, r.hsn, r.qty, r.taxable.toFixed(2), r.amount.toFixed(2), r.lines]),
-      ];
-    } else {
-      filename = 'analytics-clients-gst-outflow.csv';
-      rows = [
-        ['Section', 'Name', 'Amount'],
-        ...topClients.map((c) => ['Top Client', c.label, c.value.toFixed(2)]),
-        ...salesByState.map((s) => ['State Billing', s.label, s.value.toFixed(2)]),
-        ...paymentModes.map((m) => ['Payment Mode', m.label, m.value.toFixed(2)]),
-        ...expenseCategories.map((e) => ['Expense Category', e.label, e.value.toFixed(2)]),
-        ...supplierOutflow.map((p) => ['Supplier Outflow', p.label, p.value.toFixed(2)]),
-      ];
+    const sections = [
+      ['MONTH-WISE BILLING & CASH'],
+      ['Month', 'Invoices', 'Taxable Value', 'GST Collected', 'Total Billed', 'Prior FY Billed', 'Cash Received', 'Avg Invoice Value'],
+      ...monthRows.map((r) => [
+        r.label,
+        r.invoices,
+        r.taxable.toFixed(2),
+        r.gst.toFixed(2),
+        r.total.toFixed(2),
+        r.priorTotal.toFixed(2),
+        r.received.toFixed(2),
+        r.avg.toFixed(2),
+      ]),
+      [],
+      ['SERVICES & SUPPLY ITEMS'],
+      ['Service / Supply Item', 'HSN / SAC', 'Qty', 'Taxable Value', 'Total Amount', 'Lines'],
+      ...itemRows.map((r) => [r.name, r.hsn, r.qty, r.taxable.toFixed(2), r.amount.toFixed(2), r.lines]),
+      [],
+      ['CLIENTS, GST & OUTFLOW'],
+      ['Section', 'Name', 'Amount'],
+      ...topClients.map((c) => ['Top Client', c.label, c.value.toFixed(2)]),
+      ...salesByState.map((s) => ['State Billing', s.label, s.value.toFixed(2)]),
+      ...paymentModes.map((m) => ['Payment Mode', m.label, m.value.toFixed(2)]),
+      ...expenseCategories.map((e) => ['Expense Category', e.label, e.value.toFixed(2)]),
+      ...supplierOutflow.map((p) => ['Supplier Bill Outflow', p.label, p.value.toFixed(2)]),
+    ];
+    if (summary.poCommitmentTotal > 0) {
+      sections.push(['PO Commitments (Non-Expense)', 'Purchase Orders in Period', summary.poCommitmentTotal.toFixed(2)]);
     }
-    const csv = rows.map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+
+    const csv = sections.map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = filename;
+    a.download = `analytics-${fy || 'period'}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
@@ -666,6 +752,14 @@ export default function AnalyticsView() {
             style={{ minWidth: 190 }}
           />
         </div>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, paddingBottom: 7, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={comparePriorYear}
+            onChange={(e) => setComparePriorYear(e.target.checked)}
+          />
+          Compare prior FY
+        </label>
         <button type="button" className="btn btn-secondary" onClick={resetFilters}>
           <RotateCcw size={14} /> Reset
         </button>
@@ -674,7 +768,7 @@ export default function AnalyticsView() {
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))',
           gap: 10,
           marginBottom: 14,
         }}
@@ -685,20 +779,25 @@ export default function AnalyticsView() {
           </div>
           <div style={{ fontSize: 18, fontWeight: 800, marginTop: 4 }}>{formatCurrency(summary.billedTotal)}</div>
           <div style={{ fontSize: 11, color: 'var(--text-secondary, #64748b)', marginTop: 2 }}>
-            {summary.invoiceCount} invoice{summary.invoiceCount === 1 ? '' : 's'} · Taxable {formatCurrency(summary.taxableTotal)}
+            {summary.invoiceCount} inv · Taxable {formatCurrency(summary.taxableTotal)}
+            {comparePriorYear && summary.growthPct != null && (
+              <span> · {summary.growthPct >= 0 ? `+${summary.growthPct.toFixed(1)}%` : `${summary.growthPct.toFixed(1)}%`} YoY</span>
+            )}
           </div>
         </div>
+
         <div className="glass-panel" style={{ padding: 12 }}>
           <div style={{ fontSize: 11, color: 'var(--text-secondary, #64748b)', fontWeight: 700, textTransform: 'uppercase' }}>
-            Cash Received
+            Period Receipts
           </div>
           <div style={{ fontSize: 18, fontWeight: 800, marginTop: 4, color: '#16a34a' }}>
             {formatCurrency(summary.receivedTotal)}
           </div>
           <div style={{ fontSize: 11, color: 'var(--text-secondary, #64748b)', marginTop: 2 }}>
-            Est. Open Balance {formatCurrency(summary.receivablesEst)}
+            Collection ratio {summary.collectionRatePct.toFixed(0)}% vs billed
           </div>
         </div>
+
         <div className="glass-panel" style={{ padding: 12 }}>
           <div style={{ fontSize: 11, color: 'var(--text-secondary, #64748b)', fontWeight: 700, textTransform: 'uppercase' }}>
             GST Collected
@@ -707,18 +806,20 @@ export default function AnalyticsView() {
             {formatCurrency(summary.gstCollected)}
           </div>
           <div style={{ fontSize: 11, color: 'var(--text-secondary, #64748b)', marginTop: 2 }}>
-            Output GST in selected period
+            Output GST on billed invoices
           </div>
         </div>
+
         <div className="glass-panel" style={{ padding: 12 }}>
           <div style={{ fontSize: 11, color: 'var(--text-secondary, #64748b)', fontWeight: 700, textTransform: 'uppercase' }}>
-            Expenses & Purchases
+            Expenses & Purchase Bills
           </div>
           <div style={{ fontSize: 18, fontWeight: 800, marginTop: 4, color: '#dc2626' }}>
-            {formatCurrency(summary.expenseTotal + summary.purchaseTotal)}
+            {formatCurrency(summary.expenseTotal + summary.purchaseBillTotal)}
           </div>
           <div style={{ fontSize: 11, color: 'var(--text-secondary, #64748b)', marginTop: 2 }}>
-            Exp {formatCurrency(summary.expenseTotal)} · PO/Pur {formatCurrency(summary.purchaseTotal)}
+            Exp {formatCurrency(summary.expenseTotal)} · Pur Bills {formatCurrency(summary.purchaseBillTotal)}
+            {summary.poCommitmentTotal > 0 ? ` · POs ${formatCurrency(summary.poCommitmentTotal)}` : ''}
           </div>
         </div>
       </div>
@@ -763,7 +864,7 @@ export default function AnalyticsView() {
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             {[
               { id: 'billing', label: 'Billing & Avg' },
-              { id: 'cashflow', label: 'Cash vs Outflow' },
+              { id: 'cashflow', label: 'Receipts vs Outflow' },
               { id: 'gst', label: 'Taxable vs GST' },
             ].map((m) => (
               <button
@@ -785,7 +886,7 @@ export default function AnalyticsView() {
             <canvas ref={mainCanvasRef} />
           </div>
           <div className="table-scroll">
-            <table className="data-table" style={{ width: '100%', minWidth: 680 }}>
+            <table className="data-table" style={{ width: '100%', minWidth: 740 }}>
               <thead>
                 <tr>
                   <th>Month</th>
@@ -793,7 +894,8 @@ export default function AnalyticsView() {
                   <th>Taxable Value</th>
                   <th>GST Collected</th>
                   <th>Total Billed</th>
-                  <th>Cash Received</th>
+                  {comparePriorYear && <th>Prior FY</th>}
+                  <th>Period Receipts</th>
                   <th>Avg Invoice Value</th>
                 </tr>
               </thead>
@@ -805,6 +907,7 @@ export default function AnalyticsView() {
                     <td>{formatCurrency(r.taxable)}</td>
                     <td>{formatCurrency(r.gst)}</td>
                     <td>{formatCurrency(r.total)}</td>
+                    {comparePriorYear && <td>{formatCurrency(r.priorTotal)}</td>}
                     <td>{formatCurrency(r.received)}</td>
                     <td>{formatCurrency(r.avg)}</td>
                   </tr>
@@ -903,13 +1006,18 @@ export default function AnalyticsView() {
           </div>
 
           <div className="glass-panel" style={{ padding: 16 }}>
-            <h3 style={{ margin: '0 0 12px', fontSize: 14 }}>Purchases / Outflow by Supplier</h3>
+            <h3 style={{ margin: '0 0 12px', fontSize: 14 }}>Purchase Bills by Supplier</h3>
             <HorizontalBarList
               rows={supplierOutflow}
-              emptyText="No purchase/supplier records in this period."
+              emptyText="No supplier purchase bills in this period."
               accent="#0891b2"
               money={formatCurrency}
             />
+            {summary.poCommitmentTotal > 0 && (
+              <p style={{ margin: '10px 0 0', fontSize: 11.5, color: 'var(--text-secondary, #64748b)' }}>
+                Open/tracked PO commitments in period: <strong>{formatCurrency(summary.poCommitmentTotal)}</strong> (kept separate from expense outflow).
+              </p>
+            )}
           </div>
         </div>
       )}

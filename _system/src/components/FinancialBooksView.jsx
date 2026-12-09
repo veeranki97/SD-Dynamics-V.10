@@ -9,17 +9,56 @@ import {
 } from '../utils/ledger';
 import { trialBalanceFromJournals, activeGlJournals } from '../utils/glPosting';
 import { linesOpeningFromRows, linesPeriodClose } from '../utils/glRecipes';
+import { isRevenueDocument, isCreditNote, revenueSignedTaxable, revenueSignedAmount, revenueSignedTax } from '../utils/revenueFilter';
 import { toast } from './Toast';
-import { downloadCsv, printHtmlTable } from '../utils/exportData';
+import { downloadCsv } from '../utils/exportData';
+
+/** Shared operational fallback aggregator for Site, Work Order, and Cost Center dimensions when journals lack dimension tags. */
+function aggregateDimensionFallback({ bills, expenses, from, asOf, getBillDim, getExpDim }) {
+  const map = {};
+  const ensure = (key) => {
+    const k = String(key || 'Unassigned');
+    if (!map[k]) map[k] = { key: k, income: 0, expense: 0 };
+    return map[k];
+  };
+
+  (bills || []).forEach((b) => {
+    if (!isRevenueDocument(b) && !isCreditNote(b)) return;
+    const d = String(b.invoiceDate || b.data?.details?.invoiceDate || b.date || '').slice(0, 10);
+    if (from && d && d < from) return;
+    if (asOf && d && d > asOf) return;
+    const entry = ensure(getBillDim(b));
+    const signedTaxable = revenueSignedTaxable(b);
+    entry.income += signedTaxable !== 0
+      ? signedTaxable
+      : (revenueSignedAmount(b) - revenueSignedTax(b));
+  });
+
+  (expenses || []).forEach((e) => {
+    if (String(e.status || '').toLowerCase() === 'cancelled' || e.is_deleted) return;
+    const d = String(e.date || e.expenseDate || '').slice(0, 10);
+    if (from && d && d < from) return;
+    if (asOf && d && d > asOf) return;
+    const entry = ensure(getExpDim(e));
+    entry.expense += (Number(e.amount ?? e.total) || 0) - (Number(e.gstAmount) || 0);
+  });
+
+  return Object.values(map).map((r) => ({
+    ...r,
+    income: Math.round(r.income * 100) / 100,
+    expense: Math.round(r.expense * 100) / 100,
+    profit: Math.round((r.income - r.expense) * 100) / 100,
+    net: Math.round((r.income - r.expense) * 100) / 100,
+  }));
+}
 
 export default function FinancialBooksView() {
-  /* Sidebar label: Financial Books — tabs: TB, BS, P&L, Site, WO, Cost Center, Period Lock */
   const [journals, setJournals] = useState([]);
   const [billRows, setBillRows] = useState([]);
   const [expRows, setExpRows] = useState([]);
   const [woRows, setWoRows] = useState([]);
   const [costCenters, setCostCenters] = useState([]);
-  const [tab, setTab] = useState('tb'); // tb | bs | pnl | site | lock
+  const [tab, setTab] = useState('tb');
   const [asOf, setAsOf] = useState(new Date().toISOString().slice(0, 10));
   const [from, setFrom] = useState(() => {
     const y = new Date().getFullYear();
@@ -63,9 +102,9 @@ export default function FinancialBooksView() {
   }, []);
 
   const scopedJournals = useMemo(() => filterJournalsByProfile(journals, profile), [journals, profile]);
-  
+
   const exportTradingCapitalPdf = () => {
-    const esc = (s) => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;');
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
     const inr = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const sales = Number(pnl.sales || 0);
     const purchases = Number(pnl.purchases || 0);
@@ -76,7 +115,7 @@ export default function FinancialBooksView() {
 <style>@page{size:A4;margin:12mm}body{font-family:Segoe UI,Arial,sans-serif;font-size:10px;color:#0f172a}
 h1{font-size:14px;margin:0 0 4px}h2{font-size:12px;margin:16px 0 8px;border-bottom:1px solid #0f172a;padding-bottom:4px}
 table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px solid #0f172a;padding:6px 8px}
-.side{display:grid;grid-template-columns:1fr 1fr;gap:0} .muted{color:#64748b;font-size:9px}
+.muted{color:#64748b;font-size:9px}
 </style></head><body>
 <div class="muted">${esc(from)} to ${esc(asOf)}</div>
 <h1>Trading Account / Profit & Loss / Capital</h1>
@@ -84,17 +123,17 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
 <table>
 <tr><td>To Opening Stock</td><td style="text-align:right">₹0.00</td><td>By Sales</td><td style="text-align:right">₹${inr(sales)}</td></tr>
 <tr><td>To Purchases</td><td style="text-align:right">₹${inr(purchases)}</td><td>By Closing Stock</td><td style="text-align:right">₹0.00</td></tr>
-<tr><td>To Gross Profit c/d</td><td style="text-align:right">₹${inr(Math.max(0,gp))}</td><td>By Gross Loss c/d</td><td style="text-align:right">₹${inr(Math.max(0,-gp))}</td></tr>
+<tr><td>To Gross Profit c/d</td><td style="text-align:right">₹${inr(Math.max(0, gp))}</td><td>By Gross Loss c/d</td><td style="text-align:right">₹${inr(Math.max(0, -gp))}</td></tr>
 </table>
 <h2>Profit & Loss Account</h2>
 <table>
-<tr><td>To Indirect Expenses</td><td style="text-align:right">₹${inr(expenses)}</td><td>By Gross Profit b/d</td><td style="text-align:right">₹${inr(Math.max(0,gp))}</td></tr>
-<tr><td>To Net Profit transferred to Capital</td><td style="text-align:right">₹${inr(Math.max(0,np))}</td><td>By Net Loss</td><td style="text-align:right">₹${inr(Math.max(0,-np))}</td></tr>
+<tr><td>To Indirect Expenses</td><td style="text-align:right">₹${inr(expenses)}</td><td>By Gross Profit b/d</td><td style="text-align:right">₹${inr(Math.max(0, gp))}</td></tr>
+<tr><td>To Net Profit transferred to Capital</td><td style="text-align:right">₹${inr(Math.max(0, np))}</td><td>By Net Loss</td><td style="text-align:right">₹${inr(Math.max(0, -np))}</td></tr>
 </table>
 <h2>Capital Account (summary)</h2>
 <table>
-<tr><td>To Net Loss</td><td style="text-align:right">₹${inr(Math.max(0,-np))}</td><td>By Net Profit</td><td style="text-align:right">₹${inr(Math.max(0,np))}</td></tr>
-<tr><td colspan="2" class="muted">Stock lines omitted (no inventory qty). Figures from journals / sales / purchases for the period.</td><td></td><td></td></tr>
+<tr><td>To Net Loss</td><td style="text-align:right">₹${inr(Math.max(0, -np))}</td><td>By Net Profit</td><td style="text-align:right">₹${inr(Math.max(0, np))}</td></tr>
+<tr><td colspan="2" class="muted">Figures from posted General Ledger journals for the period.</td><td></td><td></td></tr>
 </table>
 <script>setTimeout(function(){window.print()},300)</script>
 </body></html>`;
@@ -105,99 +144,57 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
     document.title = 'Trading-PL-Capital';
     const doc = iframe.contentDocument || iframe.contentWindow.document;
     doc.open(); doc.write(html); doc.close();
-    setTimeout(() => { try { iframe.contentWindow.print(); } catch(_){} document.title = prev; }, 400);
+    setTimeout(() => { try { iframe.contentWindow.print(); } catch (_) {} document.title = prev; }, 400);
   };
 
   const tb = useMemo(() => {
     if (useGlEngine) {
       const rows = trialBalanceFromJournals(scopedJournals, asOf);
-      return rows.map((r) => ({ account: r.account, debit: r.debit, credit: r.credit, accountId: r.accountId }));
+      return rows.map((r) => ({ account: r.account, debit: r.debit, credit: r.credit, balance: r.balance ?? (r.debit - r.credit), accountId: r.accountId }));
     }
     return trialBalance(scopedJournals, asOf);
   }, [scopedJournals, asOf, useGlEngine]);
   const bs = useMemo(() => balanceSheet(scopedJournals, asOf), [scopedJournals, asOf]);
   const pnl = useMemo(() => computeTradingPnL(scopedJournals, from, asOf), [scopedJournals, from, asOf]);
+
   const sites = useMemo(() => {
     const fromJ = siteWisePnL(scopedJournals, from, asOf) || [];
     const hasReal = fromJ.some(s => s.site !== 'Unassigned' && ((s.income || 0) + (s.expense || 0) > 0.01));
     if (hasReal) return fromJ;
-    const map = {};
-    (billRows || []).forEach(b => {
-      if (b.status === 'cancelled') return;
-      const d = b.invoiceDate || b.data?.details?.invoiceDate || '';
-      if (from && d && d < from) return;
-      if (asOf && d && d > asOf) return;
-      const site = b.site || b.data?.site || b.data?.details?.site || b.data?.client?.site || 'Unassigned';
-      if (!map[site]) map[site] = { site, income: 0, expense: 0 };
-      const total = Number(b.totalAmount) || 0;
-      const tax = Number(b.totalTaxAmount) || 0;
-      map[site].income += Math.max(0, total - tax);
-    });
-    (expRows || []).forEach(e => {
-      const d = e.date || '';
-      if (from && d && d < from) return;
-      if (asOf && d && d > asOf) return;
-      const site = e.site || e.costCenterId || 'Unassigned';
-      if (!map[site]) map[site] = { site, income: 0, expense: 0 };
-      map[site].expense += Number(e.amount) || 0;
-    });
-    return Object.values(map).map(s => ({
-      ...s,
-      income: Math.round(s.income * 100) / 100,
-      expense: Math.round(s.expense * 100) / 100,
-      profit: Math.round((s.income - s.expense) * 100) / 100,
-    }));
-  }, [journals, from, asOf, billRows, expRows]);
+    return aggregateDimensionFallback({
+      bills: billRows,
+      expenses: expRows,
+      from,
+      asOf,
+      getBillDim: (b) => b.site || b.data?.site || b.data?.details?.site || b.data?.client?.site || 'Unassigned',
+      getExpDim: (e) => e.site || e.costCenterId || 'Unassigned',
+    }).map(r => ({ site: r.key, income: r.income, expense: r.expense, profit: r.profit }));
+  }, [scopedJournals, from, asOf, billRows, expRows]);
+
   const wos = useMemo(() => {
     const fromJ = (typeof woWisePnL === 'function' ? woWisePnL(scopedJournals, from, asOf) : []) || [];
     const hasReal = fromJ.some(r => r.workOrderId && r.workOrderId !== 'Unassigned' && ((r.income || 0) + (r.expense || 0) > 0.01));
     const labelWo = (id) => {
       if (!id || id === 'Unassigned') return 'Unassigned';
       const w = (woRows || []).find(x => x.id === id || x.woNumber === id || x.number === id);
-      if (w) return w.woNumber || w.number || w.title || id;
-      return id;
+      return w ? (w.woNumber || w.number || w.title || id) : id;
     };
     if (hasReal) {
       return fromJ.map(r => ({ ...r, workOrderLabel: labelWo(r.workOrderId) }));
     }
-    // Fallback: invoices + expenses tagged with WO (journals often lack workOrderId)
-    const map = {};
-    const isRev = (b) => {
-      const st = String(b.status || '').toLowerCase();
-      if (st === 'cancelled' || b.is_deleted) return false;
-      const t = String(b.invoiceType || b.type || 'tax-invoice').toLowerCase().replace(/\s+/g, '-');
-      if (t.includes('quotation') || t === 'delivery-challan' || t === 'dc' || t.includes('proforma')) return false;
-      return true;
-    };
-    (billRows || []).forEach(b => {
-      if (!isRev(b)) return;
-      const d = String(b.invoiceDate || b.date || '').slice(0, 10);
-      if (from && d && d < from) return;
-      if (asOf && d && d > asOf) return;
-      const wo = b.workOrderId || b.data?.workOrderId || b.data?.details?.workOrderId
-        || b.workOrderNo || b.data?.details?.workOrderNo || b.woNumber || 'Unassigned';
-      const key = String(wo || 'Unassigned');
-      if (!map[key]) map[key] = { workOrderId: key, income: 0, expense: 0, net: 0 };
-      const tot = Number(b.grandTotal ?? b.total ?? b.data?.totals?.total ?? 0) || 0;
-      const t = String(b.invoiceType || b.type || '').toLowerCase();
-      if (t.includes('credit')) map[key].income -= tot;
-      else map[key].income += tot;
-    });
-    (expRows || []).forEach(e => {
-      const d = String(e.date || e.expenseDate || '').slice(0, 10);
-      if (from && d && d < from) return;
-      if (asOf && d && d > asOf) return;
-      const wo = e.workOrderId || e.woNumber || e.workOrderNo || 'Unassigned';
-      const key = String(wo || 'Unassigned');
-      if (!map[key]) map[key] = { workOrderId: key, income: 0, expense: 0, net: 0 };
-      map[key].expense += Number(e.amount || e.total || 0) || 0;
-    });
-    return Object.values(map).map(r => ({
-      ...r,
-      income: Math.round(r.income * 100) / 100,
-      expense: Math.round(r.expense * 100) / 100,
-      net: Math.round((r.income - r.expense) * 100) / 100,
-      workOrderLabel: labelWo(r.workOrderId),
+    return aggregateDimensionFallback({
+      bills: billRows,
+      expenses: expRows,
+      from,
+      asOf,
+      getBillDim: (b) => b.workOrderId || b.data?.workOrderId || b.data?.details?.workOrderId || b.workOrderNo || b.data?.details?.workOrderNo || b.woNumber || 'Unassigned',
+      getExpDim: (e) => e.workOrderId || e.woNumber || e.workOrderNo || 'Unassigned',
+    }).map(r => ({
+      workOrderId: r.key,
+      income: r.income,
+      expense: r.expense,
+      net: r.net,
+      workOrderLabel: labelWo(r.key),
     })).sort((a, b) => b.net - a.net);
   }, [scopedJournals, from, asOf, billRows, expRows, woRows]);
 
@@ -205,45 +202,16 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
     const fromJ = (typeof costCenterWisePnL === 'function' ? costCenterWisePnL(scopedJournals, from, asOf) : []) || [];
     const hasReal = fromJ.some(r => r.costCenter && r.costCenter !== 'Unassigned' && ((r.income || 0) + (r.expense || 0) > 0.01));
     if (hasReal) return fromJ;
-    const map = {};
-    const isRev = (b) => {
-      const st = String(b.status || '').toLowerCase();
-      if (st === 'cancelled' || b.is_deleted) return false;
-      const t = String(b.invoiceType || b.type || 'tax-invoice').toLowerCase().replace(/\s+/g, '-');
-      if (t.includes('quotation') || t === 'delivery-challan' || t === 'dc' || t.includes('proforma')) return false;
-      return true;
-    };
-    (billRows || []).forEach(b => {
-      if (!isRev(b)) return;
-      const d = String(b.invoiceDate || b.date || '').slice(0, 10);
-      if (from && d && d < from) return;
-      if (asOf && d && d > asOf) return;
-      const cc = b.costCenterId || b.data?.costCenterId || b.costCenter
-        || (Array.isArray(b.data?.items) && b.data.items.find(i => i.costCenterId)?.costCenterId)
-        || 'Unassigned';
-      const key = String(cc || 'Unassigned');
-      if (!map[key]) map[key] = { costCenter: key, income: 0, expense: 0 };
-      const tot = Number(b.grandTotal ?? b.total ?? b.data?.totals?.total ?? 0) || 0;
-      const t = String(b.invoiceType || b.type || '').toLowerCase();
-      if (t.includes('credit')) map[key].income -= tot;
-      else map[key].income += tot;
-    });
-    (expRows || []).forEach(e => {
-      const d = String(e.date || e.expenseDate || '').slice(0, 10);
-      if (from && d && d < from) return;
-      if (asOf && d && d > asOf) return;
-      const cc = e.costCenterId || e.costCenter || 'Unassigned';
-      const key = String(cc || 'Unassigned');
-      if (!map[key]) map[key] = { costCenter: key, income: 0, expense: 0 };
-      map[key].expense += Number(e.amount || e.total || 0) || 0;
-    });
-    return Object.values(map).map(s => ({
-      ...s,
-      income: Math.round(s.income * 100) / 100,
-      expense: Math.round(s.expense * 100) / 100,
-      profit: Math.round((s.income - s.expense) * 100) / 100,
-    }));
+    return aggregateDimensionFallback({
+      bills: billRows,
+      expenses: expRows,
+      from,
+      asOf,
+      getBillDim: (b) => b.costCenterId || b.data?.costCenterId || b.costCenter || (Array.isArray(b.data?.items) && b.data.items.find(i => i.costCenterId)?.costCenterId) || 'Unassigned',
+      getExpDim: (e) => e.costCenterId || e.costCenter || 'Unassigned',
+    }).map(r => ({ costCenter: r.key, income: r.income, expense: r.expense, profit: r.profit }));
   }, [scopedJournals, from, asOf, billRows, expRows]);
+
   const bank = useMemo(() => bankBalance(scopedJournals, 'Bank') + bankBalance(scopedJournals, 'Cash'), [scopedJournals]);
 
   const runPeriodClose = async () => {
@@ -251,7 +219,6 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
     if (!window.confirm(closeMsg)) return;
     try {
       if (useGlEngine) {
-        // Build TB-like rows with types from CoA for income/expense close
         const tbRows = trialBalanceFromJournals(scopedJournals, asOf).map((r) => {
           const acc = (accounts || []).find((a) => a.id === r.accountId || a.name === r.account);
           return { ...r, type: acc ? acc.type : '' };
@@ -283,7 +250,6 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
         }
         await saveJournal(j);
       }
-      // Lock month via existing period lock (server meta preferred)
       const yyyymm = String(asOf).slice(0, 7);
       try {
         await fetch('/api/period-lock', {
@@ -302,12 +268,11 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
     }
   };
 
-    // Display name: Financial Books (TB, BS, P&L, dimensions, period lock)
   const tabs = [
     { id: 'tb', label: 'Trial Balance' },
     { id: 'bs', label: 'Balance Sheet' },
     { id: 'checkbooks', label: 'Check My Books' },
-    { id: 'pnl', label: 'P&L' },
+    { id: 'pnl', label: 'Accounting P&L' },
     { id: 'site', label: 'Site-wise P&L' },
     { id: 'wo', label: 'WO-wise P&L' },
     { id: 'cc', label: 'Cost Center P&L' },
@@ -323,7 +288,7 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
         <div>
           <h2 style={{ margin: 0 }}>Financial Books</h2>
           <p className="page-subtitle" style={{ margin: 0 }}>
-            GL-backed statements · Bank+Cash: <strong>{formatCurrency(bank)}</strong>
+            General Ledger accounting source of truth · Bank+Cash: <strong>{formatCurrency(bank)}</strong>
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -335,7 +300,7 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
             if (tab === 'tb') {
               downloadCsv('trial-balance.csv', tb, ['account', 'debit', 'credit', 'balance']);
             } else if (tab === 'pnl') {
-              downloadCsv('pnl.csv', [pnl], ['sales', 'purchases', 'expenses', 'grossProfit', 'netProfit']);
+              downloadCsv('accounting-pnl.csv', [pnl], ['sales', 'purchases', 'expenses', 'grossProfit', 'netProfit']);
             } else if (tab === 'site') {
               downloadCsv('site-pnl.csv', sites, ['site', 'income', 'expense', 'profit']);
             } else if (tab === 'wo') {
@@ -394,7 +359,6 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
         </table>
       )}
 
-      
       {tab === 'checkbooks' && (
         <div className="glass-panel" style={{ padding: 16 }}>
           <h3 style={{ marginTop: 0 }}>Check My Books</h3>
@@ -439,7 +403,14 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
         </div>
       )}
 
-      {(tab === 'pnl') && (
+      {tab === 'pnl' && (
+        <>
+          <div className="glass-panel" style={{ padding: '0.75rem 1rem', marginBottom: 12, borderLeft: '4px solid #059669' }}>
+            <div style={{ fontSize: '0.82rem', fontWeight: 700 }}>Accounting P&L — General Ledger Basis</div>
+            <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: 2 }}>
+              Computed from posted General Ledger journals (`computeTradingPnL`). Differences vs. Management P&L reflect unposted drafts, opening balances, or manual journal adjustments.
+            </div>
+          </div>
           <div style={{ marginBottom: 8 }}>
             <button type="button" className="btn btn-secondary btn-sm" onClick={exportTradingCapitalPdf}>Print Trading / P&L / Capital</button>
             <button type="button" className="btn btn-secondary btn-sm" style={{ marginLeft: 8 }} onClick={async () => {
@@ -447,36 +418,34 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
                 const { isConnected, uploadJSON } = await import('../services/googleDrive');
                 if (!isConnected?.()) { toast('Connect Google Drive in Settings first', 'warning'); return; }
                 const payload = { type: 'trading-pl-capital', from, asOf, pnl, generatedAt: new Date().toISOString() };
-                // scrub
                 delete payload.smtp; delete payload.pinHash;
                 await uploadJSON(payload, `Trading-PL-${from || 'start'}-${asOf || 'end'}.json`);
                 toast('Archived summary JSON to Google Drive', 'success');
               } catch (e) { toast(e.message || 'Drive archive failed', 'error'); }
             }}>Archive to Drive</button>
           </div>
-        )}
-        {tab === 'pnl' && (
-        <div className="glass-panel p-4" style={{ maxWidth: 480 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Sales</span><strong>{formatCurrency(pnl.sales)}</strong></div>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Direct costs / purchases</span><span>{formatCurrency(pnl.purchases)}</span></div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #e2e8f0', marginTop: 8, paddingTop: 8 }}>
-            <span>Gross profit</span><strong>{formatCurrency(pnl.grossProfit)}</strong>
+          <div className="glass-panel p-4" style={{ maxWidth: 480 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Sales</span><strong>{formatCurrency(pnl.sales)}</strong></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Direct costs / purchases</span><span>{formatCurrency(pnl.purchases)}</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #e2e8f0', marginTop: 8, paddingTop: 8 }}>
+              <span>Gross profit</span><strong>{formatCurrency(pnl.grossProfit)}</strong>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Indirect expenses</span><span>{formatCurrency(pnl.expenses)}</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '2px solid #0f172a', marginTop: 8, paddingTop: 8, fontSize: '1.1rem' }}>
+              <span>Net profit</span><strong style={{ color: pnl.netProfit >= 0 ? '#059669' : '#dc2626' }}>{formatCurrency(pnl.netProfit)}</strong>
+            </div>
+            <button type="button" className="btn btn-primary" style={{ marginTop: 16 }} onClick={runPeriodClose}>
+              Period close → Retained Earnings
+            </button>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Indirect expenses</span><span>{formatCurrency(pnl.expenses)}</span></div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '2px solid #0f172a', marginTop: 8, paddingTop: 8, fontSize: '1.1rem' }}>
-            <span>Net profit</span><strong style={{ color: pnl.netProfit >= 0 ? '#059669' : '#dc2626' }}>{formatCurrency(pnl.netProfit)}</strong>
-          </div>
-          <button type="button" className="btn btn-primary" style={{ marginTop: 16 }} onClick={runPeriodClose}>
-            Period close → Retained Earnings
-          </button>
-        </div>
+        </>
       )}
 
       {tab === 'site' && (
         <table className="data-table" style={{ width: '100%' }}>
           <thead><tr><th>Site</th><th className="text-end">Income</th><th className="text-end">Expense</th><th className="text-end">Profit</th></tr></thead>
           <tbody>
-            {(sites).map(s => (
+            {sites.map(s => (
               <tr key={s.site}>
                 <td>{s.site}</td>
                 <td className="text-end">{formatCurrency(s.income)}</td>
@@ -508,15 +477,16 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
                 || (woObj ? (woObj.woNumber || woObj.number || woObj.id) : null)
                 || s.workOrderId;
               return (
-              <tr key={String(s.workOrderId)}>
-                <td title={String(s.workOrderId)}>{displayWo}</td>
-                <td className="text-end">{formatCurrency(s.income)}</td>
-                <td className="text-end">{formatCurrency(s.expense)}</td>
-                <td className="text-end" style={{ color: (s.net ?? 0) >= 0 ? '#059669' : '#dc2626', fontWeight: 600 }}>
-                  {formatCurrency(s.net ?? 0)}
-                </td>
-              </tr>
-            )})}
+                <tr key={String(s.workOrderId)}>
+                  <td title={String(s.workOrderId)}>{displayWo}</td>
+                  <td className="text-end">{formatCurrency(s.income)}</td>
+                  <td className="text-end">{formatCurrency(s.expense)}</td>
+                  <td className="text-end" style={{ color: (s.net ?? 0) >= 0 ? '#059669' : '#dc2626', fontWeight: 600 }}>
+                    {formatCurrency(s.net ?? 0)}
+                  </td>
+                </tr>
+              );
+            })}
             {wos.length === 0 && (
               <tr>
                 <td colSpan={4} style={{ textAlign: 'center', color: '#94a3b8' }}>
@@ -544,15 +514,16 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
                 const ccObj = costCenters.find(c => c.id === r.costCenter);
                 const displayCc = ccObj ? (ccObj.name || ccObj.id) : r.costCenter;
                 return (
-                <tr key={r.costCenter}>
-                  <td>{displayCc}</td>
-                  <td className="text-end">{formatCurrency(r.income)}</td>
-                  <td className="text-end">{formatCurrency(r.expense)}</td>
-                  <td className="text-end" style={{ fontWeight: 600, color: (r.profit || 0) >= 0 ? '#059669' : '#dc2626' }}>
-                    {formatCurrency(r.profit)}
-                  </td>
-                </tr>
-              )})}
+                  <tr key={r.costCenter}>
+                    <td>{displayCc}</td>
+                    <td className="text-end">{formatCurrency(r.income)}</td>
+                    <td className="text-end">{formatCurrency(r.expense)}</td>
+                    <td className="text-end" style={{ fontWeight: 600, color: (r.profit || 0) >= 0 ? '#059669' : '#dc2626' }}>
+                      {formatCurrency(r.profit)}
+                    </td>
+                  </tr>
+                );
+              })}
               {!(ccs || []).length && (
                 <tr>
                   <td colSpan={4} className="text-muted" style={{ textAlign: 'center' }}>
@@ -564,7 +535,6 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
           </table>
         </div>
       )}
-
 
       {tab === 'ledger' && (
         <div className="glass-panel" style={{ padding: 12 }}>
@@ -593,9 +563,7 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
                   }
                   const selAcc = (accounts || []).find(a => a && (a.id === ledgerAccountId || String(a.code) === String(ledgerAccountId)));
                   const selCode = selAcc ? String(selAcc.code || '').trim() : '';
-                  const selName = selAcc ? String(selAcc.name || '').trim() : '';
                   const selId = String(ledgerAccountId).trim();
-                  const norm = (s) => String(s || '').replace(/^acc_/i, '').trim().toLowerCase();
 
                   const matchEntry = (e) => {
                     if (!e) return false;
@@ -606,7 +574,6 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
                       const m = String(s || '').match(/(?:^|acc_)(\d{3,6})\b/i);
                       return m ? m[1] : '';
                     };
-                    // Selected account may be id "acc_5100" or code "5100"
                     const want = new Set();
                     const add = (x) => {
                       const s = String(x || '').trim();
@@ -619,7 +586,6 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
                     add(selId);
                     add(selCode);
                     if (selAcc) { add(selAcc.id); add(selAcc.code); add(selAcc.name); }
-                    // Match id / code / label code / name substring
                     if (id && (want.has(id) || want.has(id.replace(/^acc_/i, '')))) return true;
                     if (code && (want.has(code) || want.has(code.replace(/^acc_/i, '')))) return true;
                     const nmCode = extractCode(nm);
@@ -632,7 +598,6 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
                     return false;
                   };
 
-                  // Account Ledger: use full journal list (profile scope can hide party-less expense/purchase lines)
                   const journalPool = (journals && journals.length) ? journals : (scopedJournals || []);
                   let activeRaw = showGlReversals
                     ? (journalPool || []).filter(Boolean)
@@ -798,7 +763,6 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
         </div>
       )}
 
-      
       {tab === 'lock' && (
         <div className="glass-panel p-4" style={{ maxWidth: 420 }}>
           <p style={{ fontSize: 14, color: '#64748b' }}>
@@ -816,13 +780,13 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
             <label className="form-label">Freeze after N days (0 = off)</label>
             <input type="number" className="form-input" defaultValue={localStorage.getItem('fgsb_freeze_days') || '0'}
               onBlur={async e => {
-              const v = Number(e.target.value) || 0;
-              localStorage.setItem('fgsb_freeze_days', String(v));
-              try {
-                await fetch('/api/meta/freezeDays', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ value: v }) });
-              } catch (_) {}
-              toast('Freeze days saved (server enforced)', 'success');
-            }} />
+                const v = Number(e.target.value) || 0;
+                localStorage.setItem('fgsb_freeze_days', String(v));
+                try {
+                  await fetch('/api/meta/freezeDays', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ value: v }) });
+                } catch (_) {}
+                toast('Freeze days saved (server enforced)', 'success');
+              }} />
           </div>
         </div>
       )}

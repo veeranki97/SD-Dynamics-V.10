@@ -1853,6 +1853,15 @@ export default function SettingsView({ onSaved }) {
             <div>
               <h3 style={{ ...S.sectionTitle, marginBottom: 2 }}>Modules</h3>
               <p style={{ ...S.muted, margin: 0 }}>Turn off features you don’t need. Sidebar hides them; data stays.</p>
+        <div style={{ marginTop: '0.5rem', marginBottom: '0.35rem', display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+            try {
+              sessionStorage.setItem('gst_currentView', 'workflows');
+              window.dispatchEvent(new CustomEvent('sd-navigate', { detail: 'workflows' }));
+            } catch (_) {}
+          }}>Open Workflow rules</button>
+          <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Approval / automation rules (moved out of side nav to free space)</span>
+        </div>
             </div>
             <button type="button" className="btn btn-secondary btn-sm" onClick={resetModules}>Reset to default</button>
           </div>
@@ -2409,7 +2418,7 @@ function AutoBackupPanel() {
     <div style={{ padding: '0 0 0.75rem', marginBottom: '0.75rem', borderBottom: '1px solid var(--border)' }}>
       <h4 style={{ margin: '0 0 4px', fontSize: '0.88rem' }}>Automatic backup</h4>
       <p style={{ ...S.muted, margin: '0 0 8px' }}>
-        Copies data (and SQLite if present) to <code>data/backups/auto/</code>. Put that folder inside OneDrive/Google Drive Desktop for off-machine sync.
+        Copies data (and SQLite if present) to <code>data/backups/auto/</code> (or a custom folder if set below on the server). Put that folder inside OneDrive/Google Drive Desktop for off-machine sync.
         PIN hashes and SMTP passwords are scrubbed from backup meta.
       </p>
       <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, fontSize: '0.8rem' }}>

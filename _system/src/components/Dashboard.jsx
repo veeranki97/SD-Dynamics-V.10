@@ -610,8 +610,26 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
         (b.invoiceNumber || '').toLowerCase().includes(q)
       );
     }
-    if (typeFilter !== 'all') result = result.filter(b => (b.invoiceType || 'tax-invoice') === typeFilter);
-    if (statusFilter !== 'all') result = result.filter(b => (b.status || 'unpaid') === statusFilter);
+    if (typeFilter !== 'all' && typeFilter !== 'receivable') {
+      result = result.filter(b => (b.invoiceType || 'tax-invoice') === typeFilter);
+    } else if (typeFilter === 'receivable') {
+      // Align with dashboard Outstanding KPI (revenue docs with open balance)
+      result = result.filter(b => {
+        const t = String(b.invoiceType || 'tax-invoice').toLowerCase();
+        if (/proforma|quotation|estimate|delivery|challan|credit/.test(t)) return false;
+        return true; // tax-invoice, debit-note, bill-of-supply, etc.
+      });
+    }
+    if (statusFilter === 'open') {
+      // Outstanding / awaiting payment = unpaid + partial + overdue
+      result = result.filter(b => {
+        const st = String(b.status || 'unpaid').toLowerCase();
+        const bal = (Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0);
+        return bal > 0.5 && (st === 'unpaid' || st === 'partial' || st === 'overdue' || st === '');
+      });
+    } else if (statusFilter !== 'all') {
+      result = result.filter(b => (b.status || 'unpaid') === statusFilter);
+    }
     if (fyFilter !== 'all') {
       const fy = fyOptions.find(f => f.value === fyFilter);
       if (fy) result = result.filter(b => b.invoiceDate >= fy.from && b.invoiceDate <= fy.to);
@@ -2108,11 +2126,13 @@ const openPaymentModal = (bill) => {
 
           <select className="filter-select" value={typeFilter} onChange={e => { setTypeFilter(e.target.value); setSelectedIds(new Set()); }}>
             <option value="all">All Types</option>
+            <option value="receivable">Receivables (AR)</option>
             {Object.entries(INVOICE_TYPES).map(([key, val]) => <option key={key} value={key}>{val.label}</option>)}
           </select>
           <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }} role="group" aria-label="Status filter">
             {[
               { id: 'all', label: 'All', color: '#64748b' },
+              { id: 'open', label: 'Open (due)', color: '#d97706' },
               { id: 'unpaid', label: 'Unpaid', color: '#f59e0b' },
               { id: 'partial', label: 'Partial', color: '#8b5cf6' },
               { id: 'paid', label: 'Paid', color: '#059669' },

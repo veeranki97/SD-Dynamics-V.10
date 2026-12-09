@@ -234,10 +234,13 @@ export default function DashboardOpsSnapshot({ bills = [], purchases = [], onFil
   }, [snap]);
 
   const go = (statusFilter) => {
-    if (typeof onFilterInvoices === 'function') onFilterInvoices({ typeFilter: 'tax-invoice', statusFilter });
+    const typeFilter = (statusFilter === 'open' || statusFilter === 'unpaid' || statusFilter === 'partial' || statusFilter === 'overdue')
+      ? 'receivable' : 'tax-invoice';
+    const payload = { typeFilter, statusFilter };
+    if (typeof onFilterInvoices === 'function') onFilterInvoices(payload);
     else {
       try {
-        sessionStorage.setItem('sd_invoice_list_filters', JSON.stringify({ typeFilter: 'tax-invoice', statusFilter }));
+        sessionStorage.setItem('sd_invoice_list_filters', JSON.stringify(payload));
         sessionStorage.setItem('gst_currentView', 'invoices');
         window.dispatchEvent(new CustomEvent('sd-navigate', { detail: 'invoices' }));
       } catch { /* */ }

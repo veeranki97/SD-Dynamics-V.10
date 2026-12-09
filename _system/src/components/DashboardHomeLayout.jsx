@@ -592,11 +592,16 @@ export default function DashboardHomeLayout({ bills = [], purchases = [], stats 
   }, [snap, prefsTick]);
 
   const go = (statusFilter) => {
+    // Outstanding must include partial + unpaid + overdue (not unpaid alone)
+    const typeFilter = (statusFilter === 'open' || statusFilter === 'unpaid' || statusFilter === 'partial' || statusFilter === 'overdue')
+      ? 'receivable'
+      : 'tax-invoice';
+    const payload = { typeFilter, statusFilter };
     if (typeof onFilterInvoices === 'function') {
-      onFilterInvoices({ typeFilter: 'tax-invoice', statusFilter });
+      onFilterInvoices(payload);
     } else {
       try {
-        sessionStorage.setItem('sd_invoice_list_filters', JSON.stringify({ typeFilter: 'tax-invoice', statusFilter }));
+        sessionStorage.setItem('sd_invoice_list_filters', JSON.stringify(payload));
         sessionStorage.setItem('gst_currentView', 'invoices');
         window.dispatchEvent(new CustomEvent('sd-navigate', { detail: 'invoices' }));
       } catch { /* */ }
@@ -623,7 +628,7 @@ export default function DashboardHomeLayout({ bills = [], purchases = [], stats 
       icon: Clock,
       iconBg: 'rgba(245, 158, 11, 0.14)',
       iconColor: '#d97706',
-      onClick: () => go('unpaid'),
+      onClick: () => go('open'),
     },
     {
       label: 'Overdue',
