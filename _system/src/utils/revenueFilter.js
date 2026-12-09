@@ -36,7 +36,13 @@ export function isCreditNote(bill) {
   return /credit/.test(normalizeInvoiceType(bill)) && !isCancelled(bill);
 }
 
-/** AR / outstanding: only open tax invoices (and optional unpaid PI that is NOT converted). */
+/** Debit note issued to a customer increases amount receivable (GST outward) — counts as open AR. */
+export function isDebitNote(bill) {
+  return /debit/.test(normalizeInvoiceType(bill)) && !isCancelled(bill);
+}
+
+/** AR / outstanding: open tax invoices + sales debit notes (not CN / QUO / PI / DC).
+ *  Debit notes to customers increase AR — same as premium ledgers (Tally/ERPNext). */
 export function isReceivableDocument(bill) {
   if (!bill || isCancelled(bill) || isConverted(bill)) return false;
   const t = normalizeInvoiceType(bill);

@@ -549,30 +549,30 @@ export default function ReportsView() {
           if (!byClient[name]) byClient[name] = { name, revenue: 0, paid: 0, outstanding: 0, count: 0, lastInvoiceDate: '' };
           const rev = typeof revenueSignedAmount === 'function' ? revenueSignedAmount(b) : 0;
           if (rev !== 0 || isRevenueDocument(b)) {
-            byClient[name].revenue += rev || (b.totalAmount || 0);
+            byClient[name].revenue += rev || (Number(b.totalAmount) || 0);
             byClient[name].count += 1;
-            byClient[name].paid += (b.paidAmount || 0);
+            byClient[name].paid += Number(b.paidAmount) || 0;
             if (!byClient[name].lastInvoiceDate || b.invoiceDate > byClient[name].lastInvoiceDate) {
               byClient[name].lastInvoiceDate = b.invoiceDate;
             }
           }
-          if (isReceivableDocument(b)) {
+          // Outstanding: open AR only (tax invoices + debit notes; not CN / QUO / PI / DC)
+          if (isReceivableDocument(b) && isRevenueDocument(b)) {
             const due = Math.max(0, (Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0));
             byClient[name].outstanding += due;
-            if (!isRevenueDocument(b)) {
-              byClient[name].paid += (b.paidAmount || 0);
-            }
           }
         });
         const clientArr = Object.values(byClient);
         const topByRevenue = [...clientArr].sort((a, b) => b.revenue - a.revenue).slice(0, 10);
         const worstPayers = clientArr.filter(c => c.outstanding > 0).sort((a, b) => b.outstanding - a.outstanding).slice(0, 10);
         return (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(400px, 1fr))', gap: '1rem' }}>
-            <div className="glass-panel report-card" style={{ padding: '1.25rem', background: 'var(--card, #fff)', border: '1px solid var(--border, #e2e8f0)', borderRadius: 12 }}>
-              <h3 style={{ marginTop: 0, fontSize: '1rem' }}>🏆 Top clients by revenue</h3>
+          <div className="client-analytics-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '1rem', alignItems: 'stretch' }}>
+            <style>{`@media (max-width:900px){.client-analytics-grid{grid-template-columns:1fr!important}} .client-analytics-grid .data-table{width:100%;table-layout:fixed} .client-analytics-grid .data-table th,.client-analytics-grid .data-table td{overflow:hidden;text-overflow:ellipsis}`}</style>
+            <div className="glass-panel report-card" style={{ padding: '1rem 1.15rem', background: 'var(--card, #fff)', border: '1px solid var(--border, #e2e8f0)', borderRadius: 12, minWidth: 0, overflow: 'hidden' }}>
+              <h3 style={{ marginTop: 0, fontSize: '1rem' }}>Top clients by revenue</h3>
               {topByRevenue.length === 0 ? <p className="text-muted">No client data for this period.</p> : (
-                <table className="data-table" style={{ marginBottom: 0 }}>
+                <div style={{ overflowX: 'auto', width: '100%' }}>
+                <table className="data-table" style={{ marginBottom: 0, width: '100%' }}>
                   <thead><tr><th>Client</th><th style={{ textAlign: 'right' }}>Revenue</th><th style={{ textAlign: 'right' }}>Invoices</th></tr></thead>
                   <tbody>
                     {topByRevenue.map((c, i) => (
@@ -584,14 +584,16 @@ export default function ReportsView() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
             </div>
 
-            <div className="glass-panel report-card" style={{ padding: '1.25rem', background: 'var(--card, #fff)', border: '1px solid var(--border, #e2e8f0)', borderRadius: 12 }}>
-              <h3 style={{ marginTop: 0, fontSize: '1rem' }}>⚠️ Highest outstanding</h3>
+            <div className="glass-panel report-card" style={{ padding: '1rem 1.15rem', background: 'var(--card, #fff)', border: '1px solid var(--border, #e2e8f0)', borderRadius: 12, minWidth: 0, overflow: 'hidden' }}>
+              <h3 style={{ marginTop: 0, fontSize: '1rem' }}>Highest outstanding</h3>
               {worstPayers.length === 0 ? <p className="text-muted">Everyone is up to date.</p> : (
-                <table className="data-table" style={{ marginBottom: 0 }}>
-                  <thead><tr><th>Client</th><th style={{ textAlign: 'right' }}>Outstanding</th><th style={{ textAlign: 'right' }}>% Unpaid</th></tr></thead>
+                <div style={{ overflowX: 'auto', width: '100%' }}>
+                <table className="data-table" style={{ marginBottom: 0, width: '100%' }}>
+                  <thead><tr><th style={{ width: '44%' }}>Client</th><th style={{ textAlign: 'right', width: '36%' }}>Outstanding</th><th style={{ textAlign: 'right', width: '20%' }}>% Unpaid</th></tr></thead>
                   <tbody>
                     {worstPayers.map((c, i) => (
                       <tr key={i}>
@@ -610,6 +612,7 @@ export default function ReportsView() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
             </div>
 

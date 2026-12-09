@@ -282,8 +282,48 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
     { id: 'lock', label: 'Period Lock' },
   ];
 
+
+  // Smart strip metrics (journals-backed when available)
+  const smartStrip = useMemo(() => {
+    try {
+      const active = typeof activeGlJournals === 'function' ? activeGlJournals(journals || []) : (journals || []);
+      const n = active.length || (journals || []).length;
+      const openBills = (billRows || []).filter((b) => {
+        try {
+          if (!isRevenueDocument(b)) return false;
+          const bal = (Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0);
+          return bal > 0.5;
+        } catch { return false; }
+      });
+      const ar = openBills.reduce((s, b) => s + Math.max(0, (Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0)), 0);
+      return { journalCount: n, openArCount: openBills.length, openAr: ar };
+    } catch {
+      return { journalCount: 0, openArCount: 0, openAr: 0 };
+    }
+  }, [journals, billRows]);
+
   return (
     <div className="page">
+
+      <div className="fb-smart-strip" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10, marginBottom: 14 }}>
+        <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
+          <div style={{ fontSize: 11, color: '#64748b' }}>GL journals</div>
+          <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>{smartStrip.journalCount}</div>
+        </div>
+        <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
+          <div style={{ fontSize: 11, color: '#64748b' }}>Open AR docs</div>
+          <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>{smartStrip.openArCount}</div>
+        </div>
+        <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
+          <div style={{ fontSize: 11, color: '#64748b' }}>Open receivables</div>
+          <div style={{ fontWeight: 700, fontSize: '1.05rem', color: smartStrip.openAr > 0 ? '#b45309' : undefined }}>{formatCurrency(smartStrip.openAr)}</div>
+        </div>
+        <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
+          <div style={{ fontSize: 11, color: '#64748b' }}>Tip</div>
+          <div style={{ fontSize: 12, lineHeight: 1.35, color: '#475569' }}>Use Trial Balance / P&amp;L tabs for formal books; Reports for management views.</div>
+        </div>
+      </div>
+
       <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
         <div>
           <h2 style={{ margin: 0 }}>Financial Books</h2>

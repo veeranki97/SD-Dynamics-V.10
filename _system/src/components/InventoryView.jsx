@@ -287,7 +287,7 @@ export default function InventoryView({ embedded = false } = {}) {
                   onChange={e => updateField('taxPercent', e.target.value)} placeholder="18" min="0" max="28" />
               </div>
               <div className="form-group">
-                <label className="form-label">Unit</label>
+                <label className="form-label">Billing unit (Nos / Hrs / Job)</label>
                 <select className="form-input" value={form.unit}
                   onChange={e => updateField('unit', e.target.value)}>
                   {form.unit && !units.some(u => u.label === form.unit) && (
@@ -296,9 +296,10 @@ export default function InventoryView({ embedded = false } = {}) {
                   {units.map(u => <option key={u.label} value={u.label}>{u.label}{u.custom ? ' ★' : ''}</option>)}
                 </select>
               </div>
-              <div className="form-group">
+              {/* isService masters: no stock qty required (unlike goods) */}
+              <div className="form-group" style={{ display: 'none' }} aria-hidden>
                 <label className="form-label">Stock Quantity</label>
-                <input type="number" className="form-input" value={form.stock}
+                <input type="number" className="form-input" value={form.stock || 0}
                   onChange={e => updateField('stock', e.target.value)} placeholder="0" min="0" />
               </div>
               <div className="form-group" style={{ gridColumn: 'span 2' }}>

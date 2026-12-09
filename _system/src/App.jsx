@@ -591,9 +591,9 @@ function App() {
     { id: 'generalledger', icon: ScrollText, label: 'General Ledger', module: 'reports', group: 'Accounting' },
     { id: 'finbooks', icon: Landmark, label: 'Financial Books', module: 'reports', group: 'Accounting' },
     { id: 'budgets', icon: Target, label: 'Budgets', module: 'reports', group: 'Accounting' },
-    { id: 'servicerev', icon: BarChart3, label: 'Service Revenue', module: 'reports', group: 'Accounting' },
-    { id: 'analytics', icon: BarChart3, label: 'Analytics', module: 'reports', group: 'Tax & Compliance' },
-    { id: 'reports', icon: BarChart3, label: 'Reports', module: 'reports', group: 'Tax & Compliance' },
+    // Service Revenue: use Reports → Service / Product Performance (avoid duplicate nav)
+    { id: 'analytics', icon: BarChart3, label: 'Analytics', module: 'reports', group: 'Reports' },
+    { id: 'reports', icon: BarChart3, label: 'Reports', module: 'reports', group: 'Reports' },
     // Data export lives under Reports (avoid duplicate sidebar entry)
     { id: 'filing', icon: BookOpen, label: 'GST Returns', module: 'gstReturns', group: 'Tax & Compliance' },
     { id: 'incometax', icon: Calculator, label: 'Income Tax', module: 'incomeTax', group: 'Tax & Compliance' },
