@@ -294,7 +294,7 @@ export function afterPiToTiAdvance(ctx, amount, party, sourceId, date) {
     sourceType: 'pi_to_ti_advance',
     sourceId: sourceId || ('pi_ti_' + Date.now()),
     date: date || new Date().toISOString().slice(0, 10),
-    narration: 'Advance apply PI→TI ' + (party || ''),
+    narration: 'Advance apply PI to TI' + (party ? (' — ' + party) : ''),
     lines,
   });
 }

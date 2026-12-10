@@ -6,10 +6,14 @@ import { activeGlJournals } from '../utils/glPosting';
 import { toast } from './Toast';
 import { sendMailSmart, loadEmailTemplates, resolveEmailTemplate, promptForEmail } from '../utils/openMail';
 
-/** Clean text so zero-width or control Unicode characters never render as spaced glyphs in PDF. */
+/** Clean text so zero-width/control Unicode never becomes spaced glyphs in PDF. */
 function cleanPdfText(value) {
   return String(value ?? '')
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ')
+    // Arrows / fancy dashes break Helvetica glyph metrics → avoid in narrations
+    .replace(/[\u2190-\u2199\u21a0-\u21ff\u27f0-\u27ff]/g, ' to ')
+    .replace(/[\u2013\u2014\u2212]/g, '-')
+    .replace(/[\u2018\u2019\u201c\u201d]/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -217,36 +221,43 @@ export default function GeneralLedgerView() {
       };
 
       const wrapLines = (s, maxWMm, fontSize = 7, maxLines = 3) => {
-        const raw = cleanPdfText(s) || '—';
+        const raw = cleanPdfText(s) || '-';
         doc.setFontSize(fontSize);
-        // Break long tokens (like underscores/IDs) so a single long token never overflows into next column
-        const tokens = raw.split(' ').flatMap((tok) => {
-          if (doc.getTextWidth(tok) <= maxWMm) return [tok];
-          const chunks = [];
+        const safeW = Math.max(12, Number(maxWMm) || 40);
+        // Word-split first. Only character-break when a single token is wider than the column.
+        // Character fragments must rejoin WITHOUT spaces (else "Advance" → "A d v a n c e").
+        const tokens = [];
+        for (const tok of raw.split(/\s+/).filter(Boolean)) {
+          if (doc.getTextWidth(tok) <= safeW) {
+            tokens.push({ text: tok, joinSpace: true });
+            continue;
+          }
           let curTok = '';
+          let firstFrag = true;
           for (const ch of tok) {
             const nextTok = curTok + ch;
-            if (doc.getTextWidth(nextTok) > maxWMm - 1.5 && curTok) {
-              chunks.push(curTok);
+            if (doc.getTextWidth(nextTok) > safeW - 0.8 && curTok) {
+              tokens.push({ text: curTok, joinSpace: firstFrag });
+              firstFrag = false;
               curTok = ch;
             } else {
               curTok = nextTok;
             }
           }
-          if (curTok) chunks.push(curTok);
-          return chunks;
-        });
+          if (curTok) tokens.push({ text: curTok, joinSpace: firstFrag });
+        }
 
         const lines = [];
         let cur = '';
-        for (const w of tokens) {
-          const candidate = cur ? cur + ' ' + w : w;
-          if (doc.getTextWidth(candidate) <= maxWMm) {
+        for (const tok of tokens) {
+          const candidate = !cur ? tok.text : (tok.joinSpace ? cur + ' ' + tok.text : cur + tok.text);
+          if (doc.getTextWidth(candidate) <= safeW) {
             cur = candidate;
           } else {
             if (cur) lines.push(cur);
-            cur = fitSingleLine(w, maxWMm, fontSize);
             if (lines.length >= maxLines) break;
+            // New line always starts without a leading space
+            cur = fitSingleLine(tok.text, safeW, fontSize);
           }
         }
         if (lines.length < maxLines && cur) lines.push(cur);

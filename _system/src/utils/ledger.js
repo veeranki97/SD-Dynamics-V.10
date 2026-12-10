@@ -198,9 +198,10 @@ export function journalApplyCustomerAdvance(bill, amount, meta = {}) {
   return {
     id: 'jnl_adv_apply_' + inv + '_' + (meta.id || Date.now()),
     date: meta.date || bill.invoiceDate || new Date().toISOString().split('T')[0],
-    narration: src
-      ? `Advance applied to ${inv} (from ${src})${party ? ' — ' + party : ''}`
-      : `Advance applied to ${inv}${party ? ' — ' + party : ''}`,
+    narration: (src
+      ? ('Advance applied to ' + inv + ' (from ' + src + ')')
+      : ('Advance applied to ' + inv))
+      + (party ? (' - ' + party) : ''),
     refType: 'advance-application',
     refId: inv,
     party,
