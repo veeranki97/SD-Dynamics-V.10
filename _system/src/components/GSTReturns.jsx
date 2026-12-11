@@ -42,7 +42,7 @@ export function applyItcSetOff(outputTax, itc) {
 
 
 
-const GST_TYPES = ['tax-invoice', 'credit-note'];
+const GST_TYPES = ['tax-invoice', 'credit-note', 'debit-note'];
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const QUARTERS = [
   { id: 'Q1', label: 'Q1 (Apr–Jun)', months: [3, 4, 5] },
@@ -790,7 +790,11 @@ export default function GSTReturns() {
   };
   const creditNotes = filteredBills.filter(b => (b.invoiceType || 'tax-invoice') === 'credit-note' && !isCancelledBill(b));
   // Live non-CN docs for tax tables. Cancelled stay in document series only (doc_issue cancel count).
-  const regularBills = filteredBills.filter(b => (b.invoiceType || 'tax-invoice') !== 'credit-note' && !isCancelledBill(b));
+  const regularBills = filteredBills.filter(b => {
+    const t = (b.invoiceType || 'tax-invoice');
+    return t !== 'credit-note' && t !== 'debit-note' && !isCancelledBill(b);
+  });
+  const debitNotes = filteredBills.filter(b => (b.invoiceType || '') === 'debit-note' && !isCancelledBill(b));
   // v1.10.74 — HSN summary nets credit notes (subtract, do not add)
   const hsnSign = (bill) => ((bill.invoiceType || 'tax-invoice') === 'credit-note' ? -1 : 1);
   // v1.10.66 (#61) — exports. The tax engine now charges a client outside India
@@ -883,6 +887,7 @@ export default function GSTReturns() {
   // summed nonsensically. Also GST-C3 + C2: include cess + UTGST in totals.
   const hsnMap = {};
   filteredBills.forEach(bill => {
+    if (isCancelledBill(bill)) return; // cancelled only in doc_issue cancel count
     const { items } = bill.data;
     const isInterState = billIsInterstate(bill);
     const isIntraUT = billIsIntraUT(bill);

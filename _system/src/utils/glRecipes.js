@@ -110,9 +110,11 @@ export function linesTaxInvoice(bill, meta) {
   }));
 }
 
+
 /**
- * Credit note: opposite of tax invoice — reduce debtors, sales, and output tax.
- * GST: CN lowers taxable value and output liability (not a second sale).
+ * Credit note — opposite of tax invoice (GST CDNR):
+ *   Dr Revenue (taxable), Dr Output tax, Cr Sundry Debtors (grand total).
+ * Never posts as a second sale.
  */
 export function linesCreditNote(bill, meta) {
   const base = linesTaxInvoice(bill, meta);

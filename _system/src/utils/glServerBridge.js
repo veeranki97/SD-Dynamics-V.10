@@ -197,7 +197,7 @@ function safePost(ctx, payload) {
 
 export function afterTaxInvoiceSaved(ctx, bill) {
   const meta = ctx.getMeta();
-  const type = String(bill.invoiceType || bill.type || bill.data?.invoiceType || '').toLowerCase();
+  const type = String(bill.invoiceType || bill.type || (bill.data && bill.data.invoiceType) || '').toLowerCase();
   if (type.includes('quotation') || type.includes('proforma') || type.includes('challan') || type.includes('delivery')) {
     return { skipped: true, reason: 'non_revenue_doc' };
   }
@@ -206,14 +206,10 @@ export function afterTaxInvoiceSaved(ctx, bill) {
   if (!sourceId) return { skipped: true, reason: 'no_bill_id' };
 
   const invNoStr = String(bill.invoiceNumber || '');
-  const isCreditNote =
-    /credit[-_ ]?note/.test(type) ||
-    invNoStr.toUpperCase().startsWith('CN/');
-  const isDebitNote =
-    /debit[-_ ]?note/.test(type) ||
-    invNoStr.toUpperCase().startsWith('DN/');
+  const isCreditNote = /credit[-_ ]?note/.test(type) || invNoStr.toUpperCase().startsWith('CN/');
+  const isDebitNote = /debit[-_ ]?note/.test(type) || invNoStr.toUpperCase().startsWith('DN/');
 
-  // Fix historical CN posted as tax_invoice (wrong Dr Debtors / Cr Sales).
+  // Historical CN wrongly posted as tax_invoice — reverse before reclass
   if (isCreditNote && ctx && ctx.engine && typeof ctx.engine.reverseJournal === 'function' && ctx.listJournals) {
     try {
       const journals = ctx.listJournals() || [];
@@ -251,36 +247,28 @@ export function afterTaxInvoiceSaved(ctx, bill) {
 
   const invNo = bill.invoiceNumber || bill.id;
   const party = bill.clientName || (bill.data && bill.data.client && bill.data.client.name) || '';
-  const woId =
-    bill.workOrderId ||
-    (bill.data && bill.data.workOrderId) ||
-    (bill.data && bill.data.details && bill.data.details.workOrderId) ||
-    null;
-  const woNo =
-    (bill.data && bill.data.details && bill.data.details.workOrderNo) ||
-    (bill.data && bill.data.workOrderNo) ||
-    bill.woNumber ||
-    bill.workOrderNo ||
-    null;
+  const d = bill.data || {};
+  const det = d.details || {};
+  const woId = bill.workOrderId || d.workOrderId || det.workOrderId || null;
+  const woNo = det.workOrderNo || d.workOrderNo || bill.woNumber || bill.workOrderNo || null;
   const wo = woId || woNo || null;
-  const site =
-    bill.site ||
-    (bill.data && bill.data.site) ||
-    (bill.data && bill.data.details && bill.data.details.site) ||
-    null;
+  const site = bill.site || d.site || det.site || null;
+  const against = det.originalInvoiceNumber || det.originalInvoiceRef || det.againstInvoice || bill.againstInvoice || '';
+  const narrExtra = against ? (' vs ' + against) : '';
   return safePost(ctx, {
     sourceType: sourceType,
     sourceId: sourceId,
     refId: invNo,
     refLabel: invNo,
-    date: bill.invoiceDate || (bill.data && bill.data.details && bill.data.details.invoiceDate) || new Date().toISOString().slice(0, 10),
-    narration: labelPrefix + ' ' + invNo + (party ? ' — ' + party : '') + (woNo ? ' · WO ' + woNo : ''),
+    date: bill.invoiceDate || det.invoiceDate || new Date().toISOString().slice(0, 10),
+    narration: labelPrefix + ' ' + invNo + narrExtra + (party ? ' — ' + party : '') + (woNo ? ' · WO ' + woNo : ''),
     workOrderId: wo,
     woNumber: woNo || null,
     workOrderNo: woNo || null,
     site: site,
-    costCenterId: bill.costCenterId || (bill.data && bill.data.costCenterId) || null,
+    costCenterId: bill.costCenterId || d.costCenterId || null,
     party: party || null,
+    againstInvoice: against || null,
     lines: lines,
   });
 }
@@ -416,46 +404,33 @@ export function afterBillDeleted(ctx, billId, reason = 'bill deleted') {
     if (!sid) return { skipped: true, reason: 'no_id' };
     const journals = (ctx.listJournals && ctx.listJournals()) || [];
     const salesTypes = /^(tax_invoice|credit_note|debit_note|sale|sales)$/i;
-    const isActive = (j) =>
-      j &&
-      !j.isReversed &&
-      !j.IsReversed &&
-      !j.reversed &&
-      !j.isReversal &&
-      !j.reversesId &&
-      !j.reversedBy;
-
-    const active = journals.filter(
-      (j) =>
-        isActive(j) &&
-        salesTypes.test(String(j.sourceType || j.type || '')) &&
-        (String(j.sourceId) === sid || String(j.refId) === sid)
-    );
-
-    // Also match by human invoice number on narration/refLabel when id differs
-    const byRef = journals.filter(
-      (j) =>
-        isActive(j) &&
-        salesTypes.test(String(j.sourceType || j.type || '')) &&
-        !active.includes(j) &&
-        (String(j.refLabel || '') === sid ||
-          String(j.refId || '') === sid ||
-          (j.narration && String(j.narration).includes(sid)))
-    );
-
-    const targets = active.concat(byRef);
+    const isActive = function (j) {
+      return j &&
+        !j.isReversed && !j.IsReversed && !j.reversed &&
+        !j.isReversal && !j.reversesId && !j.reversedBy;
+    };
+    const targets = journals.filter(function (j) {
+      if (!isActive(j)) return false;
+      if (!salesTypes.test(String(j.sourceType || j.type || ''))) {
+        // legacy free-text sales journals
+        if (!String(j.sourceType || j.type || '').match(/tax|invoice|sale/i)) return false;
+      }
+      return String(j.sourceId) === sid ||
+        String(j.refId) === sid ||
+        String(j.refLabel || '') === sid ||
+        (j.narration && String(j.narration).indexOf(sid) >= 0);
+    });
     if (!targets.length) return { skipped: true, reason: 'no_journal' };
-
     if (typeof ctx.engine.reverseJournal !== 'function') {
       console.warn('[gl] reverseJournal not exposed on engine');
       return { ok: false, error: 'reverseJournal missing' };
     }
-
-    let n = 0;
-    const seen = new Set();
-    for (const j of targets) {
-      if (!j || !j.id || seen.has(j.id)) continue;
-      seen.add(j.id);
+    var n = 0;
+    var seen = {};
+    for (var i = 0; i < targets.length; i++) {
+      var j = targets[i];
+      if (!j || !j.id || seen[j.id]) continue;
+      seen[j.id] = true;
       try {
         ctx.engine.reverseJournal(j, reason);
         n++;

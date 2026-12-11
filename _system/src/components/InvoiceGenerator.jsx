@@ -2380,11 +2380,31 @@ const validateForSave = useCallback(() => {
       toast(`E-Way Bill number required for goods invoices above ₹${ewayThreshold.toLocaleString('en-IN')}`, 'error');
       return;
     }
-    // Credit note must link original invoice
+    // Credit note must link an active Tax Invoice (never cancelled / QUO / PI / DC)
     const invType = (invoiceType || '').toLowerCase();
-    if ((invType.includes('credit') || invType === 'credit-note') && !(details.originalInvoiceNumber || details.againstInvoice || '').trim()) {
-      toast('Credit Note must link to the original invoice number', 'error');
-      return;
+    if ((invType.includes('credit') || invType === 'credit-note')) {
+      const against = String(details.originalInvoiceNumber || details.againstInvoice || details.originalInvoiceRef || '').trim();
+      if (!against) {
+        toast('Credit Note must link to an active Tax Invoice number', 'error');
+        return;
+      }
+      try {
+        const pool = (typeof bills !== 'undefined' && Array.isArray(bills) ? bills : [])
+          .concat(typeof allBills !== 'undefined' && Array.isArray(allBills) ? allBills : []);
+        const parent = pool.find(b => b && (String(b.invoiceNumber || '') === against || String(b.id || '') === against));
+        if (parent) {
+          const pst = String(parent.status || '').toLowerCase();
+          if (pst === 'cancelled' || pst === 'canceled') {
+            toast('Cannot issue Credit Note against cancelled invoice ' + against + '. Select an active Tax Invoice.', 'error');
+            return;
+          }
+          const pt = String(parent.invoiceType || (parent.data && parent.data.invoiceType) || '').toLowerCase();
+          if (pt.includes('quotation') || pt.includes('proforma') || pt.includes('challan') || pt.includes('delivery')) {
+            toast('Credit Note parent must be a Tax Invoice, not ' + pt, 'error');
+            return;
+          }
+        }
+      } catch (e) { /* server still enforces */ }
     }
 
 

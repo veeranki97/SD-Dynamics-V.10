@@ -812,6 +812,74 @@ app.post('/api/bills', (req, res) => {
     }
     bill.docstatus = beforeBill.docstatus != null ? beforeBill.docstatus : 1;
   }
+
+  // Credit note must reference an active (non-cancelled) tax invoice — never a cancelled doc
+  try {
+    const invTypeSave = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
+    const isCnSave = invTypeSave.includes('credit') || String(bill.invoiceNumber || '').toUpperCase().startsWith('CN/');
+    if (isCnSave) {
+      const det = (bill.data && bill.data.details) || bill.details || {};
+      const against = String(
+        det.originalInvoiceNumber || det.originalInvoiceRef || det.againstInvoice ||
+        bill.againstInvoice || bill.originalInvoiceNumber || ''
+      ).trim();
+      if (!against) {
+        return res.status(400).json({
+          error: 'Credit Note must link to an active Tax Invoice (original invoice number required).',
+          code: 'cn-missing-parent',
+        });
+      }
+      const allBills = readAllFromDir('bills') || [];
+      const parent = allBills.find(b =>
+        String(b.invoiceNumber || '') === against || String(b.id || '') === against
+      );
+      if (!parent) {
+        return res.status(400).json({
+          error: 'Credit Note parent invoice not found: ' + against,
+          code: 'cn-parent-not-found',
+          against,
+        });
+      }
+      const pst = String(parent.status || '').toLowerCase();
+      if (pst === 'cancelled' || pst === 'canceled' || parent.deleted || parent.isDeleted) {
+        return res.status(400).json({
+          error: 'Credit Note cannot be issued against a cancelled invoice (' + against + '). Select an active Tax Invoice.',
+          code: 'cn-against-cancelled',
+          against,
+        });
+      }
+      const pType = String(parent.invoiceType || parent.data?.invoiceType || '').toLowerCase();
+      if (pType.includes('quotation') || pType.includes('proforma') || pType.includes('challan') || pType.includes('delivery')) {
+        return res.status(400).json({
+          error: 'Credit Note parent must be a Tax Invoice (not quotation/proforma/challan): ' + against,
+          code: 'cn-parent-not-tax-invoice',
+          against,
+        });
+      }
+      // Settlement hint on parent when CN reduces outstanding / creates credit balance
+      try {
+        const cnTotal = Math.round((Number(bill.totalAmount || bill.data?.totals?.total || 0) || 0) * 100) / 100;
+        const pTotal = Math.round((Number(parent.totalAmount || parent.data?.totals?.total || 0) || 0) * 100) / 100;
+        const pPaid = Math.round((Number(parent.paidAmount || parent.paid || 0) || 0) * 100) / 100;
+        const outstanding = Math.max(0, Math.round((pTotal - pPaid) * 100) / 100);
+        if (cnTotal > 0.009) {
+          parent.cnApplied = Math.round(((Number(parent.cnApplied) || 0) + cnTotal) * 100) / 100;
+          if (cnTotal >= outstanding - 0.009 && outstanding > 0.009) {
+            parent.status = parent.status === 'paid' ? 'paid' : 'credit-adjusted';
+          } else if (pPaid > 0.009 && cnTotal > outstanding + 0.009) {
+            parent.status = 'credit-balance';
+            parent.creditBalance = Math.round((cnTotal - outstanding) * 100) / 100;
+          }
+          parent.updatedAt = new Date().toISOString();
+          const pPath = path.join(DATA_DIR, 'bills', safeFileName(parent.id) + '.json');
+          if (fs.existsSync(pPath)) writeJSON(pPath, parent);
+        }
+      } catch (pe) { console.warn('[cn] parent settlement', pe.message); }
+    }
+  } catch (cne) {
+    console.warn('[cn] parent validate', cne.message);
+  }
+
   // Cancel: keep row, set status cancelled (never delete) + reverse GL sales postings
   const becomingCancelled =
     String(bill.status || '').toLowerCase() === 'cancelled'
@@ -831,8 +899,7 @@ app.post('/api/bills', (req, res) => {
     bill = { ...beforeBill, ...bill, status: 'cancelled', cancelledAt: bill.cancelledAt || new Date().toISOString() };
   }
   writeJSON(filePath, bill);
-  // Reverse sales GL whenever bill is cancelled (idempotent if already reversed).
-  // Covers first-time cancel and re-save of already-cancelled docs still live in GL.
+  // Reverse sales GL for cancelled bills (idempotent). Covers first cancel + re-save of stuck cancelled docs.
   if (String(bill.status || '').toLowerCase() === 'cancelled') {
     try {
       const cancelReason = 'invoice cancelled ' + (bill.invoiceNumber || bill.id || '');
@@ -1404,12 +1471,6 @@ app.post('/api/receipts', (req, res) => {
       bill = bills.find(b =>
         String(b.invoiceNumber || '') === String(invNo) || String(b.id || '') === String(invNo)
       ) || null;
-    }
-    if (bill && String(bill.status || '').toLowerCase() === 'cancelled') {
-      return res.status(400).json({
-        error: 'Cannot post receipt against cancelled invoice ' + (bill.invoiceNumber || invNo),
-        code: 'receipt-against-cancelled',
-      });
     }
     const glR = afterReceiptSaved(glCtx, receipt, bill);
     if (glR && glR.ok && !glR.skipped) {
