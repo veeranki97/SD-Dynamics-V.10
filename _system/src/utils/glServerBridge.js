@@ -24,6 +24,7 @@ import { ensureCoaSeeded, ensureMissingSystemAccounts, COA_SEED } from './coaSee
 import { createGlEngine } from './glPosting.js';
 import {
   linesTaxInvoice,
+  linesCreditNote,
   linesReceipt,
   linesPiToTiAdvance,
   linesExpense,
@@ -201,42 +202,86 @@ export function afterTaxInvoiceSaved(ctx, bill) {
     return { skipped: true, reason: 'non_revenue_doc' };
   }
   if (bill.status === 'cancelled' || bill.cancelled) return { skipped: true, reason: 'cancelled' };
-  // Payment-only updates should not rewrite sales GL — postDocument hash-skip handles
-  // same lines; still require stable sourceId = internal bill.id only.
   const sourceId = String(bill.id || '').trim();
   if (!sourceId) return { skipped: true, reason: 'no_bill_id' };
-  const lines = linesTaxInvoice(bill, meta);
+
+  const invNoStr = String(bill.invoiceNumber || '');
+  const isCreditNote =
+    /credit[-_ ]?note/.test(type) ||
+    invNoStr.toUpperCase().startsWith('CN/');
+  const isDebitNote =
+    /debit[-_ ]?note/.test(type) ||
+    invNoStr.toUpperCase().startsWith('DN/');
+
+  // Fix historical CN posted as tax_invoice (wrong Dr Debtors / Cr Sales).
+  if (isCreditNote && ctx && ctx.engine && typeof ctx.engine.reverseJournal === 'function' && ctx.listJournals) {
+    try {
+      const journals = ctx.listJournals() || [];
+      for (const j of journals) {
+        if (!j || j.isReversed || j.IsReversed || j.isReversal || j.reversesId) continue;
+        if (String(j.sourceId) !== sourceId) continue;
+        if (String(j.sourceType || '') === 'tax_invoice') {
+          try {
+            ctx.engine.reverseJournal(j, 'CN reclass from tax_invoice ' + (invNoStr || sourceId));
+          } catch (e) {
+            console.warn('[gl] CN reverse prior tax_invoice', e.message);
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[gl] CN prior cleanup', e.message);
+    }
+  }
+
+  let lines;
+  let sourceType = 'tax_invoice';
+  let labelPrefix = 'Tax invoice';
+  if (isCreditNote) {
+    lines = linesCreditNote(bill, meta);
+    sourceType = 'credit_note';
+    labelPrefix = 'Credit note';
+  } else if (isDebitNote) {
+    lines = linesTaxInvoice(bill, meta);
+    sourceType = 'debit_note';
+    labelPrefix = 'Debit note';
+  } else {
+    lines = linesTaxInvoice(bill, meta);
+  }
   if (!lines) return { skipped: true };
+
   const invNo = bill.invoiceNumber || bill.id;
-  const party = bill.clientName || bill.data?.client?.name || '';
+  const party = bill.clientName || (bill.data && bill.data.client && bill.data.client.name) || '';
   const woId =
     bill.workOrderId ||
-    bill.data?.workOrderId ||
-    bill.data?.details?.workOrderId ||
+    (bill.data && bill.data.workOrderId) ||
+    (bill.data && bill.data.details && bill.data.details.workOrderId) ||
     null;
   const woNo =
-    bill.data?.details?.workOrderNo ||
-    bill.data?.workOrderNo ||
+    (bill.data && bill.data.details && bill.data.details.workOrderNo) ||
+    (bill.data && bill.data.workOrderNo) ||
     bill.woNumber ||
     bill.workOrderNo ||
     null;
-  // Prefer stable internal id; keep human WO number for project dossier filters
   const wo = woId || woNo || null;
-  const site = bill.site || bill.data?.site || bill.data?.details?.site || null;
+  const site =
+    bill.site ||
+    (bill.data && bill.data.site) ||
+    (bill.data && bill.data.details && bill.data.details.site) ||
+    null;
   return safePost(ctx, {
-    sourceType: 'tax_invoice',
+    sourceType: sourceType,
     sourceId: sourceId,
     refId: invNo,
     refLabel: invNo,
-    date: bill.invoiceDate || bill.data?.details?.invoiceDate || new Date().toISOString().slice(0, 10),
-    narration: 'Tax invoice ' + invNo + (party ? ' — ' + party : '') + (woNo ? ' · WO ' + woNo : ''),
+    date: bill.invoiceDate || (bill.data && bill.data.details && bill.data.details.invoiceDate) || new Date().toISOString().slice(0, 10),
+    narration: labelPrefix + ' ' + invNo + (party ? ' — ' + party : '') + (woNo ? ' · WO ' + woNo : ''),
     workOrderId: wo,
     woNumber: woNo || null,
     workOrderNo: woNo || null,
     site: site,
-    costCenterId: bill.costCenterId || bill.data?.costCenterId || null,
+    costCenterId: bill.costCenterId || (bill.data && bill.data.costCenterId) || null,
     party: party || null,
-    lines,
+    lines: lines,
   });
 }
 
@@ -364,56 +409,59 @@ export function afterVendorPayment(ctx, pay) {
  */
 export function afterBillDeleted(ctx, billId, reason = 'bill deleted') {
   try {
-    if (!ctx?.engine?.engineEnabled?.()) return { skipped: true, reason: 'engine_off' };
+    if (!ctx || !ctx.engine || typeof ctx.engine.engineEnabled !== 'function' || !ctx.engine.engineEnabled()) {
+      return { skipped: true, reason: 'engine_off' };
+    }
     const sid = String(billId || '').trim();
     if (!sid) return { skipped: true, reason: 'no_id' };
-    const journals = ctx.listJournals() || [];
+    const journals = (ctx.listJournals && ctx.listJournals()) || [];
+    const salesTypes = /^(tax_invoice|credit_note|debit_note|sale|sales)$/i;
+    const isActive = (j) =>
+      j &&
+      !j.isReversed &&
+      !j.IsReversed &&
+      !j.reversed &&
+      !j.isReversal &&
+      !j.reversesId &&
+      !j.reversedBy;
+
     const active = journals.filter(
       (j) =>
-        j &&
-        !j.reversedBy &&
-        !j.isReversal &&
-        String(j.sourceType || '') === 'tax_invoice' &&
-        String(j.sourceId) === sid
+        isActive(j) &&
+        salesTypes.test(String(j.sourceType || j.type || '')) &&
+        (String(j.sourceId) === sid || String(j.refId) === sid)
     );
-    if (!active.length) {
-      // also match legacy jnl_inv_* by refId
-      const legacy = journals.filter(
-        (j) =>
-          j &&
-          !j.reversedBy &&
-          !j.isReversal &&
-          (String(j.refId) === sid || String(j.sourceId) === sid) &&
-          String(j.sourceType || j.type || '').match(/tax|invoice|sale/i)
-      );
-      if (!legacy.length) return { skipped: true, reason: 'no_journal' };
-      // Mark reversed via reverse if engine supports
-      let n = 0;
-      for (const j of legacy) {
-        try {
-          if (typeof ctx.engine.reverseJournal === 'function') {
-            ctx.engine.reverseJournal(j, reason);
-            n++;
-          }
-        } catch (e) {
-          console.warn('[gl] reverse legacy', e.message);
-        }
-      }
-      return { ok: true, reversed: n };
+
+    // Also match by human invoice number on narration/refLabel when id differs
+    const byRef = journals.filter(
+      (j) =>
+        isActive(j) &&
+        salesTypes.test(String(j.sourceType || j.type || '')) &&
+        !active.includes(j) &&
+        (String(j.refLabel || '') === sid ||
+          String(j.refId || '') === sid ||
+          (j.narration && String(j.narration).includes(sid)))
+    );
+
+    const targets = active.concat(byRef);
+    if (!targets.length) return { skipped: true, reason: 'no_journal' };
+
+    if (typeof ctx.engine.reverseJournal !== 'function') {
+      console.warn('[gl] reverseJournal not exposed on engine');
+      return { ok: false, error: 'reverseJournal missing' };
     }
+
     let n = 0;
-    for (const j of active) {
+    const seen = new Set();
+    for (const j of targets) {
+      if (!j || !j.id || seen.has(j.id)) continue;
+      seen.add(j.id);
       try {
-        if (typeof ctx.engine.reverseJournal === 'function') {
-          ctx.engine.reverseJournal(j, reason);
-          n++;
-        } else if (typeof ctx.engine.postDocument === 'function') {
-          // fallback: postDocument with empty prior is not enough — use reverseJournal from posting module path
-          console.warn('[gl] reverseJournal not exposed on engine');
-        }
+        ctx.engine.reverseJournal(j, reason);
+        n++;
       } catch (e) {
         console.warn('[gl] reverse', e.message);
-        return { ok: false, error: e.message };
+        return { ok: false, error: e.message, reversed: n };
       }
     }
     return { ok: true, reversed: n };
@@ -421,3 +469,4 @@ export function afterBillDeleted(ctx, billId, reason = 'bill deleted') {
     return { ok: false, error: e.message };
   }
 }
+

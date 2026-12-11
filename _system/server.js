@@ -831,15 +831,25 @@ app.post('/api/bills', (req, res) => {
     bill = { ...beforeBill, ...bill, status: 'cancelled', cancelledAt: bill.cancelledAt || new Date().toISOString() };
   }
   writeJSON(filePath, bill);
-  if (becomingCancelled) {
+  // Reverse sales GL whenever bill is cancelled (idempotent if already reversed).
+  // Covers first-time cancel and re-save of already-cancelled docs still live in GL.
+  if (String(bill.status || '').toLowerCase() === 'cancelled') {
     try {
-      const rev = afterBillDeleted(glCtx, beforeBill.id || bill.id, 'invoice cancelled ' + (bill.invoiceNumber || bill.id || ''));
-      if (rev && rev.ok) {
+      const cancelReason = 'invoice cancelled ' + (bill.invoiceNumber || bill.id || '');
+      const idKey = (beforeBill && beforeBill.id) || bill.id;
+      let rev = afterBillDeleted(glCtx, idKey, cancelReason);
+      if (rev && (rev.skipped || !rev.reversed) && bill.invoiceNumber) {
+        const rev2 = afterBillDeleted(glCtx, bill.invoiceNumber, cancelReason);
+        if (rev2 && rev2.ok && rev2.reversed) rev = rev2;
+      }
+      if (rev && rev.ok && rev.reversed) {
         bill.glStatus = 'reversed';
-        bill.glCancelledAt = new Date().toISOString();
+        bill.glCancelledAt = bill.glCancelledAt || new Date().toISOString();
         try { writeJSON(filePath, bill); } catch { /* */ }
         console.log('[gl] cancelled invoice reversed', bill.invoiceNumber || bill.id, rev);
-      } else if (rev && !rev.skipped) {
+      } else if (rev && rev.skipped) {
+        console.log('[gl] cancel reverse skip', rev.reason, bill.invoiceNumber || bill.id);
+      } else if (rev && rev.ok === false) {
         console.warn('[gl] cancel reverse incomplete', rev);
       }
     } catch (e) {
@@ -1394,6 +1404,12 @@ app.post('/api/receipts', (req, res) => {
       bill = bills.find(b =>
         String(b.invoiceNumber || '') === String(invNo) || String(b.id || '') === String(invNo)
       ) || null;
+    }
+    if (bill && String(bill.status || '').toLowerCase() === 'cancelled') {
+      return res.status(400).json({
+        error: 'Cannot post receipt against cancelled invoice ' + (bill.invoiceNumber || invNo),
+        code: 'receipt-against-cancelled',
+      });
     }
     const glR = afterReceiptSaved(glCtx, receipt, bill);
     if (glR && glR.ok && !glR.skipped) {

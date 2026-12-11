@@ -110,6 +110,20 @@ export function linesTaxInvoice(bill, meta) {
   }));
 }
 
+/**
+ * Credit note: opposite of tax invoice — reduce debtors, sales, and output tax.
+ * GST: CN lowers taxable value and output liability (not a second sale).
+ */
+export function linesCreditNote(bill, meta) {
+  const base = linesTaxInvoice(bill, meta);
+  if (!base || !base.length) return null;
+  return base.map((l) => ({
+    ...l,
+    debit: Number(l.credit) || 0,
+    credit: Number(l.debit) || 0,
+  }));
+}
+
 /** Customer receipt / invoice payment: Dr Bank|Cash · Cr Debtors (no second bank on advance-apply) */
 export function linesReceipt(payment, meta) {
   if (payment?.noBank || payment?.settlement === 'advance-apply' || payment?.mode === 'advance-apply') {
