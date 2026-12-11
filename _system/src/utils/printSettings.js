@@ -2263,12 +2263,25 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     const sigRightX = marginX + boxW - 2;
     let syPos = y + 3.5;
 
-    if (ps.signatureImage && String(ps.signatureImage).startsWith('data:image/')) {
+    // Match invoice vector PDF: profile signature image first, then print-settings image
+    const sigSrc = (safeProfile.signature && String(safeProfile.signature).startsWith('data:image/'))
+      ? safeProfile.signature
+      : (ps.signatureImage && String(ps.signatureImage).startsWith('data:image/') ? ps.signatureImage : '');
+    if (sigSrc) {
       try {
-        const fit = fitImageBox(ps.signatureImage, 25, 8.5);
-        doc.addImage(ps.signatureImage, fit.fmt, sigRightX - fit.w, syPos, fit.w, fit.h);
+        const fit = fitImageBox(sigSrc, 28, 10);
+        doc.addImage(sigSrc, fit.fmt, sigRightX - fit.w, syPos, fit.w, fit.h);
         syPos += fit.h + 1.5;
       } catch { syPos += 2.0; }
+    }
+    const stampSrc = (safeProfile.stamp && String(safeProfile.stamp).startsWith('data:image/'))
+      ? safeProfile.stamp
+      : (ps.stampImage && String(ps.stampImage).startsWith('data:image/') ? ps.stampImage : '');
+    if (stampSrc) {
+      try {
+        const fit = fitImageBox(stampSrc, 18, 18);
+        doc.addImage(stampSrc, fit.fmt, sigRightX - fit.w - 30, y + 2, fit.w, fit.h);
+      } catch { /* optional stamp */ }
     }
 
     doc.setFont(fontFam, 'bold');

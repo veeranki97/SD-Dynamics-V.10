@@ -17,13 +17,12 @@ import ActionMenu from './ActionMenu';
 function getAccentRGB() {
   try {
     const ps = getPrintSettings();
-    if (ps.userColorsEnabled && ps.pdfAccent) {
-      const hex = String(ps.pdfAccent).replace('#', '');
-      if (/^[0-9a-f]{6}$/i.test(hex)) {
-        return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
-      }
+    // Prefer explicit PDF accent; do not require userColorsEnabled (statements follow invoice theme)
+    const hex = String(ps.pdfAccent || ps.accentColor || ps.primaryColor || '').replace('#', '');
+    if (/^[0-9a-f]{6}$/i.test(hex)) {
+      return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
     }
-  } catch { /* ignore — fall through to default */ }
+  } catch { /* ignore */ }
   return [30, 64, 175];
 }
 import ClientModal from './ClientModal';
@@ -427,15 +426,24 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
     const map = new Map();
     for (const [key, cBills] of billsByClient) {
       const money = cBills.filter(isMoneyBill);
-      const total = money.reduce((s, b) => s + (b.totalAmount || 0), 0);
+      const signed = (b) => {
+        const t = String(b.invoiceType || b.data?.invoiceType || '').toLowerCase();
+        const amt = Number(b.totalAmount) || 0;
+        return /credit/.test(t) ? -Math.abs(amt) : amt;
+      };
+      const total = money.reduce((s, b) => s + signed(b), 0);
       const paid = money.reduce((s, b) => {
+        const t = String(b.invoiceType || b.data?.invoiceType || '').toLowerCase();
+        if (/credit/.test(t)) return s; // CN reduces billed, not "paid"
         const fromPayments = (b.payments || []).reduce((ps, p) => ps + (Number(p.amount) || 0), 0);
         if (fromPayments > 0) return s + fromPayments;
         if (typeof b.paidAmount === 'number' && b.paidAmount > 0) return s + b.paidAmount;
         if (b.status === 'paid') return s + (b.totalAmount || 0);
         return s;
       }, 0);
-      map.set(key, { total, paid, unpaid: Math.max(0, total - paid), count: money.length, docCount: cBills.length });
+      // Net AR: positive sales − payments − credit notes (total already signed)
+      const unpaid = Math.max(0, total - paid);
+      map.set(key, { total: Math.max(0, total), paid, unpaid, count: money.length, docCount: cBills.length });
     }
     return map;
   }, [billsByClient]);
@@ -469,7 +477,10 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
     const unpaidBills = [];
     for (const b of getClientBills(clientName)) {
       if (!isMoneyBill(b)) continue;
-      const outstanding = (b.totalAmount || 0) - (b.paidAmount || 0);
+      const typ = String(b.invoiceType || b.data?.invoiceType || '').toLowerCase();
+      // Credit notes reduce AR — never list as positive outstanding on aging
+      if (/credit/.test(typ)) continue;
+      const outstanding = (Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0);
       if (outstanding <= 0.01) continue;
       const ref = b.data?.details?.dueDate || b.invoiceDate;
       const dueDate = ref ? new Date(ref) : today;
@@ -497,17 +508,25 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
       }
       const profile = profileForStatement || {};
       const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-      const marginL = 15, marginR = 195;
-      let y = 20;
-
-      // Header
-      doc.setFontSize(18); doc.setFont('helvetica', 'bold');
-      doc.text('AGING REPORT', marginL, y); y += 8;
-      doc.setFontSize(10); doc.setFont('helvetica', 'normal'); doc.setTextColor(100);
-      doc.text(profile?.businessName || 'Your Business', marginL, y); y += 5;
-      if (profile?.address) { doc.text(profile.address, marginL, y); y += 5; }
-      if (profile?.gstin)   { doc.text(`GSTIN: ${profile.gstin}`, marginL, y); y += 5; }
+      const pageW = 210, pageH = 297, marginL = 14, marginR = 196;
+      const accent = getAccentRGB();
+      let y = 0;
+      doc.setFillColor(...accent);
+      doc.rect(0, 0, pageW, 20, 'F');
+      doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(15);
+      doc.text('AGING REPORT', pageW / 2, 10, { align: 'center' });
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8);
+      doc.text('As of: ' + new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }), pageW / 2, 16, { align: 'center' });
       doc.setTextColor(0);
+      y = 28;
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(10);
+      doc.text(String(profile?.businessName || 'Your Business'), marginL, y); y += 4.5;
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(80);
+      if (profile?.address) { doc.text(String(profile.address).slice(0, 90), marginL, y); y += 4; }
+      if (profile?.gstin) { doc.text('GSTIN: ' + profile.gstin, marginL, y); y += 4; }
+      doc.setFont('helvetica', 'bold'); doc.setTextColor(0);
+      doc.text('Client: ' + clientName, marginR, 28, { align: 'right' });
+      doc.setTextColor(0); y += 4;
       doc.text(`As of: ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}`, marginR, 20, { align: 'right' });
       doc.setFont('helvetica', 'bold');
       doc.text(`Client: ${clientName}`, marginR, 26, { align: 'right' });
@@ -573,6 +592,13 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
       doc.setTextColor(220, 38, 38);
       doc.text(fmt(buckets.total), marginR, y, { align: 'right' });
       doc.setTextColor(0);
+
+      // Page footer
+      doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.25);
+      doc.line(marginL, pageH - 12, marginR, pageH - 12);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(120);
+      doc.text('Computer-generated from SD Dynamics · ' + (profile?.businessName || ''), marginL, pageH - 7);
+      doc.text('Page 1', marginR, pageH - 7, { align: 'right' });
 
       const filename = `Statement-${clientName.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 40)}-${new Date().toISOString().split('T')[0]}.pdf`;
       doc.save(filename);

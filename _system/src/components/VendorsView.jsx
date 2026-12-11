@@ -21,11 +21,10 @@ import { sendMailSmart } from '../utils/openMail';
 function getAccentRGB() {
   try {
     const ps = getPrintSettings();
-    if (ps.userColorsEnabled && ps.pdfAccent) {
-      const hex = String(ps.pdfAccent).replace('#', '');
-      if (/^[0-9a-f]{6}$/i.test(hex)) {
-        return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
-      }
+    // Prefer explicit PDF accent; do not require userColorsEnabled (statements follow invoice theme)
+    const hex = String(ps.pdfAccent || ps.accentColor || ps.primaryColor || '').replace('#', '');
+    if (/^[0-9a-f]{6}$/i.test(hex)) {
+      return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
     }
   } catch { /* ignore */ }
   return [30, 64, 175];
@@ -484,15 +483,29 @@ export default function VendorsView() {
       const noteLines = doc.splitTextToSize(note, tableW);
       doc.text(noteLines, marginL, y);
 
+      y += noteLines.length * 3.8 + 2;
       if ((stats.expenseBilled || 0) > 0.01 && (stats.purchaseBilled || 0) > 0.01) {
-        y += noteLines.length * 3.5 + 3;
-        doc.setTextColor(180, 83, 9);
-        doc.text(
-          `Info: This vendor also has expenses ₹${fmt(stats.expenseBilled)} (paid ₹${fmt(stats.expensePaid || 0)}). Those are separate from purchase payable ₹${fmt(stats.unpaid)}.`,
-          marginL,
-          y
-        );
+        doc.setTextColor(146, 64, 14);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.2);
+        // Helvetica cannot draw ₹ — use Rs. only; wrap to full table width (never one long line)
+        const info = 'Info: This vendor also has expenses ' + fmt(stats.expenseBilled)
+          + ' (paid ' + fmt(stats.expensePaid || 0)
+          + '). Those are separate from purchase payable ' + fmt(stats.unpaid) + '.';
+        const infoLines = doc.splitTextToSize(info, tableW);
+        if (y + infoLines.length * 3.6 > 280) {
+          doc.addPage();
+          y = 20;
+        }
+        doc.text(infoLines, marginL, y);
+        y += infoLines.length * 3.6 + 2;
       }
+      // Footer
+      doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.25);
+      doc.line(marginL, 285, marginR, 285);
+      doc.setFontSize(7); doc.setTextColor(120);
+      doc.text('Computer-generated from SD Dynamics · Payables & Purchases', marginL, 290);
+      doc.text(new Date().toLocaleDateString('en-IN'), marginR, 290, { align: 'right' });
 
       doc.save(`Vendor-Statement-${vendorName.replace(/[^\w]+/g, '-')}.pdf`);
       toast('Vendor Statement downloaded', 'success');
@@ -516,7 +529,16 @@ export default function VendorsView() {
       let y = 20;
 
       doc.setFontSize(16); doc.setFont('helvetica', 'bold');
-      doc.text('VENDOR PAYABLES AGING REPORT', marginL, y); y += 8;
+      doc.setFillColor(...getAccentRGB());
+      doc.rect(0, 0, 210, 18, 'F');
+      doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(14);
+      doc.text('VENDOR PAYABLES AGING', 105, 9, { align: 'center' });
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8);
+      doc.text('As of ' + new Date().toLocaleDateString('en-IN'), 105, 14.5, { align: 'center' });
+      doc.setTextColor(0);
+      y = 26;
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
+      doc.text(String(vendorName || ''), marginL, y); y += 8;
       doc.setFontSize(9); doc.setFont('helvetica', 'normal'); doc.setTextColor(100);
       doc.text(`Vendor: ${vendorName}  ·  As of ${new Date().toLocaleDateString('en-IN')}`, marginL, y);
       y += 8;
