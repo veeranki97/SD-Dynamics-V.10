@@ -4,7 +4,7 @@ import { Users, Search, FileText, ChevronDown, ChevronUp, Trash2, X, MessageCirc
 import HelpButton from './HelpButton';
 import { getAllClients, getAllBills, deleteClient, saveClient, deleteBill, saveBill, getProfile } from '../store';
 import { formatCurrency, INVOICE_TYPES } from '../utils';
-import { getPrintSettings } from '../utils/printSettings';
+import { getPrintSettings, resolveSignatureImage, resolveStampImage, fitPdfImage } from '../utils/printSettings';
 import { openWhatsAppShare } from '../utils/share';
 import { confirmAction } from './ConfirmModal';
 import { toast } from './Toast';
@@ -359,8 +359,42 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
       y = Math.max(y + 15, 260);
       doc.setDrawColor(150); doc.line(marginR - 55, y, marginR - 2, y);
       doc.setFontSize(8); doc.setFont('helvetica', 'normal'); doc.setTextColor(80);
-      doc.text('Authorised Signatory', marginR - 28, y + 4, { align: 'center' });
-      doc.text(profileForStatement?.businessName || '', marginR - 28, y + 8, { align: 'center' });
+      {
+        const ps = getPrintSettings();
+        const sigImg = resolveSignatureImage(profileForStatement, ps);
+        const sigX = marginR - 5;
+        let sy = y;
+        if (sigImg) {
+          try {
+            const fit = fitPdfImage(doc, sigImg, 36, 14);
+            doc.addImage(sigImg, fit.fmt, sigX - fit.w, sy, fit.w, fit.h);
+            sy += fit.h + 2;
+          } catch (e) {
+            console.warn('[Client statement] signature image', e);
+            sy += 2;
+          }
+        } else {
+          // Reserved signature band when no image uploaded
+          doc.setDrawColor(200);
+          doc.setLineWidth(0.2);
+          doc.line(sigX - 40, sy + 10, sigX, sy + 10);
+          sy += 12;
+        }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(15, 23, 42);
+        doc.text(ps.signatureName || 'Authorised Signatory', sigX, sy, { align: 'right' });
+        sy += 4;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.text(profileForStatement?.businessName || '', sigX, sy, { align: 'right' });
+        if (sigImg) {
+          sy += 4;
+          doc.setFontSize(6.5);
+          doc.setTextColor(80);
+          doc.text('Digitally signed · ' + new Date().toLocaleDateString('en-IN'), sigX, sy, { align: 'right' });
+        }
+      }
 
       doc.setFontSize(7.5); doc.setFont('helvetica', 'italic'); doc.setTextColor(120);
       doc.text('Please review and confirm within 7 days. This is a computer-generated statement — no signature required.', pageW / 2, 285, { align: 'center' });
@@ -526,10 +560,7 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
       if (profile?.gstin) { doc.text('GSTIN: ' + profile.gstin, marginL, y); y += 4; }
       doc.setFont('helvetica', 'bold'); doc.setTextColor(0);
       doc.text('Client: ' + clientName, marginR, 28, { align: 'right' });
-      doc.setTextColor(0); y += 4;
-      doc.text(`As of: ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}`, marginR, 20, { align: 'right' });
-      doc.setFont('helvetica', 'bold');
-      doc.text(`Client: ${clientName}`, marginR, 26, { align: 'right' });
+      doc.setTextColor(0); y += 2;
       doc.setFont('helvetica', 'normal');
 
       y += 4;

@@ -2054,6 +2054,51 @@ export async function buildVectorInvoicePdf({
 }
 
 /** Strip control chars / collapse whitespace for jsPDF text. */
+
+/** Resolve signature/stamp data-URL from profile + print settings (invoice + PO + statements). */
+export function resolveSignatureImage(profile, printSettings) {
+  const ps = printSettings || {};
+  const cands = [
+    profile?.signature,
+    profile?.signatureImage,
+    profile?.digitalSignature,
+    ps.signatureImage,
+    ps.signature,
+  ];
+  for (const c of cands) {
+    if (typeof c === 'string' && c.startsWith('data:image/')) return c;
+  }
+  return '';
+}
+
+export function resolveStampImage(profile, printSettings) {
+  const ps = printSettings || {};
+  const cands = [profile?.stamp, profile?.stampImage, ps.stampImage, ps.stamp];
+  for (const c of cands) {
+    if (typeof c === 'string' && c.startsWith('data:image/')) return c;
+  }
+  return '';
+}
+
+/** Fit image into max box; safe for PO/invoice when called with jsPDF doc. */
+export function fitPdfImage(doc, imgSrc, maxW, maxH) {
+  let natW = maxW;
+  let natH = maxH;
+  try {
+    const props = doc.getImageProperties ? doc.getImageProperties(imgSrc) : null;
+    if (props && props.width > 0 && props.height > 0) {
+      natW = props.width;
+      natH = props.height;
+    }
+  } catch { /* use max box */ }
+  const scale = Math.min(maxW / natW, maxH / natH, 1);
+  const w = Math.max(4, natW * scale);
+  const h = Math.max(4, natH * scale);
+  const lower = String(imgSrc).toLowerCase();
+  const fmt = lower.includes('png') || lower.includes('image/png') ? 'PNG' : 'JPEG';
+  return { w, h, fmt };
+}
+
 export function cleanPdfText(value) {
   if (value == null) return '';
   return String(value)
@@ -2263,25 +2308,26 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     const sigRightX = marginX + boxW - 2;
     let syPos = y + 3.5;
 
-    // Match invoice vector PDF: profile signature image first, then print-settings image
-    const sigSrc = (safeProfile.signature && String(safeProfile.signature).startsWith('data:image/'))
-      ? safeProfile.signature
-      : (ps.signatureImage && String(ps.signatureImage).startsWith('data:image/') ? ps.signatureImage : '');
+    // Module-level helpers (fitImageBox inside invoice builder is NOT in scope here)
+    const sigSrc = resolveSignatureImage(safeProfile, ps);
     if (sigSrc) {
       try {
-        const fit = fitImageBox(sigSrc, 28, 10);
+        const fit = fitPdfImage(doc, sigSrc, 32, 12);
         doc.addImage(sigSrc, fit.fmt, sigRightX - fit.w, syPos, fit.w, fit.h);
         syPos += fit.h + 1.5;
-      } catch { syPos += 2.0; }
+      } catch (e) {
+        console.warn('[PO PDF] signature image failed', e);
+        syPos += 2.0;
+      }
     }
-    const stampSrc = (safeProfile.stamp && String(safeProfile.stamp).startsWith('data:image/'))
-      ? safeProfile.stamp
-      : (ps.stampImage && String(ps.stampImage).startsWith('data:image/') ? ps.stampImage : '');
+    const stampSrc = resolveStampImage(safeProfile, ps);
     if (stampSrc) {
       try {
-        const fit = fitImageBox(stampSrc, 18, 18);
-        doc.addImage(stampSrc, fit.fmt, sigRightX - fit.w - 30, y + 2, fit.w, fit.h);
-      } catch { /* optional stamp */ }
+        const fit = fitPdfImage(doc, stampSrc, 18, 18);
+        doc.addImage(stampSrc, fit.fmt, Math.max(marginX, sigRightX - fit.w - 32), y + 1, fit.w, fit.h);
+      } catch (e) {
+        console.warn('[PO PDF] stamp image failed', e);
+      }
     }
 
     doc.setFont(fontFam, 'bold');
