@@ -1,81 +1,141 @@
 <div align="center">
 
-# SD Dynamics V.10 — GST Billing & Business ERP
+# SD Dynamics V.10
 
-### Offline-first invoicing · work orders · ledgers · HRMS — on your computer
+### Open-source GST billing, project operations, accounting, and HRMS for Indian businesses
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE.txt)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)](#install)
-[![Latest release](https://img.shields.io/github/v/release/veeranki97/SD-Dynamics-V.10?label=Latest&color=orange)](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest)
-[![GitHub Stars](https://img.shields.io/github/stars/veeranki97/SD-Dynamics-V.10?style=social)](https://github.com/veeranki97/SD-Dynamics-V.10)
+**Offline-first · Local data · MIT licensed · Built for real-world service and project teams**
 
-**Create GST-compliant invoices, run projects with Work Orders & Purchase Orders, keep books (GL, Cash Book, Trial Balance), and manage payroll & labour registers — without a mandatory cloud account.**
+[![License: MIT](https://img.shields.io/badge/License-MIT-16a34a?style=flat-square)](LICENSE.txt)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2563eb?style=flat-square)](#installation)
+[![Latest release](https://img.shields.io/github/v/release/veeranki97/SD-Dynamics-V.10?label=latest%20release&color=f97316&style=flat-square)](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest)
+[![Stars](https://img.shields.io/github/stars/veeranki97/SD-Dynamics-V.10?style=flat-square&color=eab308)](https://github.com/veeranki97/SD-Dynamics-V.10)
+[![Issues](https://img.shields.io/github/issues/veeranki97/SD-Dynamics-V.10?style=flat-square&color=8b5cf6)](https://github.com/veeranki97/SD-Dynamics-V.10/issues)
 
-**Runs on your PC. Data stays local. MIT open source.**
+<br />
 
-<a href="https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest/download/SD-Dynamics-V.10.zip"><img src="https://img.shields.io/github/v/release/veeranki97/SD-Dynamics-V.10?style=for-the-badge&label=%E2%AC%87%EF%B8%8F%20Download&color=16a34a&labelColor=15803d" alt="Download the latest version" height="44"></a>
+<a href="https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest/download/SD-Dynamics-V.10.zip"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20Download%20latest%20release-16a34a?style=for-the-badge&labelColor=15803d" alt="Download the latest release" /></a>
 &nbsp;
-<a href="https://github.com/veeranki97/SD-Dynamics-V.10/releases"><img src="https://img.shields.io/badge/📦%20All%20releases-1e293b?style=for-the-badge" alt="All releases" height="44"></a>
+<a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/%F0%9F%A4%9D%20Contribute-2563eb?style=for-the-badge&labelColor=1d4ed8" alt="Contribute to the project" /></a>
+&nbsp;
+<a href="https://github.com/veeranki97/SD-Dynamics-V.10/issues"><img src="https://img.shields.io/badge/%F0%9F%92%AC%20Share%20an%20idea-7c3aed?style=for-the-badge&labelColor=6d28d9" alt="Share an idea" /></a>
 
-<sub>Windows · extract ZIP · open **SD Dynamics - WINDOWS.hta** · or one-line PowerShell install below</sub>
+<br />
+<br />
+
+> Create GST-compliant invoices, manage work orders and purchase orders, keep books, and run payroll and labour registers — without a mandatory cloud account.
 
 </div>
 
 ---
 
-## Latest release — v2.5.3
+## Contents
 
-| Area | What shipped |
-|------|----------------|
-| **HRMS** | Leave requests (CL / SL / EL) with approve / reject and balance updates |
-| **Payroll** | Overtime hours on attendance → OT pay in payroll & wage register |
-| **Registers** | Excel-compatible Form T, XVII, XXII, XX, XXI, XXIII, XIII (site filter + statutory headers; some sheets nil until data is captured) |
-| **Cash Book** | Summary cards, search, in/out filters, clearer Bank Ledger & Day Book |
-| **Invoices** | Drag-to-reorder lines, amount-in-words by currency, estimated gross margin when cost is set |
-| **Ops** | Ariba SES follow-up tasks from invoice actions |
-| **Fixes** | HRMS layout/reports, product matching, WO → invoice client/state handling |
-
-Full notes: [v2.5.3 release](https://github.com/veeranki97/SD-Dynamics-V.10/releases/tag/v2.5.3) · [CHANGELOG.md](CHANGELOG.md)
-
----
+- [Why SD Dynamics?](#why-sd-dynamics)
+- [What you can do](#what-you-can-do)
+- [Latest release](#latest-release)
+- [Installation](#installation)
+- [Data and security](#data-and-security)
+- [Documentation](#documentation)
+- [Tech stack](#tech-stack)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
 
 ## Why SD Dynamics?
 
-Most GST apps stop at invoices. Contracting, O&M, and site work need **job cost, advances, ledgers, and labour compliance** in one local tool.
+Many billing tools stop at invoices. Service, contracting, O&M, and multi-site businesses also need job costing, advances, ledgers, payroll, and labour compliance in one dependable workspace.
+
+SD Dynamics is designed to keep that workflow together while remaining local-first and transparent:
 
 | | SD Dynamics | Typical billing-only apps |
-|--|-------------|---------------------------|
-| GST invoices + GSTR exports | ✅ | ✅ |
-| Work Orders + budget / PI → Tax Invoice | ✅ | ❌ / limited |
-| Purchase Orders & subcontract tracking | ✅ | ❌ / limited |
-| Chart of Accounts + GL posting spine | ✅ | Basic or none |
-| Cash Book from bank/cash journals | ✅ | Varies |
-| HRMS · attendance · PF/ESI · payslips · ECR/ESIC · labour registers | ✅ | ❌ |
-| Offline-first, no forced cloud | ✅ | Often cloud-only |
-| Price | **Free (MIT)** | Subscription / license |
+| --- | :---: | :---: |
+| GST invoices and GSTR exports | ✅ | ✅ |
+| Work Orders, budgets, and PI → Tax Invoice | ✅ | ❌ / limited |
+| Purchase Orders and subcontract tracking | ✅ | ❌ / limited |
+| Chart of Accounts and General Ledger | ✅ | Basic or none |
+| Cash Book from bank and cash journals | ✅ | Varies |
+| HRMS, attendance, PF/ESI, payslips, and registers | ✅ | ❌ |
+| Offline-first, no forced cloud account | ✅ | Often cloud-only |
+| License cost | **Free (MIT)** | Subscription / license |
 
-Built for **service & project businesses** (solar O&M, civil, facilities, multi-site contractors) who still need clean GST documents for clients and CAs.
+**Built for:** solar O&M, civil and facilities contractors, engineering teams, and other Indian SMEs that need clean GST documents and practical operational control.
 
----
+## What you can do
 
-## Install
+### 🧾 Invoices and GST
 
-### Windows — one command (recommended)
+- Tax Invoice, Proforma / Estimate, Bill of Supply, Credit Note, and Delivery Challan
+- CGST + SGST or IGST, mixed tax rates, discounts, round-off, and multi-currency
+- Branded PDF templates, UPI QR, amount in words, and print-ready layouts
+- GSTR-1 / GSTR-3B style exports, GSTR-2B import and matching helpers
+- E-way bill JSON and TDS / TCS reporting fields
+
+> SD Dynamics prepares calculations and export files. Review them with your CA before filing on the GST portal.
+
+### 🏗️ Projects and operations
+
+- Work Orders with budgets, invoice links, advance handling, and PI → Tax Invoice conversion
+- Purchase Orders, vendor tracking, print/PDF output, and job links
+- Clients, vendors, products, purchases, expenses, receipts, and payments
+- Sites and cost centres where configured
+- Tasks and SES follow-ups for operational chasing
+
+### 📚 Books and cash
+
+- Indian SME-oriented Chart of Accounts
+- General Ledger posting paths for invoices, receipts, expenses, and more
+- Trial Balance, P&L, and Balance Sheet style views
+- Cash Book and Day Book from bank and cash journal lines
+- Period lock and backup discipline for month-end
+
+### 👥 HRMS and statutory workflows
+
+- Employees, attendance, payroll, payslips, PF / ESI, and overtime
+- CL / SL / EL leave requests, approvals, and balance updates
+- EPFO ECR, ESIC, attendance, and wage exports
+- Excel-compatible labour registers: Form T, XVII, XXII, XX, XXI, XXIII, and XIII
+
+### 💾 Local-first storage
+
+- SQLite primary store with JSON mirror / migration support
+- Local backup, restore, and trash recovery window
+- PWA shell for offline use after installation
+- Optional integrations enabled only when you choose them
+
+## Latest release
+
+### v2.5.3
+
+| Area | Highlights |
+| --- | --- |
+| **HRMS** | Leave requests with approve/reject flows and balance updates |
+| **Payroll** | Overtime from attendance flowing into payroll and wage registers |
+| **Registers** | Excel-compatible statutory forms with site filters and headers |
+| **Cash Book** | Summary cards, search, in/out filters, Bank Ledger, and Day Book improvements |
+| **Invoices** | Drag-to-reorder lines, currency-aware amount in words, and gross-margin estimates |
+| **Operations** | Ariba SES follow-up tasks from invoice actions |
+| **Fixes** | HRMS layouts/reports, product matching, and WO → invoice client/state handling |
+
+See the [full v2.5.3 release notes](https://github.com/veeranki97/SD-Dynamics-V.10/releases/tag/v2.5.3) or [CHANGELOG.md](CHANGELOG.md).
+
+## Installation
+
+### Windows — one command
 
 ```powershell
 irm https://raw.githubusercontent.com/veeranki97/SD-Dynamics-V.10/main/install.ps1 | iex
 ```
 
-No admin rights required. Installs under your local programs folder and creates a Desktop shortcut.
+No administrator rights are required. The installer uses your local programs folder and creates a Desktop shortcut.
 
-### Windows — ZIP + launcher
+### Windows — ZIP launcher
 
-1. Download [**SD-Dynamics-V.10.zip**](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest/download/SD-Dynamics-V.10.zip)
-2. **Right-click → Extract All** (do not run from inside the ZIP)
-3. Open the extracted folder → double-click **`SD Dynamics - WINDOWS.hta`**
-4. Follow **Install** / **Open App** (see `READ ME FIRST.txt` if present)
+1. Download the [latest Windows ZIP](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest/download/SD-Dynamics-V.10.zip).
+2. **Right-click → Extract All** — do not run the app from inside the ZIP.
+3. Open the extracted folder and launch **`SD Dynamics - WINDOWS.hta`**.
+4. Choose **Install** or **Open App**. Check `READ ME FIRST.txt` if included.
 
-Default app URL: **http://localhost:47371** (port may change if busy; see `data/port.txt`).
+The default local URL is **http://localhost:47371**. If that port is busy, see `data/port.txt`.
 
 ### From source
 
@@ -86,124 +146,71 @@ npm install
 npm start
 ```
 
-Use the project’s package scripts for production build when packaging a release.
+Use the project package scripts for a production build when packaging a release.
 
----
-
-## Core features
-
-### Invoices & GST
-
-- **Types:** Tax Invoice, Proforma / Estimate, Bill of Supply, Credit Note, Delivery Challan  
-- **Tax:** CGST+SGST or IGST, mixed rates, discounts, round-off, multi-currency  
-- **PDF:** Configurable templates (including Tally-style / boxed layouts where enabled), UPI QR, branding, amount in words  
-- **Returns:** GSTR-1 / GSTR-3B style exports, GSTR-2B import & match helpers, e-way bill JSON (NIC-oriented)  
-- **TDS / TCS** fields and reporting hooks  
-
-> SD Dynamics prepares calculations and files. **You** (or your CA) review and file on the GST portal.
-
-### Projects & operations
-
-- **Work Orders** — link invoices, track budget, convert PI → Tax Invoice with advance handling  
-- **Purchase Orders** — vendor POs, print/PDF, link to jobs  
-- **Clients, vendors, products, purchases, expenses, receipts & payments**  
-- **Sites / cost centres** on documents where configured  
-- **Tasks / SES follow-ups** for operational chasing  
-
-### Books & cash
-
-- **Chart of Accounts** (Indian SME-oriented seed)  
-- **General Ledger** with document posting path (tax invoice, receipt, expense, etc.)  
-- **Trial Balance, P&L, Balance Sheet** style views  
-- **Cash Book / Day Book** from bank & cash journal lines  
-- **Period lock** and backup discipline for month-end  
-
-### HRMS & statutory
-
-- Employees, **attendance** grid, **payroll**, PF / ESI, **payslips**  
-- **Overtime** on attendance → payroll  
-- **Leave** (CL / SL / EL) request & approval  
-- **EPFO ECR**, **ESIC**, attendance & wage exports  
-- **Labour registers** (Form T, XVII, XXII, XX, XXI, XXIII, XIII) — Excel-compatible; review before filing  
-
-### Storage, backup, offline
-
-- **SQLite** primary store with JSON mirror / migration support  
-- Local **backup / restore**, trash recovery window  
-- **PWA** shell for offline use after install  
-- Optional integrations (e.g. Drive) only when you enable them  
-
----
-
-## Data & security
+## Data and security
 
 | Topic | Practice |
-|-------|----------|
-| **Where data lives** | Application data directory (SQLite + mirrored files under `_system/data` as configured) |
-| **Cloud** | Not required. Exports and optional backups are under your control |
-| **PIN / app lock** | Screen lock only — **not** full disk encryption of books |
-| **Network** | Server is intended for local use; do not expose to the public internet without auth |
-| **Updates** | Prefer release ZIPs / installer; keep backups before major upgrades |
+| --- | --- |
+| **Storage** | Application data directory with SQLite and mirrored files under `_system/data` as configured |
+| **Cloud** | Not required; exports and optional backups remain under your control |
+| **PIN / app lock** | Screen lock only — not full-disk encryption |
+| **Network** | Intended for local use; do not expose it publicly without authentication |
+| **Updates** | Prefer release ZIPs / installer and back up before major upgrades |
 
-Vulnerability reports: see [SECURITY.md](SECURITY.md) (prefer private disclosure over public issues).
-
----
+For vulnerability reports, see [SECURITY.md](SECURITY.md). Private disclosure is preferred.
 
 ## Documentation
 
-| Doc | Path |
-|-----|------|
-| Changelog | [CHANGELOG.md](CHANGELOG.md) |
-| In-app User Guide | Sidebar → **User Guide** (content: `_system/src/userGuideContent.js`) |
-| Docs index | [`_system/docs/`](_system/docs/) |
-| Issues / ideas | [GitHub Issues](https://github.com/veeranki97/SD-Dynamics-V.10/issues) |
-
----
+- [Contributor guide](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
+- [Security policy](SECURITY.md)
+- [In-app User Guide](https://github.com/veeranki97/SD-Dynamics-V.10/tree/main/_system/docs)
+- [Issues and feature ideas](https://github.com/veeranki97/SD-Dynamics-V.10/issues)
 
 ## Tech stack
 
-| Layer | Stack |
-|-------|--------|
+| Layer | Technology |
+| --- | --- |
 | UI | React, Vite |
 | API | Node.js, Express |
-| DB | better-sqlite3 (+ JSON dual-write paths) |
-| PDF | jsPDF, html2canvas (and print pipelines) |
+| Database | better-sqlite3 with JSON dual-write paths |
+| Documents | jsPDF, html2canvas, and print pipelines |
 | Offline | PWA service worker |
 
----
+## Roadmap
 
-## Roadmap (product direction)
+Priority themes — not promised delivery dates:
 
-Not a promise of dates — priority themes:
-
-1. **Books reliability** — one clean GL post per payment/invoice; Cash Book always matches Bank  
-2. **GST accuracy** — Table 6 / ITC set-off, 2B match, export JSON quality  
-3. **Job cost** — WO dossier (billed vs PO vs cost vs margin)  
-4. **HRMS depth** — registers filled from real attendance/payroll, not placeholders  
-5. **Privacy UX** — clearer offline / “what uses the network” controls (inspired by modern local-first billing apps)  
-
----
+1. **Books reliability:** one clean GL post per payment/invoice; Cash Book always matches Bank.
+2. **GST accuracy:** Table 6 / ITC set-off, 2B matching, and higher-quality export JSON.
+3. **Job costing:** WO dossier covering billed vs PO vs cost vs margin.
+4. **HRMS depth:** registers filled from real attendance and payroll data.
+5. **Privacy UX:** clearer offline and network-use controls.
 
 ## Contributing
 
-1. Fork → feature branch  
-2. Keep changes **surgical** (do not strip WO / GL / HRMS)  
-3. Test invoice save, payment → cash book, and `npm run build` where applicable  
-4. Open a PR with a short test checklist  
+Contributions are welcome — especially improvements that make accounting, GST, HRMS, and project workflows safer and easier for small businesses.
 
----
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md).
+2. Fork the repository and create a focused feature branch.
+3. Keep changes surgical; preserve the Work Order, GL, and HRMS workflows.
+4. Test invoice save, payment → Cash Book, and `npm run build` where applicable.
+5. Open a pull request with a concise summary and test checklist.
+
+Have an idea but not ready to code? [Open an issue](https://github.com/veeranki97/SD-Dynamics-V.10/issues) with the problem, proposed outcome, and any screenshots or examples.
 
 ## License
 
 [MIT License](LICENSE.txt) — use, modify, and distribute freely.
 
----
-
 <div align="center">
 
-### Ready to run projects and books on one local app?
+---
 
-[**⬇ Download latest release**](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest) · [**⭐ Star on GitHub**](https://github.com/veeranki97/SD-Dynamics-V.10) · [**Report an issue**](https://github.com/veeranki97/SD-Dynamics-V.10/issues)
+### Help build a better local-first business platform
+
+[⬇️ Download](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest) · [⭐ Star the repository](https://github.com/veeranki97/SD-Dynamics-V.10) · [🤝 Contribute](CONTRIBUTING.md) · [💬 Open an issue](https://github.com/veeranki97/SD-Dynamics-V.10/issues)
 
 **SD Dynamics V.10** · GST + Work Orders + Ledgers + HRMS · Made for Indian SMEs
 
