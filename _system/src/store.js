@@ -7,7 +7,13 @@ const API = '/api';
 
 export async function apiFetch(url, options = {}) {
   let sessionToken = '';
-  try { sessionToken = sessionStorage.getItem('sd_session_token') || ''; } catch (_) {}
+  let activeProfId = '';
+  let activeProfGstin = '';
+  try {
+    sessionToken = sessionStorage.getItem('sd_session_token') || '';
+    activeProfId = sessionStorage.getItem('sd_active_profile_id') || '';
+    activeProfGstin = sessionStorage.getItem('sd_active_profile_gstin') || '';
+  } catch (_) {}
   const headers = {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
@@ -16,8 +22,11 @@ export async function apiFetch(url, options = {}) {
     headers['Authorization'] = 'Bearer ' + sessionToken;
     headers['X-SD-Session'] = sessionToken;
   }
+  if (activeProfId) headers['X-Company-Profile-Id'] = activeProfId;
+  if (activeProfGstin) headers['X-Company-Gstin'] = activeProfGstin;
   const res = await fetch(url, {
     credentials: 'same-origin',
+    cache: 'no-store',
     ...options,
     headers,
   });
@@ -277,11 +286,26 @@ export const purgeTrashedBill = async (id) => apiFetch(`${API}/trash/${encodeURI
 
 // ---- Profile ----
 export const saveProfile = async (profile) => {
-  return apiFetch(`${API}/profile`, { method: 'POST', body: JSON.stringify(profile) });
+  const res = await apiFetch(`${API}/profile`, { method: 'POST', body: JSON.stringify(profile) });
+  try {
+    const pid = String(profile?.profileId || (profile?.id && profile.id !== 'active_profile' ? profile.id : '') || '').trim();
+    const gst = String(profile?.gstin || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (pid) sessionStorage.setItem('sd_active_profile_id', pid);
+    if (gst) sessionStorage.setItem('sd_active_profile_gstin', gst);
+    else sessionStorage.removeItem('sd_active_profile_gstin');
+  } catch { /* ignore */ }
+  return res;
 };
 
 export const getProfile = async () => {
-  return apiFetch(`${API}/profile`);
+  const p = await apiFetch(`${API}/profile`);
+  try {
+    const pid = String(p?.profileId || (p?.id && p.id !== 'active_profile' ? p.id : '') || '').trim();
+    const gst = String(p?.gstin || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (pid) sessionStorage.setItem('sd_active_profile_id', pid);
+    if (gst) sessionStorage.setItem('sd_active_profile_gstin', gst);
+  } catch { /* ignore */ }
+  return p;
 };
 
 // ---- Saved Clients ----

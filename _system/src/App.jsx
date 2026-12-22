@@ -390,10 +390,23 @@ function App() {
   const handleSwitchProfile = async (bp) => {
     setShowProfileMenu(false);
     const loaded = { ...bp };
+    const nextId = String(loaded.profileId || (loaded.id && loaded.id !== 'active_profile' ? loaded.id : '') || '').trim();
+    const nextGstin = String(loaded.gstin || '').trim().toUpperCase().replace(/\s+/g, '');
+    try {
+      if (nextId) sessionStorage.setItem('sd_active_profile_id', nextId);
+      else sessionStorage.removeItem('sd_active_profile_id');
+      if (nextGstin) sessionStorage.setItem('sd_active_profile_gstin', nextGstin);
+      else sessionStorage.removeItem('sd_active_profile_gstin');
+    } catch { /* ignore */ }
+    // Purge Workbox API cache so stale data from previous company is never served
+    try {
+      if (typeof caches !== 'undefined') await caches.delete('api-cache');
+    } catch { /* ignore */ }
     await saveProfile(loaded);
     const nextProf = await getProfile().catch(() => loaded);
     setProfile(nextProf || loaded);
     refreshProfiles();
+    toast.success(`Switched to ${loaded.businessName || 'company'}`);
   };
 
   const toggleNavGroup = (g) => {

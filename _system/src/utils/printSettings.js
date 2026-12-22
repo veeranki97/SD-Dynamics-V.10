@@ -835,14 +835,11 @@ export async function buildVectorInvoicePdf({
   const grandTotal = Number(totals.total) || 0;
   const netReceivable = Number(totals.netReceivable) || grandTotal;
 
-  // Ordered strictly as: Round Off -> GST (CGST+SGST or IGST) -> Cess -> TCS -> Invoice Discount
+  // Ordered strictly as Indian GST standard (TallyPrime / Zoho Books):
+  // GST (CGST+SGST/UTGST or IGST) -> Cess -> TCS -> Invoice Discount -> Round Off (right before Grand Total)
   const distinctRates = [...new Set(validItems.map(it => Number(it.taxPercent) || 0).filter(r => r > 0))];
   const singleRate = distinctRates.length === 1 ? distinctRates[0] : null;
   const taxRowsList = [];
-  if (!isDeliveryChallan && (showRoundOff || Math.abs(roundOff) >= 0.005)) {
-    const rSign = roundOff < -0.004 ? '-' : (roundOff > 0.004 ? '+' : '');
-    taxRowsList.push(['Round Off', `${rSign}${curSym} ${fmtAmt(Math.abs(roundOff))}`]);
-  }
   if (showGST && !isDeliveryChallan) {
     if (isIndia && isInterstate) {
       taxRowsList.push([`IGST${singleRate != null ? ` (${singleRate}%)` : ''}`, fmtAmt(igst)]);
@@ -858,6 +855,10 @@ export async function buildVectorInvoicePdf({
   if (cess > 0 && !isDeliveryChallan) taxRowsList.push(['GST Cess', fmtAmt(cess)]);
   if (tcsAmount > 0 && !isDeliveryChallan) taxRowsList.push([`TCS${invoiceOptions.tcsSection ? ` (${invoiceOptions.tcsSection} @${invoiceOptions.tcsRate || 0}%)` : ''}`, fmtAmt(tcsAmount)]);
   if (invoiceDiscountAmt > 0 && !isDeliveryChallan) taxRowsList.push(['Less : Discount on total', `- ${fmtAmt(invoiceDiscountAmt)}`]);
+  if (!isDeliveryChallan && (showRoundOff || Math.abs(roundOff) >= 0.005)) {
+    const rSign = roundOff < -0.004 ? '-' : (roundOff > 0.004 ? '+' : '');
+    taxRowsList.push(['Round Off', `${rSign}${curSym} ${fmtAmt(Math.abs(roundOff))}`]);
+  }
 
   const upiId = acct.upiId || profile.upiId || '';
   const paidForQr = Number(invoiceOptions?.paidAmount ?? invoiceOptions?.billPaidAmount ?? 0) || 0;

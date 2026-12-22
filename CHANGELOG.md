@@ -6,6 +6,25 @@ Notable changes to SD Dynamics are documented here. Versions follow [Semantic Ve
 
 ---
 
+## [v2.5.9] — 2026-12-22
+
+In-app 1-click GitHub Release updater + production UI, isolation, and PDF fixes.
+
+### Added
+
+- **1-Click In-App Auto-Updater (`update-windows.ps1`):** Downloads `SD-Dynamics-vX.X.X-update.zip` from GitHub Releases, backs up `data/` to `Documents\SDDynamics Backups\`, stops the running server cleanly, applies updated code + pre-built `dist/` (never touching `data/` or unchanged `node_modules/`), and automatically restarts `SD-Dynamics.exe`.
+- **Accessibility & UI Toggles (`AppearancePanel.jsx`):** High contrast, Bigger buttons & spacing, Reduce motion, and Always show focus ring.
+
+### Fixed
+
+- **Invoices `⋮` ActionMenu Clipping & Scroll:** Scrolling inside the menu no longer closes it; smart viewport positioning opens below or above based on available space with `maxHeight` and `Esc` support.
+- **Invoices Horizontal Scrollbar:** Constrained `.invoice-list-scroll` (`max(280px, calc(100vh - 340px))`) so both scrollbars remain visible immediately.
+- **Double Headers Eliminated:** Removed duplicate header banners in `Reports → Analytics` and `Financial Books → Cash & Bank` while preserving inline CSV/PDF exports.
+- **Hardened Company Isolation:** Added `X-Company-Profile-Id` / `X-Company-Gstin` request headers, disabled stale fetch cache (`cache: 'no-store'`), clears Workbox `api-cache` on company switch, and safely maps legacy `active_profile`-tagged journals by GSTIN / primary company.
+- **Round Off Order in Invoice PDFs:** Moved `Round Off` after GST / Cess / TCS / Invoice Discount (right before Grand Total, matching TallyPrime & Zoho Books).
+
+---
+
 ## [v2.5.8] — 2026-12-22
 
 Major ERP, accounting integrity, HRMS, macOS UI, performance, and Windows installer release covering all changes since `v2.5.5`.

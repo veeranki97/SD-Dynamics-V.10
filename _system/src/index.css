@@ -5651,3 +5651,20 @@ textarea.form-input:focus {
   height: 100%;
   margin-bottom: 0 !important;
 }
+
+/* --- Accessibility toggles (upstream-inspired) --- */
+[data-high-contrast="1"] {
+  filter: contrast(1.08);
+}
+[data-big-targets="1"] .btn {
+  min-height: 40px !important;
+  padding: 0.55rem 1rem !important;
+}
+[data-reduce-motion="1"] *, [data-reduce-motion="1"] *::before, [data-reduce-motion="1"] *::after {
+  animation-duration: 0.001ms !important;
+  transition-duration: 0.001ms !important;
+}
+[data-focus-ring="1"] :focus-visible {
+  outline: 2.5px solid var(--primary, #2563eb) !important;
+  outline-offset: 2px !important;
+}

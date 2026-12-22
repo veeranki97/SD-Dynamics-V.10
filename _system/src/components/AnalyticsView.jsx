@@ -143,7 +143,7 @@ function HorizontalBarList({ rows, emptyText, accent = '#2563eb', money }) {
   );
 }
 
-export default function AnalyticsView() {
+export default function AnalyticsView({ embedded = false } = {}) {
   const nowFy = fyBounds();
   const [fy, setFy] = useState(nowFy.label);
   const [from, setFrom] = useState(nowFy.from);
@@ -713,16 +713,18 @@ export default function AnalyticsView() {
   }
 
   return (
-    <div className="page">
-      <PageHeader
-        icon={<BarChart3 size={20} />}
-        title="Analytics"
-        subtitle="Service and supply billing, collections, GST, and cost performance."
-      >
-        <button type="button" className="btn btn-secondary btn-sm" onClick={exportCsv}>
-          <Download size={14} /> Export CSV
-        </button>
-      </PageHeader>
+    <div className={embedded ? '' : 'page'}>
+      {!embedded && (
+        <PageHeader
+          icon={<BarChart3 size={20} />}
+          title="Analytics"
+          subtitle="Service and supply billing, collections, GST, and cost performance."
+        >
+          <button type="button" className="btn btn-secondary btn-sm" onClick={exportCsv}>
+            <Download size={14} /> Export CSV
+          </button>
+        </PageHeader>
+      )}
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 14, alignItems: 'flex-end' }}>
         <div>
@@ -763,6 +765,11 @@ export default function AnalyticsView() {
         <button type="button" className="btn btn-secondary" onClick={resetFilters}>
           <RotateCcw size={14} /> Reset
         </button>
+        {embedded && (
+          <button type="button" className="btn btn-secondary" onClick={exportCsv} style={{ marginLeft: 'auto' }}>
+            <Download size={14} /> Export CSV
+          </button>
+        )}
       </div>
 
       <div

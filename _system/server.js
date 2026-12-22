@@ -633,8 +633,14 @@ registerGlMetaRoutes(app, glCtx);
 const normCoGstin = (v) => String(v || '').trim().toUpperCase().replace(/\s+/g, '');
 const normCoName = (v) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
 
-function getActiveCompanyProfile() {
+function getActiveCompanyProfile(req) {
   try {
+    const hdrId = req ? String(req.headers?.['x-company-profile-id'] || '').trim() : '';
+    if (hdrId && hdrId !== 'active_profile') {
+      const profiles = readAllFromDir('profiles') || [];
+      const hit = profiles.find((pr) => pr && String(pr.id || pr.profileId || '').trim() === hdrId);
+      if (hit) return { ...hit, id: hdrId, profileId: hdrId };
+    }
     const p = readJSON(path.join(DATA_DIR, 'profile.json'), {}) || {};
     const realId = String(p.profileId || p.activeProfileId || (p.id !== 'active_profile' ? p.id : '') || '').trim();
     return realId ? { ...p, id: realId, profileId: realId } : { ...p };
@@ -708,27 +714,29 @@ function getRecordCompanyTags(rec) {
 
 function recordBelongsToActiveCompany(rec, req) {
   if (req && (req.query?.allProfiles === '1' || req.query?.allProfiles === 'true')) return true;
-  const active = getActiveCompanyProfile();
+  const active = getActiveCompanyProfile(req);
   const activeId = String(active.id || active.profileId || '').trim();
   const activeGstin = normCoGstin(active.gstin);
   const activeName = normCoName(active.businessName);
   if (!activeId && !activeGstin && !activeName) return true;
 
   const tags = getRecordCompanyTags(rec);
-  const hasAnyTag = !!(tags.id || tags.gstin || tags.name);
+  // Treat legacy buggy tag "active_profile" as untagged so it matches by GSTIN or primary company only
+  const recId = tags.id === 'active_profile' ? '' : tags.id;
+  const hasAnyTag = !!(recId || tags.gstin || tags.name);
   if (!hasAnyTag) {
     // Legacy untagged records belong strictly to the primary company only.
     return isPrimaryCompanyProfile(active);
   }
-  if (activeId && tags.id) return activeId === tags.id;
+  if (activeId && recId) return activeId === recId;
   if (activeGstin && tags.gstin) return activeGstin === tags.gstin;
   if (activeName && tags.name) return activeName === tags.name;
   return false;
 }
 
-function stampActiveCompany(rec) {
+function stampActiveCompany(rec, req) {
   if (!rec || typeof rec !== 'object') return rec;
-  const active = getActiveCompanyProfile();
+  const active = getActiveCompanyProfile(req);
   const pid = String(active.id || active.profileId || '').trim();
   const pgst = normCoGstin(active.gstin);
   const pname = String(active.businessName || '').trim();
@@ -1424,7 +1432,7 @@ const DEFAULT_PROFILE = {
 };
 
 app.get('/api/profile', (req, res) => {
-  const p = getActiveCompanyProfile();
+  const p = getActiveCompanyProfile(req);
   const out = Object.keys(p).length ? p : { ...DEFAULT_PROFILE };
   res.json({ ...out, isPrimaryProfile: isPrimaryCompanyProfile(out) });
 });
@@ -3494,6 +3502,22 @@ app.post('/api/control-panel/launch-script', async (req, res) => {
   const action = String(req.body?.action || '');
   if (!allowed.has(action)) { res.status(400).json({ ok: false, error: 'Unknown action' }); return; }
   const script = pickScript(action);
+  if (!script) { res.json({ ok: false, error: 'Script not found for this platform' }); return; }
+  // Run updater detached on Windows so it can safely stop server.js, apply files, and auto-restart SD-Dynamics.exe
+  if (action === 'update' && isWindows) {
+    try {
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
+        { detached: true, stdio: 'ignore', windowsHide: false }
+      );
+      child.unref();
+      res.json({ ok: true, started: true, message: 'Updater opened — wait a few seconds and SD Dynamics will restart automatically.' });
+    } catch (e) {
+      res.json({ ok: false, error: e.message });
+    }
+    return;
+  }
   const result = await runControlScript(script);
   res.json(result);
 });

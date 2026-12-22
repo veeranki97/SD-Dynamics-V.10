@@ -157,7 +157,7 @@ function exportCashPdf({ title, subtitle, company, rows, mode, dayDate, closing 
 }
 
 
-export default function CashBookView() {
+export default function CashBookView({ embedded = false } = {}) {
   const [receipts, setReceipts] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [bills, setBills] = useState([]);
@@ -309,13 +309,14 @@ export default function CashBookView() {
   const cashBookIconStyle = { width: 38, height: 38, borderRadius: 11, display: 'grid', placeItems: 'center', background: '#eff6ff', color: '#1d4ed8', flexShrink: 0 };
 
   return (
-    <div className="page">
-      <PageHeader
-        icon={<Banknote size={20} />}
-        title="Cash Book"
-        subtitle="Running balance from Journal (Bank/Cash) — receipts = money in, expenses/payments = money out. Same source as General Ledger."
-      >
-        <button type="button" className="btn btn-secondary btn-sm" onClick={() => exportCashCsv(rows)}>Export CSV</button>
+    <div className={embedded ? '' : 'page'}>
+      {!embedded && (
+        <PageHeader
+          icon={<Banknote size={20} />}
+          title="Cash Book"
+          subtitle="Running balance from Journal (Bank/Cash) — receipts = money in, expenses/payments = money out. Same source as General Ledger."
+        >
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => exportCashCsv(rows)}>Export CSV</button>
           <button type="button" className="btn btn-primary btn-sm" onClick={async () => {
             let company = 'SAI DURGA';
             try { const p = await getProfile(); company = p?.businessName || p?.name || company; } catch (_) {}
@@ -330,12 +331,29 @@ export default function CashBookView() {
               exportCashPdf({ title: 'Cash Book', subtitle: 'CASHBOOK LEDGER', company, rows, mode: 'ledger', closing });
             }
           }}>{tab === 'day' ? 'Export Day Book PDF' : 'Export Cash Book PDF'}</button>
-      </PageHeader>
+        </PageHeader>
+      )}
 
-      <div style={{ display: 'flex', gap: 8, margin: '8px 0 18px', padding: 5, borderRadius: 12, background: 'var(--surface-muted, #f1f5f9)', width: 'fit-content', maxWidth: '100%' }}>
-        <button type="button" className={`btn ${tab === 'ledger' ? 'btn-primary' : 'btn-secondary'}`} style={{ borderRadius: 9, minHeight: 38 }} onClick={() => setTab('ledger')}><Landmark size={15} style={{ marginRight: 7, verticalAlign: 'text-bottom' }} />Bank Ledger</button>
-        <button type="button" className={`btn ${tab === 'day' ? 'btn-primary' : 'btn-secondary'}`} style={{ borderRadius: 9, minHeight: 38 }} onClick={() => setTab('day')}><CalendarDays size={15} style={{ marginRight: 7, verticalAlign: 'text-bottom' }} />Day Book</button>
-        <button type="button" className={`btn ${tab === 'bankfeed' ? 'btn-primary' : 'btn-secondary'}`} style={{ borderRadius: 9, minHeight: 38 }} onClick={() => setTab('bankfeed')}>Bank Feed</button>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, margin: '4px 0 14px' }}>
+        <div style={{ display: 'flex', gap: 8, padding: 5, borderRadius: 12, background: 'var(--surface-muted, #f1f5f9)', width: 'fit-content', maxWidth: '100%' }}>
+          <button type="button" className={`btn ${tab === 'ledger' ? 'btn-primary' : 'btn-secondary'}`} style={{ borderRadius: 9, minHeight: 36 }} onClick={() => setTab('ledger')}><Landmark size={15} style={{ marginRight: 7, verticalAlign: 'text-bottom' }} />Bank Ledger</button>
+          <button type="button" className={`btn ${tab === 'day' ? 'btn-primary' : 'btn-secondary'}`} style={{ borderRadius: 9, minHeight: 36 }} onClick={() => setTab('day')}><CalendarDays size={15} style={{ marginRight: 7, verticalAlign: 'text-bottom' }} />Day Book</button>
+          <button type="button" className={`btn ${tab === 'bankfeed' ? 'btn-primary' : 'btn-secondary'}`} style={{ borderRadius: 9, minHeight: 36 }} onClick={() => setTab('bankfeed')}>Bank Feed</button>
+        </div>
+        {embedded && tab !== 'bankfeed' && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => exportCashCsv(rows)}>Export CSV</button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={async () => {
+              let company = profile?.businessName || 'SAI DURGA';
+              if (tab === 'day') {
+                const dayRows = rows.filter(r => r.date === dayDate);
+                exportCashPdf({ title: `Day-Book-${String(dayDate || '').slice(0, 10) || 'all'}`, subtitle: 'VOUCHER LOG (DAY BOOK)', company, rows: dayRows, mode: 'day', dayDate });
+              } else {
+                exportCashPdf({ title: 'Cash Book', subtitle: 'CASHBOOK LEDGER', company, rows, mode: 'ledger', closing });
+              }
+            }}>{tab === 'day' ? 'Export Day Book PDF' : 'Export Cash Book PDF'}</button>
+          </div>
+        )}
       </div>
 
       {tab === 'bankfeed' && (

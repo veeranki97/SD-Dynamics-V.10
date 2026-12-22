@@ -1006,7 +1006,7 @@ export default function ReportsView({ initialTab = 'pl' }) {
         );
       })()}
 
-      {activeTab === 'analytics' && <AnalyticsView />}
+      {activeTab === 'analytics' && <AnalyticsView embedded />}
       {activeTab === 'careports' && (() => {
         const fyObj = filterMode === 'fy' ? fyOptions.find(f => f.value === fyFilter) : null;
         const mStart = filterMode === 'month' && yearFilter && monthFilter !== ''

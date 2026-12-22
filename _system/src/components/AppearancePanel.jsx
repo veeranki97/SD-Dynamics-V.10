@@ -31,6 +31,10 @@ export function loadAppearancePrefs() {
       glass: localStorage.getItem('sd_ui_glass') || 'balanced',
       fontSize: localStorage.getItem('sd_ui_font_size') || 'md',
       progressBar: localStorage.getItem('sd_ui_progress_bar') !== '0',
+      highContrast: localStorage.getItem('sd_ui_high_contrast') === '1',
+      bigTargets: localStorage.getItem('sd_ui_big_targets') === '1',
+      reduceMotion: localStorage.getItem('sd_ui_reduce_motion') === '1',
+      focusRing: localStorage.getItem('sd_ui_focus_ring') === '1',
       accent: (getChartPrefs() || {}).theme || 'blue',
     };
   } catch {
@@ -51,6 +55,10 @@ export function applyAppearancePrefs(prefs) {
   root.style.setProperty('--mac-blur', prefs.glass === 'rich' ? '28px' : prefs.glass === 'crisp' ? '10px' : '20px');
   const fsObj = FONT_SIZES.find((f) => f.id === prefs.fontSize) || FONT_SIZES[1];
   root.style.fontSize = fsObj.px;
+  root.setAttribute('data-high-contrast', prefs.highContrast ? '1' : '0');
+  root.setAttribute('data-big-targets', prefs.bigTargets ? '1' : '0');
+  root.setAttribute('data-reduce-motion', prefs.reduceMotion ? '1' : '0');
+  root.setAttribute('data-focus-ring', prefs.focusRing ? '1' : '0');
   if (prefs.accent) {
     try { applyAppAccentTheme(prefs.accent); } catch { /* ignore */ }
   }
@@ -72,6 +80,10 @@ export default function AppearancePanel() {
         if (patch.glass !== undefined) localStorage.setItem('sd_ui_glass', next.glass);
         if (patch.fontSize !== undefined) localStorage.setItem('sd_ui_font_size', next.fontSize);
         if (patch.progressBar !== undefined) localStorage.setItem('sd_ui_progress_bar', next.progressBar ? '1' : '0');
+        if (patch.highContrast !== undefined) localStorage.setItem('sd_ui_high_contrast', next.highContrast ? '1' : '0');
+        if (patch.bigTargets !== undefined) localStorage.setItem('sd_ui_big_targets', next.bigTargets ? '1' : '0');
+        if (patch.reduceMotion !== undefined) localStorage.setItem('sd_ui_reduce_motion', next.reduceMotion ? '1' : '0');
+        if (patch.focusRing !== undefined) localStorage.setItem('sd_ui_focus_ring', next.focusRing ? '1' : '0');
         if (patch.accent !== undefined) setChartPrefs({ theme: next.accent });
       } catch { /* ignore */ }
       applyAppearancePrefs(next);
@@ -176,15 +188,28 @@ export default function AppearancePanel() {
         </div>
       </div>
 
-      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginTop: 4, fontSize: '0.78rem', cursor: 'pointer', color: 'var(--text-muted)' }}>
-        <input
-          type="checkbox"
-          checked={!!prefs.progressBar}
-          onChange={(e) => update({ progressBar: e.target.checked })}
-          style={{ accentColor: 'var(--primary)' }}
-        />
-        Show top navigation progress bar
-      </label>
+      <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+        <div style={{ fontSize: '0.76rem', fontWeight: 600, marginBottom: 6, color: 'var(--text-muted)' }}>Accessibility &amp; Navigation</div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, fontSize: '0.76rem' }}>
+          {[
+            ['progressBar', 'Top progress bar'],
+            ['highContrast', 'High contrast'],
+            ['bigTargets', 'Bigger buttons & spacing'],
+            ['reduceMotion', 'Reduce motion'],
+            ['focusRing', 'Always show focus ring'],
+          ].map(([key, label]) => (
+            <label key={key} style={{ display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer', color: 'var(--text)' }}>
+              <input
+                type="checkbox"
+                checked={!!prefs[key]}
+                onChange={(e) => update({ [key]: e.target.checked })}
+                style={{ accentColor: 'var(--primary)' }}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

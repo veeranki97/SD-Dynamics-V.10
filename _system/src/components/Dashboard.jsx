@@ -2359,7 +2359,7 @@ const openPaymentModal = (bill) => {
           </div>
         ) : (
           <div className="table-scroll">
-            <div className="invoice-list-scroll" style={{ maxHeight: 'calc(100vh - 220px)', overflow: 'auto', position: 'relative' }}>
+            <div className="invoice-list-scroll" style={{ maxHeight: 'max(280px, calc(100vh - 340px))', overflow: 'auto', position: 'relative' }}>
             <table className="data-table invoice-dense-table invoice-list-table">
               <thead style={{ position: 'sticky', top: 0, zIndex: 5, background: 'var(--surface, #fff)', boxShadow: '0 1px 0 rgba(0,0,0,0.08)' }}>
                 <tr>
