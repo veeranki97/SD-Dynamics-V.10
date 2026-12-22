@@ -23,6 +23,9 @@ import HelpButton from './HelpButton';
 import { getClientCredit, planCreditApplication } from '../utils/clientCredit';
 import ClientModal from './ClientModal';
 import { toast } from './Toast';
+import CustomiseInvoiceModal from './CustomiseInvoiceModal';
+import DocumentActivityTimeline from './DocumentActivityTimeline';
+import { findLastClientItemRate } from '../utils/clientHistory';
 import QRCode from 'qrcode';
 
 
@@ -1011,6 +1014,7 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
     return false;
   });
   const [showChecklist, setShowChecklist] = useState(false);
+  const [showCustomise, setShowCustomise] = useState(false);
   const [pendingSaveKind, setPendingSaveKind] = useState(null); // 'save' | 'pdf' | 'print'
 
 
@@ -4206,6 +4210,10 @@ const printInvoiceViaIframe = async () => {
             }>
             <Printer size={18} /> Print
           </button>
+          <button className="btn btn-secondary" onClick={() => setShowCustomise(true)} disabled={saving}
+            title="Customise invoice layout, fields & tax options with live preview">
+            <Settings size={16} /> Customise
+          </button>
           <button className="btn btn-secondary" onClick={shareWhatsApp} disabled={saving} style={{ background: '#25d366', color: '#fff', borderColor: '#25d366' }}>
             <MessageCircle size={18} /> WhatsApp
           </button>
@@ -5597,6 +5605,47 @@ const printInvoiceViaIframe = async () => {
                 Estimated gross margin: <strong>{formatCurrency(revenueTotal - costTotal, invoiceOptions.currency || 'INR')}</strong> ({margin.toFixed(1)}%)
               </div>;
             })()}
+            <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={formLocked || !client?.name}
+                title="Suggest rate, unit, HSN & GST% from this client's previous invoices"
+                onClick={async () => {
+                  try {
+                    const allB = await getAllBills().catch(() => []);
+                    let hit = 0;
+                    const nextItems = (items || []).map((it) => {
+                      const q = it.name || it.description || '';
+                      if (!q || Number(it.rate) > 0) return it;
+                      const m = findLastClientItemRate(allB, client.name, q);
+                      if (!m) return it;
+                      hit++;
+                      return {
+                        ...it,
+                        rate: m.rate || it.rate,
+                        unit: it.unit || m.unit,
+                        hsn: it.hsn || m.hsn,
+                        taxPercent: m.taxPercent !== '' ? m.taxPercent : it.taxPercent,
+                      };
+                    });
+                    if (hit > 0) {
+                      setItems(nextItems);
+                      toast.success(`Auto-filled ${hit} item${hit === 1 ? '' : 's'} from ${client.name}'s past invoices`);
+                    } else {
+                      toast.info('No matching previous item rate found for this client');
+                    }
+                  } catch {
+                    toast.error('Could not check client history');
+                  }
+                }}
+              >
+                Auto-fill last client rate
+              </button>
+            </div>
+            {(editingBill?.id || details?.invoiceNumber) && (
+              <DocumentActivityTimeline entityId={details?.invoiceNumber} altId={editingBill?.id} />
+            )}
           </div>
 
           {/* Terms */}
@@ -5953,6 +6002,32 @@ const printInvoiceViaIframe = async () => {
               signedQr: payload.signedQr || '',
             }));
             try { toast('IRN saved on form — click Save to persist', 'success'); } catch (_) {}
+          }}
+        />
+      )}
+      {showCustomise && (
+        <CustomiseInvoiceModal
+          open={showCustomise}
+          onClose={() => setShowCustomise(false)}
+          invoiceOptions={invoiceOptions}
+          setInvoiceOptions={setInvoiceOptions}
+          showGST={showGST}
+          setShowGST={setShowGST}
+          taxInclusive={taxInclusive}
+          setTaxInclusive={setTaxInclusive}
+          previewProps={{
+            profile,
+            client,
+            details,
+            items,
+            totals,
+            invoiceType,
+            customTerms,
+            customNotes,
+            extraSections,
+            invoiceOptions,
+            showGST,
+            taxInclusive,
           }}
         />
       )}

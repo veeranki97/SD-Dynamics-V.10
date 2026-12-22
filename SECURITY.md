@@ -28,7 +28,8 @@ Two private options:
    [Report a vulnerability](https://github.com/veeranki97/SD-Dynamics-V.10/security/advisories/new)
    button on the Security tab. Keeps everything in one thread and lets us
    credit you on the published advisory.
-2. **Email** — SDDynamics@gmail.com, with `SECURITY` in the subject.
+2. **Email** — 
+, with `SECURITY` in the subject.
 
 Please include:
 

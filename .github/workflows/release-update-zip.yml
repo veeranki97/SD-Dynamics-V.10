@@ -1,0 +1,67 @@
+name: Build & Attach Windows Update ZIP
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-update-zip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: '_system/package-lock.json'
+
+      - name: Install dependencies & build frontend
+        working-directory: _system
+        run: |
+          npm ci
+          npm run build
+
+      - name: Stage & zip update package
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          STAGE="release-stage"
+          ZIP_NAME="SD-Dynamics-${TAG}-update.zip"
+          rm -rf "$STAGE" "$ZIP_NAME"
+          mkdir -p "$STAGE/_system/src" "$STAGE/_system/_system-scripts"
+
+          cp "_system/server.js" "$STAGE/_system/"
+          cp "_system/package.json" "$STAGE/_system/"
+          cp "_system/app-icon.ico" "$STAGE/_system/"
+          cp -r "_system/dist" "$STAGE/_system/dist"
+
+          cp "_system/src/utils.js" "$STAGE/_system/src/"
+          cp "_system/src/mailRoutes.js" "$STAGE/_system/src/"
+          cp -r "_system/src/db" "$STAGE/_system/src/db"
+          cp -r "_system/src/middleware" "$STAGE/_system/src/middleware"
+          cp -r "_system/src/utils" "$STAGE/_system/src/utils"
+
+          cp _system/release-templates/_system-scripts/*-windows.ps1 "$STAGE/_system/_system-scripts/" 2>/dev/null || true
+
+          if [ -f "SD Dynamics - WINDOWS.hta" ]; then
+            cp "SD Dynamics - WINDOWS.hta" "$STAGE/"
+          fi
+          if [ -f "installer/SD-Dynamics.exe" ]; then
+            cp "installer/SD-Dynamics.exe" "$STAGE/"
+          fi
+
+          cd "$STAGE" && zip -r "../$ZIP_NAME" . && cd ..
+          ls -lh "$ZIP_NAME"
+
+      - name: Create or update GitHub Release with asset
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: SD-Dynamics-*-update.zip

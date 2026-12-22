@@ -46,7 +46,7 @@ function Card({ title, desc, onClick, busy, icon: Icon }) {
   );
 }
 
-export default function DataExportView() {
+export default function DataExportView({ embedded = false } = {}) {
   const [busy, setBusy] = useState('');
 
   const run = async (key, fn) => {
@@ -108,12 +108,14 @@ export default function DataExportView() {
 
   return (
     <div className="glass-panel" style={{ padding: '1.25rem' }}>
-      <div style={{ marginBottom: '1rem' }}>
-        <h2 style={{ margin: '0 0 0.35rem', fontSize: '1.15rem' }}>Data export</h2>
-        <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-muted, #64748b)' }}>
-          One place for common downloads. GSTR-1 / GSTR-3B / HSN use the same GST Returns engine (no duplicate formulas).
-        </p>
-      </div>
+      {!embedded && (
+        <div style={{ marginBottom: '1rem' }}>
+          <h2 style={{ margin: '0 0 0.35rem', fontSize: '1.15rem' }}>Data export</h2>
+          <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-muted, #64748b)' }}>
+            One place for common downloads. GSTR-1 / GSTR-3B / HSN use the same GST Returns engine (no duplicate formulas).
+          </p>
+        </div>
+      )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '0.9rem' }}>
         <Card
           title="GSTR-1"

@@ -37,7 +37,7 @@ function fileStem(party) {
   return 'General-Ledger';
 }
 
-export default function GeneralLedgerView() {
+export default function GeneralLedgerView({ embedded = false } = {}) {
   const [rows, setRows] = useState([]);
   const [account, setAccount] = useState('');
   const [party, setParty] = useState('');
@@ -605,42 +605,44 @@ export default function GeneralLedgerView() {
 
       <header
         style={{
-          ...panelStyle,
+          ...(embedded ? {} : panelStyle),
           flexShrink: 0,
-          padding: '9px 13px',
+          padding: embedded ? '2px 0' : '9px 13px',
           display: 'flex',
-          justifyContent: 'space-between',
+          justifyContent: embedded ? 'flex-end' : 'space-between',
           alignItems: 'center',
           gap: 14,
           flexWrap: 'wrap',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-          <div
-            aria-hidden="true"
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 11,
-              display: 'grid',
-              placeItems: 'center',
-              color: '#fff',
-              background: 'linear-gradient(145deg, #2563eb, #173a85)',
-              boxShadow: '0 5px 12px rgba(37, 99, 235, .2)',
-              fontSize: 17,
-              fontWeight: 800,
-              flexShrink: 0,
-            }}
-          >
-            GL
+        {!embedded && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+            <div
+              aria-hidden="true"
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 11,
+                display: 'grid',
+                placeItems: 'center',
+                color: '#fff',
+                background: 'linear-gradient(145deg, #2563eb, #173a85)',
+                boxShadow: '0 5px 12px rgba(37, 99, 235, .2)',
+                fontSize: 17,
+                fontWeight: 800,
+                flexShrink: 0,
+              }}
+            >
+              GL
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <h2 style={{ margin: '0 0 3px', fontSize: 18, lineHeight: 1.2 }}>General Ledger</h2>
+              <p className="page-subtitle" style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary, #64748b)' }}>
+                Review journal postings, account activity, and party balances.
+              </p>
+            </div>
           </div>
-          <div style={{ minWidth: 0 }}>
-            <h2 style={{ margin: '0 0 3px', fontSize: 18, lineHeight: 1.2 }}>General Ledger</h2>
-            <p className="page-subtitle" style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary, #64748b)' }}>
-              Review journal postings, account activity, and party balances.
-            </p>
-          </div>
-        </div>
+        )}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <button type="button" className="btn btn-secondary btn-sm" onClick={exportCsv}>Export CSV</button>
           <button type="button" className="btn btn-primary btn-sm" onClick={downloadPdf}>

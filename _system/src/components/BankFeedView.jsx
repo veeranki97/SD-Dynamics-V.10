@@ -37,7 +37,7 @@ const EXPENSE_CATEGORIES = [
   'Repairs & Maintenance', 'Office Expenses', 'Professional Fees', 'Taxes & Duties', 'Other',
 ];
 
-export default function BankFeedView() {
+export default function BankFeedView({ embedded = false } = {}) {
   const [profile, setProfile] = useState(null);
   const [rows, setRows] = useState([]);
   const [bills, setBills] = useState([]);
@@ -421,11 +421,15 @@ export default function BankFeedView() {
   }), [annotatedRows]);
 
   return (
-    <div className="page">
-      <h2>Bank Feed &amp; Reconciliation</h2>
-      <p className="page-subtitle">
-        Upload ICICI / HDFC / SBI / Axis statement (<strong>.xls, .xlsx, or .csv</strong>). Auto-matches invoices, purchase bills &amp; expenses by amount, party name, invoice # and saved rules — with duplicate-UTR protection.
-      </p>
+    <div className={embedded ? '' : 'page'}>
+      {!embedded && (
+        <>
+          <h2>Bank Feed &amp; Reconciliation</h2>
+          <p className="page-subtitle">
+            Upload ICICI / HDFC / SBI / Axis statement (<strong>.xls, .xlsx, or .csv</strong>). Auto-matches invoices, purchase bills &amp; expenses by amount, party name, invoice # and saved rules — with duplicate-UTR protection.
+          </p>
+        </>
+      )}
 
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
         <input

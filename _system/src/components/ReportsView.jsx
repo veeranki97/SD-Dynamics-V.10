@@ -1016,7 +1016,7 @@ export default function ReportsView({ initialTab = 'pl' }) {
         return <CaReportsPanel from={fyObj ? fyObj.from : mStart} to={fyObj ? fyObj.to : mEnd} />;
       })()}
       {activeTab === 'audit' && <AuditReportView />}
-      {activeTab === 'dataexport' && <DataExportView />}
+      {activeTab === 'dataexport' && <DataExportView embedded />}
     </div>
   );
 }

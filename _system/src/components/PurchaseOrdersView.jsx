@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Plus, Trash2, FileText, Printer, Search, X, ShoppingCart, IndianRupee, ClipboardList } from 'lucide-react';
 import { confirmAction } from './ConfirmModal';
+import DocumentActivityTimeline from './DocumentActivityTimeline';
+import { findLastVendorPoItemRate } from '../utils/clientHistory';
 import {
   getAllPurchaseOrders,
   savePurchaseOrder,
@@ -989,12 +991,38 @@ useEffect(() => {
             </table>
           </div>
           {t && (
-            <div style={{ marginTop: 12, textAlign: 'right', lineHeight: 1.7 }}>
-              <div>Taxable: <b>{formatCurrency(t.sub)}</b></div>
-              {t.isInterstate
-                ? <div>IGST: <b>{formatCurrency(t.igst)}</b></div>
-                : <><div>CGST: <b>{formatCurrency(t.cgst)}</b></div><div>SGST: <b>{formatCurrency(t.sgst)}</b></div></>}
-              <div style={{ fontSize: '1.1rem' }}>Total: <b>{formatCurrency(t.total)}</b></div>
+            <div style={{ marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={!form.vendorName}
+                title="Suggest rate, unit & HSN from this vendor's previous POs"
+                onClick={() => {
+                  let hit = 0;
+                  const nextItems = (form.items || []).map((it) => {
+                    if (!it.description || Number(it.rate) > 0) return it;
+                    const m = findLastVendorPoItemRate(list, form.vendorName, it.description);
+                    if (!m) return it;
+                    hit++;
+                    return { ...it, rate: m.rate || it.rate, unit: it.unit || m.unit, hsn: it.hsn || m.hsn };
+                  });
+                  if (hit > 0) {
+                    setForm({ ...form, items: nextItems });
+                    toast.success(`Auto-filled ${hit} item${hit === 1 ? '' : 's'} from ${form.vendorName}'s past POs`);
+                  } else {
+                    toast.info('No matching previous PO rate found for this vendor');
+                  }
+                }}
+              >
+                Auto-fill last PO rates
+              </button>
+              <div style={{ textAlign: 'right', lineHeight: 1.7 }}>
+                <div>Taxable: <b>{formatCurrency(t.sub)}</b></div>
+                {t.isInterstate
+                  ? <div>IGST: <b>{formatCurrency(t.igst)}</b></div>
+                  : <><div>CGST: <b>{formatCurrency(t.cgst)}</b></div><div>SGST: <b>{formatCurrency(t.sgst)}</b></div></>}
+                <div style={{ fontSize: '1.1rem' }}>Total: <b>{formatCurrency(t.total)}</b></div>
+              </div>
             </div>
           )}
           <div className="form-group" style={{ marginTop: 12 }}>
@@ -1017,6 +1045,9 @@ useEffect(() => {
               Saved with this PO. Leave blank only if you want profile default terms on print.
             </div>
           </div>
+          {(form.poNumber || form.id) && (
+            <DocumentActivityTimeline entityId={form.poNumber} altId={form.id} />
+          )}
         </div>
       </div>
     );

@@ -6,6 +6,27 @@ Notable changes to SD Dynamics are documented here. Versions follow [Semantic Ve
 
 ---
 
+## [v2.5.10] — 2026-12-22
+
+Smart invoicing, in-document audit timeline, Windows system tray launcher, automated GitHub Releases, and zero double headers.
+
+### Added
+
+- **5-Tab `Customise Invoice` Modal with Live Preview (`CustomiseInvoiceModal.jsx`):** Upstream-inspired split modal (`Look & paper`, `Client`, `Items & totals`, `Details & tax`, `Terms & footer`) with real-time scaled `InvoicePreview` inside the Invoice Generator.
+- **Smart Client & Vendor History Auto-Fill (`clientHistory.js`):** One-click **Auto-fill last client rate** in Invoices and **Auto-fill last PO rates** in Purchase Orders, pulling last-used rate, unit, HSN/SAC, and GST% from past documents.
+- **In-Document Activity Timeline (`DocumentActivityTimeline.jsx`):** Collapsible ERPNext-style activity & audit trail embedded inside Invoices and Purchase Orders, backed by `/api/activity-logs` with Client/Vendor and Journal logging added in `store.js`.
+- **Windows System Tray Launcher (`installer/SD-Dynamics.exe`):** Background `NotifyIcon` tray app with single-instance protection (reopens app window on double-click), right-click menu (`Open SD Dynamics`, `Open Backups Folder`, `Restart Server`, `Stop & Exit`).
+- **Automated GitHub Release Workflow (`.github/workflows/release-update-zip.yml`):** Pushing any `v*` tag automatically builds `_system/dist`, packages `SD-Dynamics-<tag>-update.zip`, and attaches it to the GitHub Release for 1-click in-app updates.
+
+### Fixed & Improved
+
+- **Eliminated Remaining Double Headers:** Added `embedded` mode to `GeneralLedgerView`, `BankFeedView`, and `DataExportView` when rendered inside `FinancialBooksView`, `CashBookView`, and `ReportsView`.
+- **Removed Duplicate Sidebar `Services` Entry:** Consolidated `Services` under **Master data → Services** (keeping the legacy `inventory` route alias intact).
+- **Executive PDF Keep-Together Guards (`printSettings.js`):** Prevents Totals, Amount in Words, Bank Details / UPI QR, Terms, and Authorised Signatory blocks from splitting awkwardly across page breaks in Sai Durga/Boxed, Tally, and Modern/Minimal/Classic templates.
+- **Safer Windows Updater Process Isolation (`update-windows.ps1`):** Stops only the `node.exe` and `SD-Dynamics.exe` instances belonging to this SD Dynamics install folder (never interfering with other local apps) and refreshes `SD-Dynamics.exe` safely.
+
+---
+
 ## [v2.5.9] — 2026-12-22
 
 In-app 1-click GitHub Release updater + production UI, isolation, and PDF fixes.

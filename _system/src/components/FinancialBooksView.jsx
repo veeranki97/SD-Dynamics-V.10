@@ -420,7 +420,7 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
       )}
 
       {tab === 'cashbook' && <CashBookView embedded />}
-      {tab === 'gl' && <GeneralLedgerView />}
+      {tab === 'gl' && <GeneralLedgerView embedded />}
       {(tab === 'vouchers' || tab === 'manual') && <VoucherEntryView />}
 
       {tab === 'tb' && (

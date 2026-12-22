@@ -358,7 +358,7 @@ export default function CashBookView({ embedded = false } = {}) {
 
       {tab === 'bankfeed' && (
         <div style={{ marginTop: 4 }}>
-          <BankFeedView />
+          <BankFeedView embedded />
         </div>
       )}
 

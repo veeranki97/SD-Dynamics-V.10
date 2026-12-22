@@ -598,7 +598,7 @@ function App() {
     { id: 'expenses', icon: Wallet, label: 'Expenses', module: 'expenses', group: 'Purchases & Expenses' },
     { id: 'workorders', icon: ClipboardList, label: 'Work Orders', module: 'workorders', group: 'Operations' },
     { id: 'costcenters', icon: Building2, label: 'Master data', module: 'settings', group: 'Operations' },
-    { id: 'inventory', icon: Package, label: 'Services', module: 'inventory', group: 'Operations' },
+    // Services catalog lives inside Master data → Services tab (single source of truth; 'inventory' route kept as alias)
     { id: 'receipts', icon: Receipt, label: 'Receipts', module: 'receipts', group: 'Cash & Banking' },
     { id: 'payrecon', icon: Scale, label: 'Payment Reconciliation', module: 'reports', group: 'Cash & Banking' },
     // Bank Feed moved under Cash Book; Cash Book, General Ledger & Vouchers consolidated under Financial Books tabs (routes remain active).

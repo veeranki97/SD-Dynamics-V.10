@@ -1322,8 +1322,10 @@ export async function buildVectorInvoicePdf({
     let vx = marginX;
     cols.forEach((c, i) => { if (i > 0) doc.line(vx, tblStart, vx, y); vx += c.w; });
 
+    let sdOuterTop = outerTop;
+    const sdPageLimit = pageH - Math.max(18, marginBottom + 12);
+
     if (!isDeliveryChallan) {
-      const totStart = y;
       const tRows = [];
       if (showSubtotal) tRows.push([isBoxed ? 'Subtotal' : 'Taxable Value', `${curSym} ${fmtAmt(subTotal)}`, false]);
       if (totalDiscount > 0) tRows.push(['Discount', `- ${curSym} ${fmtAmt(totalDiscount)}`, false]);
@@ -1333,6 +1335,15 @@ export async function buildVectorInvoicePdf({
 
       const wordsLines = showAmountWords ? wrapCellText(wordsOf(grandTotal), splitX - marginX - 5, { italic: true, size: 7.4 }) : [];
       const totH = Math.max((showAmountWords ? wordsLines.length * 3.4 + 8 : 8), tRows.length * 5.8, 15);
+      // Executive keep-together: close outer border and start fresh page if totals box would clip
+      if (y + totH + 14 > sdPageLimit) {
+        setStroke(0.35);
+        doc.rect(marginX, sdOuterTop, boxW, y - sdOuterTop, 'S');
+        doc.addPage();
+        y = Math.max(12, marginTop + 8);
+        sdOuterTop = y;
+      }
+      const totStart = y;
       setStroke(0.28);
       doc.rect(marginX, totStart, splitX - marginX, totH, 'S');
       doc.rect(splitX, totStart, rightMetaW, totH, 'S');
@@ -1357,12 +1368,26 @@ export async function buildVectorInvoicePdf({
 
     y = drawHsnSummary(y);
 
+    // Estimate footer block height so Bank/UPI/Terms/Signature never split across page break
+    const estTermsText = showTerms ? stripHtml(customTerms) : '';
+    const estNotesText = showNotes ? stripHtml(customNotes) : '';
+    const estTermsLines = estTermsText ? doc.splitTextToSize(estTermsText, splitX - marginX - 5) : [];
+    const estNotesLines = estNotesText ? doc.splitTextToSize(estNotesText, splitX - marginX - 5) : [];
+    const estFootH = Math.max(38, (estTermsLines.length * 3.0 + (estTermsLines.length ? 8 : 0)) + (estNotesLines.length * 3.0 + (estNotesLines.length ? 7 : 0)) + (showDeclaration && isIndia ? 14 : 0));
+    if (y + estFootH > sdPageLimit) {
+      setStroke(0.35);
+      doc.rect(marginX, sdOuterTop, boxW, y - sdOuterTop, 'S');
+      doc.addPage();
+      y = Math.max(12, marginTop + 8);
+      sdOuterTop = y;
+    }
+
     const fStart = y;
 
-    const termsText = showTerms ? stripHtml(customTerms) : '';
-    const notesText = showNotes ? stripHtml(customNotes) : '';
-    const termsLines = termsText ? doc.splitTextToSize(termsText, splitX - marginX - 5) : [];
-    const notesLines = notesText ? doc.splitTextToSize(notesText, splitX - marginX - 5) : [];
+    const termsText = estTermsText;
+    const notesText = estNotesText;
+    const termsLines = estTermsLines;
+    const notesLines = estNotesLines;
 
     let ly = fStart + 3.8;
     if (termsLines.length) {
@@ -1404,7 +1429,7 @@ export async function buildVectorInvoicePdf({
     doc.rect(splitX, fStart, rightMetaW, fH, 'S');
     const contentBottom = fStart + fH;
     setStroke(0.35);
-    doc.rect(marginX, outerTop, boxW, contentBottom - outerTop, 'S');
+    doc.rect(marginX, sdOuterTop, boxW, contentBottom - sdOuterTop, 'S');
     y = contentBottom;
   } else if (style === 'tally') {
     // Tally layout with dynamic logo box height & safe text clearance so logo never stretches or overlaps
@@ -1647,6 +1672,13 @@ export async function buildVectorInvoicePdf({
     }
 
     y = drawHsnSummary(y);
+
+    // Keep Bank/UPI/Terms/Signature block intact across page breaks
+    const tallyFootLimit = pageH - Math.max(18, marginBottom + 12);
+    if (y + 42 > tallyFootLimit) {
+      doc.addPage();
+      y = Math.max(12, marginTop + 8);
+    }
 
     const fStart = y;
     const fMid = marginX + boxW * 0.50;
@@ -1918,6 +1950,17 @@ export async function buildVectorInvoicePdf({
     });
     y += 3.0;
 
+    // Executive keep-together: keep totals + amount-in-words together on the same page
+    const modPageLimit = pageH - Math.max(18, marginBottom + 12);
+    if (!isDeliveryChallan && y + 48 > modPageLimit) {
+      if (isModern) {
+        doc.setFillColor(...accentRgb);
+        doc.rect(0, pageH - 2.5, pageW, 2.5, 'F');
+      }
+      doc.addPage();
+      y = Math.max(12, marginTop + 8);
+    }
+
     let leftTotY = y + 3.0;
     let totH = 0;
     if (!isDeliveryChallan) {
@@ -1964,6 +2007,18 @@ export async function buildVectorInvoicePdf({
         leftTotY += wl.length * 3.3 + 4.5;
       }
       y = Math.max(y + totH, leftTotY) + 3.0;
+    }
+
+    // Keep Bank/UPI/Terms/Signature intact across page breaks
+    const estModTerms = showTerms && stripHtml(customTerms) ? doc.splitTextToSize(stripHtml(customTerms), boxW * 0.54).length * 2.95 + 6 : 0;
+    const estModNotes = showNotes && stripHtml(customNotes) ? doc.splitTextToSize(stripHtml(customNotes), boxW * 0.54).length * 2.95 + 4 : 0;
+    if (y + Math.max(44, estModTerms + estModNotes + 20) > modPageLimit) {
+      if (isModern) {
+        doc.setFillColor(...accentRgb);
+        doc.rect(0, pageH - 2.5, pageW, 2.5, 'F');
+      }
+      doc.addPage();
+      y = Math.max(12, marginTop + 8);
     }
 
     const footBlockStart = y;

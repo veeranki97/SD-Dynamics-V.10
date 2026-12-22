@@ -110,17 +110,40 @@ try {
 } catch {}
 $depsChanged = ($oldDeps -ne '' -and $newDeps -ne '' -and $oldDeps -ne $newDeps)
 
-# --- Step 4: Stop running SD Dynamics server.js cleanly ---
+# --- Step 4: Stop running SD Dynamics server.js & tray launcher cleanly ---
 Write-Host '  [4/5] Stopping running server & applying files (data/ untouched)...'
 try {
+  $sysNorm = [IO.Path]::GetFullPath($SystemDir).TrimEnd('\').ToLowerInvariant()
+  $exeNorm = [IO.Path]::GetFullPath((Join-Path $RootDir 'SD-Dynamics.exe')).ToLowerInvariant()
+  # Stop tray launcher matching THIS install folder so SD-Dynamics.exe can be updated cleanly
+  $trayProcs = Get-CimInstance Win32_Process -Filter "Name='SD-Dynamics.exe'" -ErrorAction SilentlyContinue
+  foreach ($tp in $trayProcs) {
+    $tpPath = ''
+    try { if ($tp.ExecutablePath) { $tpPath = [IO.Path]::GetFullPath($tp.ExecutablePath).ToLowerInvariant() } } catch {}
+    if (-not $tpPath -or $tpPath -eq $exeNorm) {
+      Stop-Process -Id $tp.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+  }
+  # Stop ONLY node.exe serving THIS SD Dynamics install (never unrelated apps like Free GST Billing)
   $procs = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue
   foreach ($p in $procs) {
-    if ($p.CommandLine -match 'server\.js') {
+    $cmd = [string]$p.CommandLine
+    $cmdLower = $cmd.ToLowerInvariant()
+    if ($cmdLower -match 'server\.js' -and ($cmdLower.Contains($sysNorm) -or $cmdLower.Contains('sd dynamics') -or $cmdLower.Contains('sd-dynamics'))) {
       Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     }
   }
 } catch {}
 Start-Sleep -Seconds 1
+
+# Refresh root launcher files safely (only overwrite SD-Dynamics.exe if not locked)
+Get-ChildItem -Path $sourceRoot -File | Where-Object { $_.Name -match '^(SD-Dynamics\.exe|SD Dynamics - WINDOWS\.hta)$' } | ForEach-Object {
+  try {
+    Copy-Item -Path $_.FullName -Destination (Join-Path $RootDir $_.Name) -Force -ErrorAction Stop
+  } catch {
+    Write-Host "  Note: Could not replace $($_.Name) (in use) - continuing safely." -ForegroundColor Yellow
+  }
+}
 
 # Copy updated files EXCEPT data/ and node_modules/
 Get-ChildItem -Path $newSystem -Force | Where-Object { $_.Name -ne 'data' -and $_.Name -ne 'node_modules' } | ForEach-Object {
@@ -131,11 +154,6 @@ Get-ChildItem -Path $newSystem -Force | Where-Object { $_.Name -ne 'data' -and $
   } else {
     Copy-Item -Path $_.FullName -Destination $dest -Force
   }
-}
-
-# Refresh root launcher files if present in ZIP
-Get-ChildItem -Path $sourceRoot -File | Where-Object { $_.Name -match '^(SD-Dynamics\.exe|SD Dynamics - WINDOWS\.hta)$' } | ForEach-Object {
-  Copy-Item -Path $_.FullName -Destination (Join-Path $RootDir $_.Name) -Force
 }
 
 # Only run npm install if dependencies actually changed

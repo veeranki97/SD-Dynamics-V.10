@@ -310,8 +310,17 @@ export const getProfile = async () => {
 
 // ---- Saved Clients ----
 export const saveClient = async (client) => {
+  const hadId = !!(client && client.id);
   const res = await apiFetch(`${API}/clients`, { method: 'POST', body: JSON.stringify(client) });
   if (res.id) client.id = res.id;
+  try {
+    await logActivity({
+      entityType: (client?.isVendor || client?.type === 'vendor') ? 'vendor' : 'client',
+      entityId: client?.name || client?.partyCode || client?.id || res?.id,
+      action: hadId ? 'update' : 'create',
+      diff: { gstin: client?.gstin || '', state: client?.state || '', status: 'saved' },
+    });
+  } catch { /* ignore */ }
   return client;
 };
 
@@ -498,7 +507,16 @@ export const saveJournal = async (j, { overwrite = true } = {}) => {
       }
     }
   } catch (_) { /* keep body as-is */ }
-  return apiFetch(`${API}/journals${qs}`, { method: 'POST', body: JSON.stringify(body) });
+  const saved = await apiFetch(`${API}/journals${qs}`, { method: 'POST', body: JSON.stringify(body) });
+  try {
+    await logActivity({
+      entityType: 'journal',
+      entityId: body?.id || body?.sourceId || saved?.id,
+      action: 'post',
+      diff: { date: body?.date || '', narration: String(body?.narration || '').slice(0, 80) },
+    });
+  } catch { /* ignore */ }
+  return saved;
 };
 
 // ---- Recurring Invoices ----
