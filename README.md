@@ -14,7 +14,7 @@
 
 <br />
 
-<a href="https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest/download/SD-Dynamics-V.10.zip"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20Download%20latest%20release-16a34a?style=for-the-badge&labelColor=15803d" alt="Download the latest release" /></a>
+<a href="https://github.com/veeranki97/SD-Dynamics-V.10/releases/download/v2.5.8/SD-Dynamics-Windows-Setup-2.5.8.exe"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20Download%20latest%20release-16a34a?style=for-the-badge&labelColor=15803d" alt="Download the latest release" /></a>
 &nbsp;
 <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/%F0%9F%A4%9D%20Contribute-2563eb?style=for-the-badge&labelColor=1d4ed8" alt="Contribute to the project" /></a>
 &nbsp;
