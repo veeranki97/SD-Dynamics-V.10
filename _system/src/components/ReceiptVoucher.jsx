@@ -1,10 +1,11 @@
 import { resolveWoCostCenter, resolveWoSite } from '../utils/workOrder';
 import { useState, useEffect, useRef } from 'react';
 import { Receipt, Plus, Trash2, Search, Printer, Pencil, Layers, X } from 'lucide-react';
-import { getAllReceipts, saveReceipt, deleteReceipt, getAllBills, getProfile, getNextInvoiceNumber, saveBill, saveJournal, getAllWorkOrders, getAllCostCenters, getAllClients } from '../store';
+import { getAllReceipts, saveReceipt, reverseReceipt, deleteReceipt, getAllBills, getProfile, getNextInvoiceNumber, saveBill, saveJournal, getAllWorkOrders, getAllCostCenters, getAllClients } from '../store';
 import { journalFromPayment } from '../utils/ledger';
 import { saveJournalIfLegacy } from '../utils/glClient';
 import { formatCurrency, numberToWords, belongsToProfile, isUnassignedToBusiness } from '../utils';
+import { isCancelled, isConverted } from '../utils/revenueFilter';
 import { planBulkAllocation } from '../utils/bulkPayment';
 import UnassignedBanner from './UnassignedBanner';
 import { toast } from './Toast';
@@ -81,13 +82,10 @@ export default function ReceiptVoucher() {
 
   const getNextReceiptNo = async () => {
     try {
-      const raw = await getNextInvoiceNumber('PAY', { peek: true, explicitPrefix: true });
-      const n = String(raw || '');
-      const num = (n.match(/(\d+)\s*$/) || [])[1];
-      if (num) return 'PAY-' + String(Number(num)).padStart(3, '0');
-      return n.startsWith('PAY') ? n : (n ? 'PAY-' + n : 'PAY-001');
+      const raw = await getNextInvoiceNumber('REC', { peek: true, explicitPrefix: true });
+      return String(raw || '').trim() || 'REC-001';
     } catch {
-      return 'PAY-001';
+      return 'REC-001';
     }
   };
 
@@ -176,37 +174,28 @@ export default function ReceiptVoucher() {
     if (!form.clientName.trim()) { toast('Party name required', 'warning'); return; }
     if (!form.amount || parseFloat(form.amount) <= 0) { toast('Enter valid amount', 'warning'); return; }
     try {
-      let receiptNo = form.receiptNo;
-      if (!editingId) {
-        try {
-          let raw = await getNextInvoiceNumber('PAY', { explicitPrefix: true });
-          const n = String(raw || '');
-          const digits = (n.match(/(\d+)\s*$/) || [])[1];
-          if (digits) receiptNo = 'PAY-' + String(Number(digits)).padStart(3, '0');
-          else if (n.startsWith('PAY')) receiptNo = n;
-          else receiptNo = n ? 'PAY-' + n : receiptNo;
-        } catch { /* fall back to peeked number */ }
-      }
-
       const existing = editingId ? receipts.find(r => r.id === editingId) : null;
+      const receiptId = editingId || ('rcp_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
       const receipt = {
         ...form,
-        receiptNo,
+        id: receiptId,
+        // Let server issue canonical REC/FY/### when adding new receipt unless user typed a custom non-PAY preview number
+        receiptNo: editingId ? form.receiptNo : (form.receiptNo && !/^PAY-\d+$/i.test(form.receiptNo) ? form.receiptNo : undefined),
         amount: (form.direction === 'out' ? -1 : 1) * Math.abs(parseFloat(form.amount) || 0),
         paymentType: form.paymentType || 'invoice',
         direction: form.direction || 'in',
         ownerGstin: existing ? (existing.ownerGstin || '') : (profile?.gstin || ''),
         ownerName: existing ? (existing.ownerName || '') : (profile?.businessName || ''),
       };
-      if (editingId) receipt.id = editingId;
-      await saveReceipt(receipt);
+      const savedReceipt = await saveReceipt(receipt);
+      const receiptNo = savedReceipt?.receiptNumber || savedReceipt?.receiptNo || form.receiptNo || receiptId;
 
       const modeMap = { 'Bank Transfer': 'bank-transfer', 'UPI': 'upi', 'Cash': 'cash', 'Cheque': 'cheque', 'Card': 'card', 'Other': 'other' };
       const paidAmount = parseFloat(form.amount);
       const stripReceiptFromBill = async (bill) => {
         if (!bill) return;
         const priorPayments = bill.payments || [];
-        const kept = priorPayments.filter(p => p.receiptNo !== receiptNo);
+        const kept = priorPayments.filter(p => p.id !== receiptId && p.receiptNo !== receiptNo);
         if (kept.length === priorPayments.length) return;
         const newTotal = kept.reduce((s, p) => s + (Number(p.amount) || 0), 0);
         const nextStatus = newTotal >= (Number(bill.totalAmount) || 0) ? 'paid' : (newTotal > 0 ? 'partial' : 'unpaid');
@@ -224,14 +213,15 @@ export default function ReceiptVoucher() {
           }
         } catch { /* non-fatal */ }
       }
-      
+
       if (form.againstInvoice && form.againstInvoice.trim()) {
         try {
           const bill = bills.find(b => b.invoiceNumber === form.againstInvoice.trim() || b.id === form.againstInvoice.trim());
           if (bill) {
             const priorPayments = bill.payments || [];
-            const priorIdx = priorPayments.findIndex(p => p.receiptNo === receiptNo);
+            const priorIdx = priorPayments.findIndex(p => (p.id && p.id === receiptId) || (receiptNo && p.receiptNo === receiptNo));
             const nextEntry = {
+              id: receiptId,
               amount: paidAmount,
               date: form.date,
               mode: modeMap[form.paymentMode] || 'other',
@@ -245,10 +235,11 @@ export default function ReceiptVoucher() {
             const newTotal = nextPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
             const nextStatus = newTotal >= (Number(bill.totalAmount) || 0) ? 'paid' : (newTotal > 0 ? 'partial' : 'unpaid');
             await saveBill({ ...bill, paidAmount: newTotal, status: nextStatus, payments: nextPayments }, { overwrite: true });
-            
+
             try {
               const jnl = journalFromPayment(bill, paidAmount, form.paymentMode || form.mode || 'bank', {
-                id: form.id || ('rv_' + Date.now()),
+                id: receiptId,
+                receiptNo,
                 date: form.date,
                 party: form.clientName || bill.clientName,
               });
@@ -261,20 +252,35 @@ export default function ReceiptVoucher() {
       toast('Transaction saved', 'success');
       closeForm();
       loadData();
-    } catch {
-      toast('Failed to save', 'error');
+    } catch (e) {
+      toast(e?.message || 'Failed to save', 'error');
     }
   };
 
   const handleDelete = async (id) => {
-    if (await confirmAction({
-      title: 'Delete this transaction?',
-      message: 'The transaction is removed from your records. The underlying invoice payment stays intact.',
-      confirmLabel: 'Delete',
-      tone: 'danger',
-    })) {
-      try { await deleteReceipt(id); toast('Deleted', 'success'); loadData(); }
-      catch { toast('Failed to delete', 'error'); }
+    const ok = await confirmAction({
+      title: 'Reverse this receipt?',
+      message: 'Keeps the original receipt for audit, marks it Reversed, creates a linked Reversal Voucher (RV/...), reverses its Cash/Bank ledger entry, and updates the linked invoice.',
+      confirmLabel: 'Reverse & Void',
+      tone: 'warning',
+    });
+    if (!ok) return;
+    const reasonInput = await promptAction({
+      title: 'Reason for reversing receipt',
+      message: 'Recorded permanently on the Reversal Voucher (RV/...) for audit trail.',
+      defaultValue: 'Reversed from Receipts register',
+      confirmLabel: 'Issue Reversal',
+      tone: 'warning',
+    });
+    if (reasonInput === null) return;
+    const reason = String(reasonInput).trim() || 'Reversed from Receipts register';
+    try {
+      const res = await reverseReceipt(id, reason);
+      const rvNo = res?.reversalVoucher?.receiptNumber;
+      toast(rvNo ? `Receipt reversed · Voucher ${rvNo} issued` : 'Receipt reversed & Cash/Bank updated', 'success');
+      loadData();
+    } catch (err) {
+      toast(err?.message || 'Failed to reverse receipt', 'error');
     }
   };
 
@@ -352,10 +358,17 @@ export default function ReceiptVoucher() {
   };
 
 
-  const unpaidBills = bills.filter(b => b.status !== 'paid');
+  const unpaidBills = bills.filter(b => {
+    if (isCancelled(b) || isConverted(b)) return false;
+    const t = String(b.invoiceType || b.data?.invoiceType || '').toLowerCase();
+    if (/quotation|quote|estimate|delivery|challan|credit/.test(t)) return false;
+    const st = String(b.status || '').toLowerCase();
+    if (st === 'paid' || st === 'credit-adjusted' || st === 'credit-balance') return false;
+    const openAmt = (Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0) - (Number(b.cnApplied) || 0);
+    return openAmt > 0.01;
+  });
   const clientNames = [...new Set(
-    bills.filter(b => (b.status === 'unpaid' || b.status === 'partial' || b.status === 'overdue'))
-      .map(b => b.clientName).filter(Boolean)
+    unpaidBills.map(b => b.clientName).filter(Boolean)
   )].sort();
 
   const previewBulk = () => {
@@ -377,29 +390,50 @@ export default function ReceiptVoucher() {
       for (const a of bulkPreview.allocations) {
         const bill = bills.find(b => b.id === a.billId);
         if (!bill) continue;
-        const entry = { amount: a.amount, date: today, mode, note: 'Bulk FIFO allocation', recordedAt: new Date().toISOString() };
+        const payId = 'rcp_blk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+        const savedRec = await saveReceipt({
+          id: payId,
+          date: today,
+          clientName: bulkClient,
+          amount: a.amount,
+          paymentMode: bulkMode,
+          againstInvoice: a.invoiceNumber,
+          invoiceNumber: a.invoiceNumber,
+          billId: bill.id,
+          note: 'Bulk FIFO allocation',
+          ownerGstin: profile?.gstin || '',
+          ownerName: profile?.businessName || '',
+        });
+        const recNo = savedRec?.receiptNumber || savedRec?.receiptNo || payId;
+        const entry = { id: payId, receiptNo: recNo, amount: a.amount, date: today, mode, note: 'Bulk FIFO allocation · ' + recNo, recordedAt: new Date().toISOString() };
         const nextPayments = [...(bill.payments || []), entry];
         const newPaid = nextPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
         const nextStatus = newPaid >= (Number(bill.totalAmount) || 0) - 0.01 ? 'paid' : 'partial';
         await saveBill({ ...bill, paidAmount: newPaid, status: nextStatus, payments: nextPayments }, { overwrite: true });
         try {
-          const jnl = journalFromPayment(bill, Number(form.amount)||0, form.paymentMode || 'bank', { id: form.id || ('rv2_' + Date.now()), date: form.date, party: form.clientName || bill.clientName });
+          const jnl = journalFromPayment(bill, Number(a.amount) || 0, bulkMode || 'bank', {
+            id: payId,
+            receiptNo: recNo,
+            date: today,
+            party: bulkClient || bill.clientName,
+          });
           if (jnl) await saveJournalIfLegacy(saveJournal, jnl);
         } catch (e) { console.warn('[ledger] receipt voucher journal', e); }
       }
-      try {
-        let receiptNo = await getNextInvoiceNumber('PAY', { explicitPrefix: true });
-        const n = String(receiptNo || '');
-        const digits = (n.match(/(\d+)\s*$/) || [])[1];
-        if (digits) receiptNo = 'PAY-' + String(Number(digits)).padStart(3, '0');
-        else if (!n.startsWith('PAY')) receiptNo = n ? 'PAY-' + n : receiptNo;
-        await saveReceipt({
-          date: today, receiptNo, clientName: bulkClient, amount: parseFloat(bulkAmount), paymentMode: bulkMode,
-          againstInvoice: bulkPreview.allocations.map(a => a.invoiceNumber).join(', '),
-          note: 'Bulk FIFO: ' + bulkPreview.allocations.length + ' invoice(s)' + (bulkPreview.leftover > 0 ? '; leftover ₹' + bulkPreview.leftover : ''),
-          ownerGstin: profile?.gstin || '', ownerName: profile?.businessName || '',
-        });
-      } catch { /* non-fatal */ }
+      if ((Number(bulkPreview.leftover) || 0) > 0.01) {
+        try {
+          await saveReceipt({
+            date: today,
+            clientName: bulkClient,
+            amount: Number(bulkPreview.leftover),
+            paymentMode: bulkMode,
+            paymentType: 'advance',
+            note: 'Bulk FIFO unallocated advance',
+            ownerGstin: profile?.gstin || '',
+            ownerName: profile?.businessName || '',
+          });
+        } catch { /* non-fatal */ }
+      }
       toast('Allocated across ' + bulkPreview.allocations.length + ' invoice(s)', 'success');
       setShowBulk(false); setBulkPreview(null); setBulkClient(''); setBulkAmount('');
       loadData();
@@ -801,29 +835,52 @@ export default function ReceiptVoucher() {
               </thead>
               <tbody>
                 {filtered.map(rcp => {
+                  const isReversal = !!(rcp.isReversal || rcp.voucherType === 'reversal' || rcp.type === 'receipt-reversal');
+                  const isReversed = !!(rcp.isReversed || String(rcp.status || '').toLowerCase() === 'reversed');
                   const isOut = rcp.direction === 'out' || rcp.paymentType === 'vendor';
                   return (
-                  <tr key={rcp.id}>
+                  <tr key={rcp.id} style={isReversed ? { opacity: 0.68 } : (isReversal ? { background: 'rgba(245,158,11,0.06)' } : undefined)}>
                     <td className="text-muted">{rcp.date ? new Date(rcp.date).toLocaleDateString('en-IN') : ''}</td>
-                    <td><span className="invoice-badge">{rcp.receiptNo}</span></td>
                     <td>
-                      <span className="badge" style={{ background: isOut ? 'rgba(220,38,38,0.1)' : 'rgba(16,185,129,0.1)', color: isOut ? '#dc2626' : '#059669' }}>
-                        {rcp.paymentType === 'vendor' ? 'Outflow (Vendor)' : rcp.paymentType === 'advance' ? 'Advance In' : 'Invoice Payment In'}
-                      </span>
+                      <span className="invoice-badge">{rcp.receiptNo || rcp.receiptNumber}</span>
+                      {isReversed && rcp.reversalVoucherNumber && (
+                        <div style={{ fontSize: '0.68rem', color: '#b45309', marginTop: 2 }}>Reversed by {rcp.reversalVoucherNumber}</div>
+                      )}
+                      {isReversal && rcp.originalReceiptNumber && (
+                        <div style={{ fontSize: '0.68rem', color: '#64748b', marginTop: 2 }}>Reverses {rcp.originalReceiptNumber}</div>
+                      )}
+                    </td>
+                    <td>
+                      {isReversal ? (
+                        <span className="badge" style={{ background: 'rgba(245,158,11,0.16)', color: '#b45309' }}>Reversal Voucher</span>
+                      ) : isReversed ? (
+                        <span className="badge" style={{ background: 'rgba(100,116,139,0.15)', color: '#475569' }}>Reversed</span>
+                      ) : (
+                        <span className="badge" style={{ background: isOut ? 'rgba(220,38,38,0.1)' : 'rgba(16,185,129,0.1)', color: isOut ? '#dc2626' : '#059669' }}>
+                          {rcp.paymentType === 'vendor' ? 'Outflow (Vendor)' : rcp.paymentType === 'advance' ? 'Advance In' : 'Invoice Payment In'}
+                        </span>
+                      )}
                     </td>
                     <td className="font-medium">{rcp.clientName}</td>
                     <td className="text-muted">{rcp.againstInvoice || rcp.workOrderNo || '-'}</td>
                     <td style={{ textAlign: 'right' }} className="font-bold">
-                      <span style={{ color: isOut ? '#dc2626' : '#1e293b' }}>
+                      <span style={{
+                        color: isReversed ? '#64748b' : (isReversal ? '#b45309' : (isOut ? '#dc2626' : '#1e293b')),
+                        textDecoration: isReversed ? 'line-through' : 'none',
+                      }}>
                         {isOut ? '-' : '+'}{formatCurrency(Math.abs(rcp.amount))}
                       </span>
                     </td>
-                    <td className="text-muted">{rcp.paymentMode}</td>
+                    <td className="text-muted">{rcp.paymentMode || rcp.mode}</td>
                     <td>
                       <div className="table-actions">
                         <button className="icon-btn icon-btn-blue" onClick={() => downloadReceiptPdf(rcp)} title="Download PDF"><Printer size={15} /></button>
-                        <button className="icon-btn" onClick={() => openEdit(rcp)} title="Edit"><Pencil size={15} /></button>
-                        <button className="icon-btn icon-btn-red" onClick={() => handleDelete(rcp.id)} title="Delete"><Trash2 size={15} /></button>
+                        {!isReversed && !isReversal && (
+                          <>
+                            <button className="icon-btn" onClick={() => openEdit(rcp)} title="Edit"><Pencil size={15} /></button>
+                            <button className="icon-btn icon-btn-red" onClick={() => handleDelete(rcp.id)} title="Reverse & Void (keeps audit trail)"><Trash2 size={15} /></button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>

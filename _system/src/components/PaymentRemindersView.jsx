@@ -5,7 +5,8 @@ import { Bell, RefreshCw, Mail, MessageCircle, ExternalLink, IndianRupee } from 
 import { getAllBills } from '../store';
 import { formatCurrency } from '../utils';
 import { isReceivableDocument, isCancelled, isConverted, normalizeInvoiceType } from '../utils/revenueFilter';
-import { buildWhatsAppDueReminderText, buildWhatsAppDueUrl } from '../utils/paymentShare';
+import { buildWhatsAppDueReminderText } from '../utils/paymentShare';
+import { sharePdfOnWhatsApp, buildBillPdfBlob } from '../utils/whatsappPdfShare';
 
 function daysOverdue(dueOrInv) {
   if (!dueOrInv) return 0;
@@ -156,7 +157,7 @@ export default function PaymentRemindersView({ onOpenInvoice }) {
     }
   };
 
-  const openWhatsApp = (b) => {
+  const openWhatsApp = async (b) => {
     const phone = b.data?.client?.phone || b.clientPhone || '';
     const text = buildWhatsAppDueReminderText({
       clientName: b.clientName || 'Customer',
@@ -166,12 +167,15 @@ export default function PaymentRemindersView({ onOpenInvoice }) {
       companyName: b.data?.profile?.businessName || '',
       upiId: b.data?.profile?.upiId || '',
     });
-    const url = buildWhatsAppDueUrl(phone, text);
-    if (!url) {
-      toast('Add client mobile number (10 digits) to send WhatsApp reminder', 'warning');
-      return;
-    }
-    window.open(url, '_blank', 'noopener,noreferrer');
+    await sharePdfOnWhatsApp({
+      phone,
+      message: text,
+      title: `Payment Reminder — ${b.invoiceNumber || ''}`,
+      filename: `${b.invoiceNumber || 'Invoice'}.pdf`,
+      getPdfBlob: () => buildBillPdfBlob(b, b.data?.profile || {}),
+      toast,
+      requirePhone: true,
+    });
   };
 
   const openInv = (b) => {

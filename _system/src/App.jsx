@@ -1,18 +1,19 @@
 import { loadMasterDataFromServer } from './utils/masterData';
 import { hydratePrintSettingsFromServer } from './utils/printSettings';
 import { hydrateChartPrefsFromServer } from './utils/chartPrefs';
-import HrmView from './components/HrmView';
-import DataExportView from './components/DataExportView';
-import ActivityLogView from './components/ActivityLogView';
-import DashboardChartSettings from './components/DashboardChartSettings';
+import TopProgressBar from './components/TopProgressBar';
+const HrmView = lazy(() => import('./components/HrmView'));
+const DataExportView = lazy(() => import('./components/DataExportView'));
+const ActivityLogView = lazy(() => import('./components/ActivityLogView'));
+const DashboardChartSettings = lazy(() => import('./components/DashboardChartSettings'));
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { Home, FileText, Settings, Plus, Users, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Calculator, HardDrive, Menu, ClipboardList, ShoppingBag, Banknote, Activity, Target, CheckSquare, Scale, Landmark, ScrollText, Truck, Layers } from 'lucide-react';
-import { getAllProfiles, saveProfile, getEnabledModules, getAllBills, getAllProducts, getStockAlertSettings, getAllClients } from './store';
+import { getAllProfiles, getProfile, saveProfile, getEnabledModules, getAllBills, getAllProducts, getStockAlertSettings, getAllClients } from './store';
 import { isModuleEnabled, getUpcomingFilings } from './utils';
 
 import Dashboard from './components/Dashboard';
 import TopCreateMenu from './components/TopCreateMenu';
-import InvoiceGenerator from './components/InvoiceGenerator';
+const InvoiceGenerator = lazy(() => import('./components/InvoiceGenerator'));
 import SetupWizard from './components/SetupWizard';
 import ToastContainer, { toast } from './components/Toast';
 import { shouldNagBackup, backupNagMessage } from './utils/backupNag';
@@ -327,7 +328,7 @@ function App() {
 
   // --- Computed Values & Memos ---
   const updateBannerVisible = updateInfo?.updateAvailable && localStorage.getItem('freegstbill_dismissedUpdate') !== updateInfo.latest;
-  const businessKey = String(profile?.gstin || profile?.businessName || '').trim().toUpperCase();
+  const businessKey = String(profile?.id || profile?.profileId || profile?.gstin || profile?.businessName || 'default').trim().toUpperCase();
   const sidebarExpanded = !sidebarCollapsed || sidebarHovered || navOpen;
 
   const notifSignatures = useMemo(() => ({
@@ -384,12 +385,15 @@ function App() {
     setShowUpdateModal(false);
   };
 
+  const refreshProfiles = () => getAllProfiles().then(setAllProfiles).catch(() => {});
+
   const handleSwitchProfile = async (bp) => {
     setShowProfileMenu(false);
     const loaded = { ...bp };
-    delete loaded.id;
     await saveProfile(loaded);
-    setProfile(loaded);
+    const nextProf = await getProfile().catch(() => loaded);
+    setProfile(nextProf || loaded);
+    refreshProfiles();
   };
 
   const toggleNavGroup = (g) => {
@@ -583,25 +587,20 @@ function App() {
     { id: 'costcenters', icon: Building2, label: 'Master data', module: 'settings', group: 'Operations' },
     { id: 'inventory', icon: Package, label: 'Services', module: 'inventory', group: 'Operations' },
     { id: 'receipts', icon: Receipt, label: 'Receipts', module: 'receipts', group: 'Cash & Banking' },
-    { id: 'cashbook', icon: Banknote, label: 'Cash Book', module: 'reports', group: 'Cash & Banking' },
     { id: 'payrecon', icon: Scale, label: 'Payment Reconciliation', module: 'reports', group: 'Cash & Banking' },
-    // Bank Feed moved under Cash Book tabs (still routable as bankfeed)
-    { id: 'vouchers', icon: Calculator, label: 'Vouchers', module: 'reports', group: 'Accounting' },
-    { id: 'coa', icon: Layers, label: 'Chart of Accounts', module: 'reports', group: 'Accounting' },
-    { id: 'generalledger', icon: ScrollText, label: 'General Ledger', module: 'reports', group: 'Accounting' },
+    // Bank Feed moved under Cash Book; Cash Book, General Ledger & Vouchers consolidated under Financial Books tabs (routes remain active).
     { id: 'finbooks', icon: Landmark, label: 'Financial Books', module: 'reports', group: 'Accounting' },
+    { id: 'coa', icon: Layers, label: 'Chart of Accounts', module: 'reports', group: 'Accounting' },
     { id: 'budgets', icon: Target, label: 'Budgets', module: 'reports', group: 'Accounting' },
-    // Service Revenue: use Reports → Service / Product Performance (avoid duplicate nav)
-    { id: 'analytics', icon: BarChart3, label: 'Analytics', module: 'reports', group: 'Reports' },
+    // Service Revenue, Analytics, Audit Report & Data Export consolidated inside Reports tabs (routes remain active).
     { id: 'reports', icon: BarChart3, label: 'Reports', module: 'reports', group: 'Reports' },
-    // Data export lives under Reports (avoid duplicate sidebar entry)
     { id: 'filing', icon: BookOpen, label: 'GST Returns', module: 'gstReturns', group: 'Tax & Compliance' },
     { id: 'incometax', icon: Calculator, label: 'Income Tax', module: 'incomeTax', group: 'Tax & Compliance' },
     { id: 'hrm', icon: Users, label: 'HRMS', module: 'hrm', group: 'HR & Payroll' },
     { id: 'tasks', icon: CheckSquare, label: 'Tasks', module: 'tasks', group: 'Administration' },
     // Workflow rules: keep route, open from Settings → Modules (reduces Administration clutter)
     // { id: 'workflows', icon: CheckSquare, label: 'Workflow rules', module: 'dashboard', group: 'Administration' },
-    { id: 'activity-log', icon: Activity, label: 'Activity Log', module: 'dashboard', group: 'Administration' },
+    { id: 'activity-log', icon: Activity, label: 'Activity & Audit', module: 'dashboard', group: 'Administration' },
     { id: 'system-health', icon: Activity, label: 'System Health', module: 'dashboard', group: 'Administration' },
     { id: 'guide', icon: HelpCircle, label: 'User Guide', module: 'dashboard', group: 'Administration' },
     { id: 'notifications', icon: Bell, label: 'Notifications', module: 'dashboard', group: 'Administration', onClick: () => setShowNotifs(true) },
@@ -770,13 +769,24 @@ function App() {
         const today = new Date().toISOString().split('T')[0];
         const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 3);
         const tomorrowStr = tomorrow.toISOString().split('T')[0];
+        const isOpenBillForDue = (b) => {
+          const st = String(b?.status || '').toLowerCase();
+          if (['paid', 'cancelled', 'canceled', 'converted', 'credit-adjusted', 'credit-balance'].includes(st)) return false;
+          if (b?.deleted || b?.isDeleted || b?.is_deleted || b?.convertedToInvoiceId) return false;
+          const t = String(b?.invoiceType || b?.data?.invoiceType || '').toLowerCase();
+          if (/quotation|quote|estimate|delivery|challan|credit/.test(t)) return false;
+          const openAmt = (Number(b?.totalAmount) || 0) - (Number(b?.paidAmount) || 0) - (Number(b?.cnApplied) || 0);
+          return openAmt > 0.01;
+        };
         const overdue = bills.filter(b => {
+          if (!isOpenBillForDue(b)) return false;
           const d = b.data?.details?.dueDate;
-          return d && d < today && b.status !== 'paid';
+          return d && d < today;
         });
         const dueSoon = bills.filter(b => {
+          if (!isOpenBillForDue(b)) return false;
           const d = b.data?.details?.dueDate;
-          return d && d >= today && d <= tomorrowStr && b.status !== 'paid';
+          return d && d >= today && d <= tomorrowStr;
         });
         const stockThreshold = Number(stockAlertCfg?.threshold ?? 5);
         const lowStock = stockAlertCfg?.enabled === false
@@ -1041,6 +1051,24 @@ function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [showPalette, paletteIdx, filteredPalette]);
 
+  // Tally/Zoho-style quick keyboard shortcuts (Alt+I/V/B/G/R/H) — ignored while typing in fields
+  useEffect(() => {
+    const onAltNav = (e) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      const tag = (e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+      const k = String(e.key || '').toLowerCase();
+      if (k === 'i') { e.preventDefault(); handleNewInvoice(); }
+      else if (k === 'v') { e.preventDefault(); setCurrentView('finbooks'); }
+      else if (k === 'b') { e.preventDefault(); setCurrentView('cashbook'); }
+      else if (k === 'g') { e.preventDefault(); setCurrentView('filing'); }
+      else if (k === 'r') { e.preventDefault(); setCurrentView('reports'); }
+      else if (k === 'h') { e.preventDefault(); setCurrentView('hrm'); }
+    };
+    window.addEventListener('keydown', onAltNav);
+    return () => window.removeEventListener('keydown', onAltNav);
+  }, [handleNewInvoice]);
+
   if (serverDown) {
     return (
       <ServerDownPanel
@@ -1098,6 +1126,7 @@ function App() {
 
   return (
     <div className={'app-layout' + (sidebarCollapsed && !sidebarHovered ? ' app-layout-sidebar-collapsed' : '')}>
+      <TopProgressBar triggerKey={currentView + '_' + businessKey} />
       {showWizard && <SetupWizard onClose={() => setShowWizard(false)} />}
       {showResumeSetupPill && (
         <button type="button"
@@ -1153,13 +1182,19 @@ function App() {
           <div className="profile-switcher-row">
             <button
               className="profile-switcher-btn"
-              onClick={() => allProfiles.length > 1 && setShowProfileMenu(v => !v)}
-              title={allProfiles.length > 1 ? 'Switch business profile' : profile?.businessName || 'My Business'}
-              style={{ cursor: allProfiles.length > 1 ? 'pointer' : 'default' }}
+              onClick={() => setShowProfileMenu(v => !v)}
+              title={profile?.businessName ? `${profile.businessName}${profile?.gstin ? ' · ' + profile.gstin : ''} (click to switch)` : 'Switch business profile'}
+              style={{ cursor: 'pointer', minWidth: 0 }}
             >
-              <Building2 size={14} />
-              <span className="profile-switcher-name" title={profile?.businessName || 'My Business'}>Business</span>
-              {allProfiles.length > 1 && <ChevronDown size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />}
+              <Building2 size={14} style={{ flexShrink: 0 }} />
+              <span
+                className="profile-switcher-name"
+                style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left', flex: 1, minWidth: 0 }}
+                title={profile?.businessName || 'My Business'}
+              >
+                {profile?.businessName || 'Business'}
+              </span>
+              <ChevronDown size={13} style={{ marginLeft: 'auto', opacity: 0.6, flexShrink: 0 }} />
             </button>
             <button
               className="profile-switcher-edit"
@@ -1171,15 +1206,26 @@ function App() {
           </div>
           {showProfileMenu && (
             <div className="profile-switcher-menu">
-              {allProfiles.map(bp => (
-                <button
-                  key={bp.id || bp.businessName}
-                  className={'profile-switcher-item' + (bp.businessName?.trim().toLowerCase() === profile?.businessName?.trim().toLowerCase() ? ' active' : '')}
-                  onClick={() => handleSwitchProfile(bp)}
-                >
-                  {bp.businessName}
-                </button>
-              ))}
+              {allProfiles.map(bp => {
+                const isActive = (bp.id && profile?.id && String(bp.id) === String(profile.id))
+                  || (bp.gstin && profile?.gstin && bp.gstin.trim().toUpperCase() === profile.gstin.trim().toUpperCase())
+                  || (bp.businessName?.trim().toLowerCase() === profile?.businessName?.trim().toLowerCase());
+                return (
+                  <button
+                    key={bp.id || bp.gstin || bp.businessName}
+                    className={'profile-switcher-item' + (isActive ? ' active' : '')}
+                    onClick={() => handleSwitchProfile(bp)}
+                    title={bp.gstin || bp.businessName}
+                  >
+                    <div style={{ fontWeight: isActive ? 700 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {bp.businessName}
+                    </div>
+                    {bp.gstin && (
+                      <div style={{ fontSize: '0.68rem', opacity: 0.7, fontFamily: 'monospace' }}>{bp.gstin}</div>
+                    )}
+                  </button>
+                );
+              })}
               <button
                 className="profile-switcher-item profile-switcher-manage"
                 onClick={() => { setShowProfileMenu(false); setCurrentView('settings'); }}
@@ -1324,6 +1370,7 @@ function App() {
       <div className="main-content">
         {(currentView === 'dashboard' || currentView === 'invoices') && (
           <Dashboard
+            key={businessKey + '_' + (currentView === 'invoices' ? 'inv' : 'dash')}
             listMode={currentView === 'invoices'}
             onNew={handleNewInvoice}
             onEdit={handleEditInvoice}
@@ -1343,20 +1390,22 @@ function App() {
           />
         )}
         {currentView === 'new' && (
-          <InvoiceGenerator
-            onBack={() => { setEditingBill(null); setCurrentView('invoices'); }}
-            profile={profile} editingBill={editingBill}
-          />
+          <Suspense fallback={<ViewLoading />}>
+            <InvoiceGenerator
+              onBack={() => { setEditingBill(null); setCurrentView('invoices'); }}
+              profile={profile} editingBill={editingBill}
+            />
+          </Suspense>
         )}
         <Suspense fallback={<ViewLoading />}>
         {currentView === 'vendors' && (
           <VendorsView key={businessKey} />
         )}
         {currentView === 'clients' && (
-          <ClientsView onNew={handleNewInvoice} onEdit={handleEditInvoice} onDuplicate={handleDuplicateInvoice} />
+          <ClientsView key={businessKey} onNew={handleNewInvoice} onEdit={handleEditInvoice} onDuplicate={handleDuplicateInvoice} />
         )}
         {currentView === 'inventory' && (
-          <InventoryView />
+          <InventoryView key={businessKey} />
         )}
         {currentView === 'expenses' && (
           <ExpenseTracker key={businessKey} />
@@ -1371,7 +1420,7 @@ function App() {
           <PurchaseOrdersView key={businessKey} />
         )}
         {currentView === 'cashbook' && (
-          <CashBookView key={businessKey} />
+          <Suspense fallback={<ViewLoading />}><FinancialBooksView key={businessKey} initialTab="cashbook" /></Suspense>
         )}
         {currentView === 'costcenters' && (
           <CostCentersView key={businessKey} />
@@ -1380,13 +1429,13 @@ function App() {
           <ChartOfAccountsView key={businessKey} />
         )}
         {currentView === 'generalledger' && (
-          <GeneralLedgerView key={businessKey} />
+          <Suspense fallback={<ViewLoading />}><FinancialBooksView key={businessKey} initialTab="gl" /></Suspense>
         )}
         {currentView === 'servicerev' && (
           <Suspense fallback={<ViewLoading />}><ServiceRevenueReport key={businessKey} /></Suspense>
         )}
         {currentView === 'finbooks' && (
-          <Suspense fallback={<ViewLoading />}><FinancialBooksView key={businessKey} /></Suspense>
+          <Suspense fallback={<ViewLoading />}><FinancialBooksView key={businessKey} initialTab="tb" /></Suspense>
         )}
         {currentView === 'budgets' && (
           <Suspense fallback={<ViewLoading />}><BudgetSettingsView key={businessKey} /></Suspense>
@@ -1398,7 +1447,7 @@ function App() {
           <Suspense fallback={<ViewLoading />}><BankFeedView key={businessKey} /></Suspense>
         )}
         {currentView === 'vouchers' && (
-          <Suspense fallback={<ViewLoading />}><VoucherEntryView key={businessKey} /></Suspense>
+          <Suspense fallback={<ViewLoading />}><FinancialBooksView key={businessKey} initialTab="vouchers" /></Suspense>
         )}
         {currentView === 'recurring' && (
           <RecurringInvoices key={businessKey} onEdit={handleEditInvoice} />
@@ -1407,10 +1456,10 @@ function App() {
           <ReceiptVoucher key={businessKey} />
         )}
         {currentView === 'analytics' && (
-          <Suspense fallback={<ViewLoading />}><AnalyticsView key={businessKey} /></Suspense>
+          <ReportsView key={businessKey} initialTab="analytics" />
         )}
         {currentView === 'reports' && (
-          <ReportsView key={businessKey} />
+          <ReportsView key={businessKey} initialTab="pl" />
         )}
         {currentView === 'dataexport' && (
           <Suspense fallback={<ViewLoading />}><DataExportView key={businessKey} /></Suspense>
@@ -1428,22 +1477,22 @@ function App() {
           <Suspense fallback={<ViewLoading />}><WorkflowRulesView key={businessKey} /></Suspense>
         )}
         {currentView === 'tasks' ? (
-            <Suspense fallback={null}><TasksView /></Suspense>
-          ) : currentView === 'hrm' ? <HrmView />
-        : currentView === 'activity-log' ? <ActivityLogView />
+            <Suspense fallback={null}><TasksView key={businessKey} /></Suspense>
+          ) : currentView === 'hrm' ? <HrmView key={businessKey} />
+        : currentView === 'activity-log' ? <ActivityLogView key={businessKey} />
         : currentView === 'system-health' ? (
-          <Suspense fallback={<ViewLoading />}><SystemHealthView /></Suspense>
+          <Suspense fallback={<ViewLoading />}><SystemHealthView key={businessKey} /></Suspense>
         )
         : currentView === 'payment-reminders' ? (
-          <Suspense fallback={<ViewLoading />}><PaymentRemindersView /></Suspense>
+          <Suspense fallback={<ViewLoading />}><PaymentRemindersView key={businessKey} /></Suspense>
         )
         : currentView === 'einvoice' ? (
           <Suspense fallback={<ViewLoading />}><SettingsView /></Suspense>
         )
         : currentView === 'chart-settings' ? (
-          <SettingsView onSaved={(p) => setProfile(p)} />
+          <SettingsView onSaved={(p) => { setProfile(p); refreshProfiles(); }} />
         ) : currentView === 'settings' && (
-          <SettingsView onSaved={(p) => setProfile(p)} />
+          <SettingsView onSaved={(p) => { setProfile(p); refreshProfiles(); }} />
         )}
         {currentView === 'controlpanel' && (
           <ControlPanel />

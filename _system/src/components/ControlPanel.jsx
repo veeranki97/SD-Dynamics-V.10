@@ -3,6 +3,7 @@ import { Download, RefreshCw, Package, FolderOpen, HardDrive, StopCircle, Upload
 import PageHeader from './PageHeader';
 import { toast } from './Toast';
 import { confirmAction, promptAction } from './ConfirmModal';
+import ActionProgressModal from './ActionProgressModal';
 import { triggerBackup, getBackupsList, restoreBackup, logActivity } from '../store';
 
 // Control Panel — works without HTA/_system-scripts (in-app backup/restore/move).
@@ -11,6 +12,11 @@ export default function ControlPanel() {
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState(null);
   const [lastResult, setLastResult] = useState(null);
+  const [prog, setProg] = useState({ open: false, title: '', message: '', progress: 0, state: 'running' });
+
+  const startProg = (title, message, progress = 25) => setProg({ open: true, title, message, progress, state: 'running' });
+  const doneProg = (title, message) => setProg({ open: true, title, message, progress: 100, state: 'done' });
+  const failProg = (title, message) => setProg({ open: true, title, message, progress: 100, state: 'error' });
 
   useEffect(() => {
     fetch('/api/control-panel/status')
@@ -37,17 +43,19 @@ export default function ControlPanel() {
     setLastResult(null);
     try {
       if (action === 'backup') {
+        startProg('Creating Backup…', 'Snapshotting SQLite database & JSON files to your backup folder…', 40);
         try {
           await triggerBackup();
           try {
-            await logActivity({ entityType: 'system', entityId: 'backup', action: 'create', diff: { note: 'Control Panel backup → data/backups/YYYY-MM-DD' } });
+            await logActivity({ entityType: 'system', entityId: 'backup', action: 'create', diff: { note: 'Control Panel backup' } });
           } catch (_) {}
           setLastResult({
             action,
             ok: true,
-            message: 'Snapshot saved under data/backups/ (today’s date folder). Use “Open Backups Folder” to see it.',
+            message: 'Snapshot saved to your configured backup folder. Use “Open Backups Folder” to view it.',
           });
-          toast('Backup completed — data/backups/', 'success');
+          doneProg('Backup Complete', 'Today’s dated snapshot was saved safely.');
+          toast('Backup completed', 'success');
           return;
         } catch (e1) {
           console.warn('[backup] in-app failed', e1);
@@ -105,13 +113,16 @@ export default function ControlPanel() {
         tone: 'warning',
       });
       if (!ok) return;
+      startProg('Restoring Backup ' + d + '…', 'Creating safety pre-restore snapshot first…', 30);
       await restoreBackup(d);
       try {
         await logActivity({ entityType: 'system', entityId: d, action: 'update', diff: { note: 'Restore daily backup ' + d } });
       } catch (_) {}
       setLastResult({ action: 'restore', ok: true, message: 'Restored ' + d + '. Restart the app (Stop Server → Open App).' });
+      doneProg('Restore Completed', 'Restored ' + d + '. Please restart SD Dynamics to reload SQLite.');
       toast('Restore completed — please restart the app', 'success');
     } catch (e) {
+      failProg('Restore Failed', e.message || String(e));
       setLastResult({ action: 'restore', ok: false, error: e.message || String(e) });
       toast('Restore failed — ' + (e.message || e), 'error');
     } finally {
@@ -130,6 +141,7 @@ export default function ControlPanel() {
         tone: 'primary',
       });
       if (!ok) return;
+      startProg('Exporting Move ZIP…', 'Compressing your live data folder for transfer to another PC…', 45);
       const r = await fetch('/api/control-panel/export-move', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -140,8 +152,10 @@ export default function ControlPanel() {
         try {
           await logActivity({ entityType: 'system', entityId: 'move-export', action: 'create', diff: { path: data.path } });
         } catch (_) {}
+        doneProg('Move ZIP Ready', data.path || 'Created successfully on your Desktop.');
         toast('Move ZIP created' + (data.path ? (': ' + data.path) : ''), 'success');
       } else {
+        failProg('Export Failed', data.error || 'Could not create move ZIP');
         toast('Move export failed — ' + (data.error || 'unknown'), 'error');
       }
     } catch (e) {
@@ -155,6 +169,11 @@ export default function ControlPanel() {
   const launchScript = async (action) => {
     setBusy(action);
     setLastResult(null);
+    startProg(
+      action === 'update' ? 'Updating Software…' : `Running ${prettyAction(action)}…`,
+      action === 'update' ? 'Backing up your data first and pulling the latest GitHub Release…' : 'Please wait while the action completes…',
+      35
+    );
     try {
       const r = await fetch('/api/control-panel/launch-script', {
         method: 'POST',
@@ -163,9 +182,15 @@ export default function ControlPanel() {
       });
       const data = await r.json();
       setLastResult({ action, ...data });
-      if (data.ok) toast(`${prettyAction(action)} completed.`, 'success');
-      else toast(`${prettyAction(action)} failed — ${data.error || 'see details below'}`, 'error');
+      if (data.ok) {
+        doneProg(`${prettyAction(action)} Completed`, action === 'update' ? 'Update launched / completed safely. Your data is backed up.' : 'Completed successfully.');
+        toast(`${prettyAction(action)} completed.`, 'success');
+      } else {
+        failProg(`${prettyAction(action)} Failed`, data.error || 'See details below.');
+        toast(`${prettyAction(action)} failed — ${data.error || 'see details below'}`, 'error');
+      }
     } catch (e) {
+      failProg(`${prettyAction(action)} Failed`, e.message);
       setLastResult({ action, ok: false, error: e.message });
       toast(`${prettyAction(action)} failed — ${e.message}`, 'error');
     } finally {
@@ -177,6 +202,7 @@ export default function ControlPanel() {
 
   return (
     <div className="dashboard-container">
+      <ActionProgressModal {...prog} onClose={() => setProg(p => ({ ...p, open: false }))} />
       <PageHeader
         icon={<HardDrive size={22} />}
         title="Control Panel"

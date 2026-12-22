@@ -32,22 +32,52 @@ function absoluteTime(iso) {
   return Number.isNaN(date.getTime()) ? String(iso) : date.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-/** Prefer human voucher (REC/SD/…) over internal pay_/bill_ ids. */
+/** Unwrap auditChange's { before, after } diff nodes safely. */
+function unwrapDiffValue(val) {
+  if (val && typeof val === 'object' && !Array.isArray(val) && ('after' in val || 'before' in val)) {
+    return val.after !== undefined ? val.after : val.before;
+  }
+  return val;
+}
+
+/** Human-readable status string, formatting { before, after } diffs without [object Object]. */
+function formatStatusValue(val) {
+  if (val == null || val === '') return '';
+  if (typeof val === 'object' && !Array.isArray(val) && ('before' in val || 'after' in val)) {
+    const before = val.before != null && val.before !== '' ? String(val.before) : '';
+    const after = val.after != null && val.after !== '' ? String(val.after) : '';
+    if (before && after && before !== after) return `${before} → ${after}`;
+    return after || before || '';
+  }
+  return typeof val === 'object' ? JSON.stringify(val) : String(val);
+}
+
+/** Prefer human voucher (REC/SD/…) appropriate to entityType over internal ids. */
 function displayEntityId(row) {
   const diff = row?.diff || {};
-  const candidates = [
-    diff.receiptNumber,
-    diff.receiptNo,
-    diff.invoiceNumber,
-    row?.entityId,
-  ];
+  const entityType = String(row?.entityType || '').toLowerCase();
+  const isReceiptEntity = entityType === 'receipt' || entityType === 'payment';
+  const candidates = isReceiptEntity
+    ? [
+        unwrapDiffValue(diff.receiptNumber),
+        unwrapDiffValue(diff.receiptNo),
+        row?.entityId,
+        unwrapDiffValue(diff.invoiceNumber),
+      ]
+    : [
+        unwrapDiffValue(diff.invoiceNumber),
+        unwrapDiffValue(diff.poNumber),
+        row?.entityId,
+        unwrapDiffValue(diff.receiptNumber),
+        unwrapDiffValue(diff.receiptNo),
+      ];
   for (const c of candidates) {
     const s = String(c || '').trim();
-    if (s && /^(REC|SD|INV|TI|PI|QUO|CN|DC|PUR|EXP|PO|WO)\//i.test(s)) return s;
+    if (s && /^(REC|SD|INV|TI|PI|QUO|CN|DN|DC|PUR|EXP|PO|WO)\//i.test(s)) return s;
   }
   for (const c of candidates) {
     const s = String(c || '').trim();
-    if (s && !/^pay_/i.test(s) && !/^rcpt_/i.test(s)) return s;
+    if (s && !/^pay_/i.test(s) && !/^rcpt_/i.test(s) && !/^bill_/i.test(s)) return s;
   }
   return String(row?.entityId || '').trim();
 }
@@ -61,7 +91,12 @@ function formatMoney(value) {
 
 function normalizedAction(row) {
   const action = String(row?.action || '').toLowerCase();
-  const diffStatus = String(row?.diff?.status || '').toLowerCase();
+  const rawStatus = row?.diff?.status;
+  const diffStatus = String(unwrapDiffValue(rawStatus) || '').toLowerCase();
+  const isAdvanceTransfer = Boolean(unwrapDiffValue(row?.diff?.advanceApplied) || unwrapDiffValue(row?.diff?.convertedFrom));
+  const paidDiff = row?.diff?.paidAmount;
+  const isPaidDecrease = paidDiff && typeof paidDiff === 'object' && 'before' in paidDiff && 'after' in paidDiff
+    && Number(paidDiff.after || 0) < Number(paidDiff.before || 0);
   if (['cancel', 'delete', 'soft_delete'].includes(action)) return 'cancel';
   // Legacy: cancel was saved as update/edit with status cancelled
   if (diffStatus === 'cancelled' || diffStatus === 'canceled') return 'cancel';
@@ -69,7 +104,7 @@ function normalizedAction(row) {
   if (action === 'status_partial' || action === 'status_unpaid') return 'status';
   if (action === 'create') return 'create';
   if (['update', 'save'].includes(action)) {
-    if (row?.diff?.paidAmount != null || row?.diff?.payments != null || ['paid', 'partial'].includes(diffStatus)) return 'payment';
+    if (!isAdvanceTransfer && !isPaidDecrease && (row?.diff?.paidAmount != null || row?.diff?.payments != null || ['paid', 'partial'].includes(diffStatus))) return 'payment';
     return 'update';
   }
   if (['open', 'view'].includes(action)) return 'view';
@@ -101,28 +136,37 @@ function phraseFor(row) {
   const id = displayEntityId(row);
   const who = row.user && row.user !== 'local' && row.user !== 'server' ? row.user : 'You';
   const diff = row.diff || {};
-  const diffStatus = String(diff.status || '').toLowerCase();
-  const amt = diff.amount != null ? Number(diff.amount) : null;
+  const diffStatus = String(unwrapDiffValue(diff.status) || '').toLowerCase();
+  const rawAmt = unwrapDiffValue(diff.amount);
+  const amt = rawAmt != null ? Number(rawAmt) : null;
   const amtStr = amt != null && Number.isFinite(amt) ? ` ${formatMoney(amt)}` : '';
+  const rcptNo = String(unwrapDiffValue(diff.receiptNo) || unwrapDiffValue(diff.receiptNumber) || '').trim();
+  const rcptTag = rcptNo && id !== rcptNo && !type.includes('receipt') ? ` (${rcptNo})` : '';
   const reference = `${type}${id ? ` ${id}` : ''}`;
+  const isAdvanceTransfer = Boolean(unwrapDiffValue(diff.advanceApplied) || unwrapDiffValue(diff.convertedFrom));
+  const paidDiff = diff.paidAmount;
+  const isPaidDecrease = paidDiff && typeof paidDiff === 'object' && 'before' in paidDiff && 'after' in paidDiff
+    && Number(paidDiff.after || 0) < Number(paidDiff.before || 0);
 
   if (action === 'create') return `${who} created ${reference}`;
-  if (action === 'payment_paid' || action === 'mark_paid' || (action === 'payment' && String(diff.status || '').toLowerCase() === 'paid')) {
-    return `${who} recorded payment${amtStr} and marked ${reference} paid`;
+  if (action === 'payment_paid' || action === 'mark_paid' || (action === 'payment' && diffStatus === 'paid')) {
+    return `${who} recorded payment${amtStr}${rcptTag} and marked ${reference} paid`;
   }
-  if (action === 'payment' || action === 'payment_partial' || action === 'record_payment') return `${who} recorded payment${amtStr} on ${reference}`;
+  if (action === 'payment' || action === 'payment_partial' || action === 'record_payment') return `${who} recorded payment${amtStr}${rcptTag} on ${reference}`;
   if (action === 'status_paid') return `${who} marked ${reference} paid`;
   if (action === 'status_partial') return `${who} marked ${reference} partially paid`;
   if (action === 'status_unpaid') return `${who} marked ${reference} unpaid`;
   if (action === 'cancel' || action === 'delete' || action === 'soft_delete' || diffStatus === 'cancelled' || diffStatus === 'canceled') return `${who} cancelled ${reference}`;
   if (action === 'open' || action === 'view') return `${who} opened ${reference}`;
-  if ((action === 'update' || action === 'save') && (diff.paidAmount != null || diff.payments != null) && diff.status) {
-    const status = String(diff.status).toLowerCase();
-    if (status === 'paid') return `${who} recorded payment${amtStr} and marked ${reference} paid`;
-    if (status === 'partial') return `${who} recorded payment${amtStr} on ${reference}`;
+  if (action === 'update' || action === 'save') {
+    if (isPaidDecrease) return `${who} reversed payment on ${reference}`;
+    if (isAdvanceTransfer) return `${who} applied source advance to ${reference}`;
+    if (diff.paidAmount != null || diff.payments != null || diff.status != null) {
+      if (diffStatus === 'paid') return `${who} recorded payment${amtStr}${rcptTag} and marked ${reference} paid`;
+      if (diffStatus === 'partial') return `${who} recorded payment${amtStr}${rcptTag} on ${reference}`;
+    }
+    return `${who} edited ${reference}`;
   }
-  if ((action === 'update' || action === 'save') && (diffStatus === 'cancelled' || diffStatus === 'canceled')) return `${who} cancelled ${reference}`;
-  if (action === 'update' || action === 'save') return `${who} edited ${reference}`;
   return `${who} ${action.replace(/[_-]+/g, ' ') || 'updated'} ${reference}`.trim();
 }
 
@@ -134,11 +178,13 @@ function dedupeRows(rows) {
   for (const row of sorted) {
     const id = String(row.entityId || row.file || '');
     const time = new Date(row.at || 0).getTime();
-    const entityKey = id.replace(/^bill:/, '');
-    const action = String(row.action || '').toLowerCase();
-    const key = `${entityKey}|${action}`;
+    const docId = displayEntityId(row);
+    const entityKey = (docId || id).replace(/^bill:/, '');
+    const normAct = normalizedAction(row);
+    const rawAct = String(row.action || '').toLowerCase();
+    const key = `${entityKey}|${normAct}|${rawAct === 'cancel' ? 'cancel' : normAct}`;
     const previous = seen.get(key);
-    if (entityKey && previous != null && Number.isFinite(time) && Math.abs(time - previous) < 2000) continue;
+    if (entityKey && previous != null && Number.isFinite(time) && Math.abs(time - previous) < 2500) continue;
     if (entityKey && Number.isFinite(time)) seen.set(key, time);
     out.push(row);
   }
@@ -227,7 +273,7 @@ export default function ActivityLogView() {
     }
     if (q.trim()) {
       const query = q.trim().toLowerCase();
-      list = list.filter(row => [row.entityId, row.file, row.entityType, row.action, row.user, phraseFor(row), row.diff?.status]
+      list = list.filter(row => [row.entityId, row.file, row.entityType, row.action, row.user, phraseFor(row), formatStatusValue(row.diff?.status)]
         .some(value => String(value ?? '').toLowerCase().includes(query)));
     }
     return [...list].sort((a, b) => {
@@ -256,7 +302,7 @@ export default function ActivityLogView() {
       const values = {
         timestamp: absoluteTime(row.at), event: phraseFor(row), user: row.user || 'Not recorded',
         action: actionLabel(row), entityType: row.entityType || 'record', entityId: row.entityId || row.file || '',
-        status: row.diff?.status ?? '', amount: row.diff?.amount ?? row.diff?.totalAmount ?? '',
+        status: formatStatusValue(row.diff?.status), amount: unwrapDiffValue(row.diff?.amount) ?? unwrapDiffValue(row.diff?.totalAmount) ?? '',
       };
       return cols.map(column => csvCell(values[column])).join(',');
     }));
@@ -376,7 +422,7 @@ export default function ActivityLogView() {
                           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 7 }}>
                             <span style={{ display: 'inline-flex', alignItems: 'center', padding: '3px 8px', borderRadius: 6, color: tone.color, background: tone.background, fontSize: 11, fontWeight: 750 }}>{actionLabel(row)}</span>
                             <span style={{ display: 'inline-flex', alignItems: 'center', padding: '3px 8px', borderRadius: 6, color: 'var(--text-muted, #64748b)', background: 'rgba(100,116,139,.09)', fontSize: 11, fontWeight: 650 }}>{row.entityType || 'Record'}</span>
-                            {row.diff?.status != null && <span style={{ fontSize: 12, ...mutedStyle }}>Status: <strong style={{ color: 'var(--text-primary, inherit)' }}>{String(row.diff.status)}</strong></span>}
+                            {row.diff?.status != null && formatStatusValue(row.diff.status) !== '' && <span style={{ fontSize: 12, ...mutedStyle }}>Status: <strong style={{ color: 'var(--text-primary, inherit)' }}>{formatStatusValue(row.diff.status)}</strong></span>}
                             {(row.diff?.amount != null || row.diff?.totalAmount != null) && <span style={{ fontSize: 12, fontWeight: 750 }}>{formatMoney(row.diff.amount ?? row.diff.totalAmount)}</span>}
                           </div>
                         </div>

@@ -470,14 +470,16 @@ export function filterJournalsByProfile(journals, profile) {
   const gst = String(profile.gstin || '').toUpperCase().replace(/\s/g, '');
   if (!pid && !gst) return list;
   const anyTagged = list.some(j => j.profileId || j.businessId || j.profileGstin || j.gstin);
-  // Hard split only once books are tagged; untagged-only legacy data stays visible for one GSTIN
-  if (!anyTagged) return list;
+  // Strict split for secondary profiles: never leak untagged legacy journals into a new company.
+  if (!anyTagged) {
+    return profile.isPrimaryProfile === false ? [] : list;
+  }
   return list.filter(j => {
     const jpid = j.profileId || j.businessId || '';
     const jgst = String(j.profileGstin || j.gstin || '').toUpperCase().replace(/\s/g, '');
     if (pid && jpid && String(jpid) === String(pid)) return true;
     if (gst && jgst && jgst === gst) return true;
-    if (!jpid && !jgst) return false; // untagged after multi-profile era: hide from other GSTIN
+    if (!jpid && !jgst) return profile.isPrimaryProfile === true;
     return false;
   });
 }
@@ -570,10 +572,30 @@ export function periodCloseJournal(journals, fyEndDate, accountTypeOverrides = n
 
 export function bankBalance(journals, accountName = 'Bank') {
   let bal = 0;
+  const target = String(accountName || '').toLowerCase();
+  const isMatch = (e) => {
+    const acc = String(e.account || '').trim();
+    const accLower = acc.toLowerCase();
+    const id = String(e.accountId || '').toLowerCase();
+    const code = String(e.accountCode || '').trim();
+    if (/\b(charge|fee|interest|commission|loan|overdraft)\b/i.test(acc)) return false;
+    if (accLower === target) return true;
+    if (target === 'bank') {
+      return id === 'acc_1210' || id === 'acc_bank' || code === '1210'
+        || /^1210\s*[—-]/i.test(acc)
+        || /^(bank|cash\/bank|primary operating bank)$/i.test(acc)
+        || /\bbank\b/i.test(acc);
+    }
+    if (target === 'cash') {
+      return id === 'acc_1100' || id === 'acc_cash' || code === '1100'
+        || /^1100\s*[—-]/i.test(acc)
+        || /^(cash|cash-in-hand|petty cash)$/i.test(acc);
+    }
+    return false;
+  };
   (journals || []).forEach(j => {
     (j.entries || []).forEach(e => {
-      if ((e.account || '').toLowerCase() === accountName.toLowerCase()
-        || (accountName === 'Bank' && /^(bank|cash\/bank)$/i.test(e.account || ''))) {
+      if (isMatch(e)) {
         bal += (Number(e.debit) || 0) - (Number(e.credit) || 0);
       }
     });

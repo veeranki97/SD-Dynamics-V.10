@@ -351,7 +351,7 @@ function TallyLayout({ ctx }) {
             return (
               <tr key={item.id || i}>
                 <td style={{ ...vc, ...center }}>{i + 1}</td>
-                <td style={vc}>
+                <td style={{ ...vc, overflowWrap: 'anywhere', wordBreak: 'break-word', whiteSpace: 'normal' }}>
                   <strong>{item.name || '-'}</strong>
                   {item.description && <div style={{ ...small, whiteSpace: 'pre-wrap' }}>{item.description}</div>}
                 </td>
@@ -557,7 +557,7 @@ function BoxedLayout({ ctx }) {
               return (
                 <tr key={item.id || i}>
                   <td style={{ ...cell, ...center, borderLeft: 'none' }}>{i + 1}</td>
-                  <td style={cell}>
+                  <td style={{ ...cell, overflowWrap: 'anywhere', wordBreak: 'break-word', whiteSpace: 'normal' }}>
                     {item.name || '-'}
                     {item.description && <div style={{ ...small, whiteSpace: 'pre-wrap' }}>{item.description}</div>}
                   </td>

@@ -1,17 +1,21 @@
 import { useState, useEffect, useMemo } from 'react';
 import React from 'react';
-import { getAllJournals, saveJournal, getAllBills, getAllExpenses, getAllWorkOrders, getAllCostCenters, getProfile, getAllAccounts } from '../store';
+import { getAllJournals, saveJournal, getAllBills, getAllExpenses, getAllWorkOrders, getAllCostCenters, getProfile, getAllAccounts, apiFetch } from '../store';
 import { formatCurrency, belongsToProfile } from '../utils';
 import {
   trialBalance, balanceSheet, computeTradingPnL, siteWisePnL,
   woWisePnL, costCenterWisePnL, filterJournalsByProfile,
   periodCloseJournal, bankBalance, lockMonth, unlockMonth, isMonthLocked,
 } from '../utils/ledger';
-import { trialBalanceFromJournals, activeGlJournals } from '../utils/glPosting';
+import { trialBalanceFromJournals, effectiveGlJournals } from '../utils/glPosting';
 import { linesOpeningFromRows, linesPeriodClose } from '../utils/glRecipes';
 import { isRevenueDocument, isCreditNote, revenueSignedTaxable, revenueSignedAmount, revenueSignedTax } from '../utils/revenueFilter';
 import { toast } from './Toast';
+import { confirmAction } from './ConfirmModal';
 import { downloadCsv } from '../utils/exportData';
+import CashBookView from './CashBookView';
+import GeneralLedgerView from './GeneralLedgerView';
+import VoucherEntryView from './VoucherEntryView';
 
 /** Shared operational fallback aggregator for Site, Work Order, and Cost Center dimensions when journals lack dimension tags. */
 function aggregateDimensionFallback({ bills, expenses, from, asOf, getBillDim, getExpDim }) {
@@ -52,13 +56,14 @@ function aggregateDimensionFallback({ bills, expenses, from, asOf, getBillDim, g
   }));
 }
 
-export default function FinancialBooksView() {
+export default function FinancialBooksView({ initialTab = 'tb' }) {
   const [journals, setJournals] = useState([]);
   const [billRows, setBillRows] = useState([]);
   const [expRows, setExpRows] = useState([]);
   const [woRows, setWoRows] = useState([]);
   const [costCenters, setCostCenters] = useState([]);
-  const [tab, setTab] = useState('tb');
+  const [tab, setTab] = useState(initialTab);
+  useEffect(() => { if (initialTab) setTab(initialTab); }, [initialTab]);
   const [asOf, setAsOf] = useState(new Date().toISOString().slice(0, 10));
   const [from, setFrom] = useState(() => {
     const y = new Date().getFullYear();
@@ -82,13 +87,20 @@ export default function FinancialBooksView() {
   const [mjNarr, setMjNarr] = useState('');
 
   const [profile, setProfile] = useState(null);
+  const [serverLockedMonths, setServerLockedMonths] = useState([]);
   const load = () => {
     getAllJournals().then(setJournals).catch(() => toast('Failed to load journals', 'error'));
     getProfile().then(setProfile).catch(() => setProfile(null));
     getAllAccounts().then((a) => setAccounts(Array.isArray(a) ? a : [])).catch(() => setAccounts([]));
-    fetch('/api/meta/useGlEngine', { credentials: 'same-origin' })
-      .then((r) => r.json())
+    apiFetch('/api/meta/useGlEngine')
       .then((d) => setUseGlEngine(!!d.value))
+      .catch(() => {});
+    apiFetch('/api/period-lock')
+      .then((d) => {
+        const list = Array.isArray(d?.lockedMonths) ? d.lockedMonths : [];
+        setServerLockedMonths(list);
+        try { localStorage.setItem('fgsb_locked_months', JSON.stringify(list)); } catch (_) {}
+      })
       .catch(() => {});
   };
   useEffect(() => { load(); }, []);
@@ -102,6 +114,7 @@ export default function FinancialBooksView() {
   }, []);
 
   const scopedJournals = useMemo(() => filterJournalsByProfile(journals, profile), [journals, profile]);
+  const booksJournals = useMemo(() => effectiveGlJournals(scopedJournals), [scopedJournals]);
 
   const exportTradingCapitalPdf = () => {
     const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
@@ -149,16 +162,16 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
 
   const tb = useMemo(() => {
     if (useGlEngine) {
-      const rows = trialBalanceFromJournals(scopedJournals, asOf);
+      const rows = trialBalanceFromJournals(booksJournals, asOf);
       return rows.map((r) => ({ account: r.account, debit: r.debit, credit: r.credit, balance: r.balance ?? (r.debit - r.credit), accountId: r.accountId }));
     }
-    return trialBalance(scopedJournals, asOf);
-  }, [scopedJournals, asOf, useGlEngine]);
-  const bs = useMemo(() => balanceSheet(scopedJournals, asOf), [scopedJournals, asOf]);
-  const pnl = useMemo(() => computeTradingPnL(scopedJournals, from, asOf), [scopedJournals, from, asOf]);
+    return trialBalance(booksJournals, asOf);
+  }, [booksJournals, asOf, useGlEngine]);
+  const bs = useMemo(() => balanceSheet(booksJournals, asOf), [booksJournals, asOf]);
+  const pnl = useMemo(() => computeTradingPnL(booksJournals, from, asOf), [booksJournals, from, asOf]);
 
   const sites = useMemo(() => {
-    const fromJ = siteWisePnL(scopedJournals, from, asOf) || [];
+    const fromJ = siteWisePnL(booksJournals, from, asOf) || [];
     const hasReal = fromJ.some(s => s.site !== 'Unassigned' && ((s.income || 0) + (s.expense || 0) > 0.01));
     if (hasReal) return fromJ;
     return aggregateDimensionFallback({
@@ -169,10 +182,10 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
       getBillDim: (b) => b.site || b.data?.site || b.data?.details?.site || b.data?.client?.site || 'Unassigned',
       getExpDim: (e) => e.site || e.costCenterId || 'Unassigned',
     }).map(r => ({ site: r.key, income: r.income, expense: r.expense, profit: r.profit }));
-  }, [scopedJournals, from, asOf, billRows, expRows]);
+  }, [booksJournals, from, asOf, billRows, expRows]);
 
   const wos = useMemo(() => {
-    const fromJ = (typeof woWisePnL === 'function' ? woWisePnL(scopedJournals, from, asOf) : []) || [];
+    const fromJ = (typeof woWisePnL === 'function' ? woWisePnL(booksJournals, from, asOf) : []) || [];
     const hasReal = fromJ.some(r => r.workOrderId && r.workOrderId !== 'Unassigned' && ((r.income || 0) + (r.expense || 0) > 0.01));
     const labelWo = (id) => {
       if (!id || id === 'Unassigned') return 'Unassigned';
@@ -196,10 +209,10 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
       net: r.net,
       workOrderLabel: labelWo(r.key),
     })).sort((a, b) => b.net - a.net);
-  }, [scopedJournals, from, asOf, billRows, expRows, woRows]);
+  }, [booksJournals, from, asOf, billRows, expRows, woRows]);
 
   const ccs = useMemo(() => {
-    const fromJ = (typeof costCenterWisePnL === 'function' ? costCenterWisePnL(scopedJournals, from, asOf) : []) || [];
+    const fromJ = (typeof costCenterWisePnL === 'function' ? costCenterWisePnL(booksJournals, from, asOf) : []) || [];
     const hasReal = fromJ.some(r => r.costCenter && r.costCenter !== 'Unassigned' && ((r.income || 0) + (r.expense || 0) > 0.01));
     if (hasReal) return fromJ;
     return aggregateDimensionFallback({
@@ -210,13 +223,18 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
       getBillDim: (b) => b.costCenterId || b.data?.costCenterId || b.costCenter || (Array.isArray(b.data?.items) && b.data.items.find(i => i.costCenterId)?.costCenterId) || 'Unassigned',
       getExpDim: (e) => e.costCenterId || e.costCenter || 'Unassigned',
     }).map(r => ({ costCenter: r.key, income: r.income, expense: r.expense, profit: r.profit }));
-  }, [scopedJournals, from, asOf, billRows, expRows]);
+  }, [booksJournals, from, asOf, billRows, expRows]);
 
-  const bank = useMemo(() => bankBalance(scopedJournals, 'Bank') + bankBalance(scopedJournals, 'Cash'), [scopedJournals]);
+  const bank = useMemo(() => bankBalance(booksJournals, 'Bank') + bankBalance(booksJournals, 'Cash'), [booksJournals]);
 
   const runPeriodClose = async () => {
-    const closeMsg = 'Post period-close for ' + asOf + ' to Retained Earnings and lock month?';
-    if (!window.confirm(closeMsg)) return;
+    const okClose = await confirmAction({
+      title: 'Close accounting period?',
+      message: `Post period-close journal for ${asOf} to Retained Earnings and lock the month?`,
+      confirmLabel: 'Close & Lock',
+      tone: 'warning',
+    });
+    if (!okClose) return;
     try {
       if (useGlEngine) {
         const tbRows = trialBalanceFromJournals(scopedJournals, asOf).map((r) => {
@@ -228,10 +246,8 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
           toast('Nothing to close (P&L ~ 0)', 'info');
           return;
         }
-        const res = await fetch('/api/gl/post', {
+        const data = await apiFetch('/api/gl/post', {
           method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             sourceType: 'period_close',
             sourceId: 'close_' + String(asOf).slice(0, 7),
@@ -240,8 +256,6 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
             lines,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.message || data.error || 'GL close failed');
       } else {
         const j = periodCloseJournal(scopedJournals, asOf);
         if (!j) {
@@ -252,10 +266,8 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
       }
       const yyyymm = String(asOf).slice(0, 7);
       try {
-        await fetch('/api/period-lock', {
+        await apiFetch('/api/period-lock', {
           method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ month: yyyymm, action: 'lock' }),
         });
       } catch (_) {
@@ -268,26 +280,47 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
     }
   };
 
-  const tabs = [
-    { id: 'tb', label: 'Trial Balance' },
-    { id: 'bs', label: 'Balance Sheet' },
-    { id: 'checkbooks', label: 'Check My Books' },
-    { id: 'pnl', label: 'Accounting P&L' },
-    { id: 'site', label: 'Site-wise P&L' },
-    { id: 'wo', label: 'WO-wise P&L' },
-    { id: 'cc', label: 'Cost Center P&L' },
-    { id: 'ledger', label: 'Account Ledger' },
-    { id: 'opening', label: 'Opening Balances' },
-    { id: 'manual', label: 'Manual Journal' },
-    { id: 'lock', label: 'Period Lock' },
+  const drillToAccount = (accountLabel) => {
+    const raw = String(accountLabel || '').trim();
+    const codeMatch = raw.match(/^(\d{3,6})\b/);
+    const code = codeMatch ? codeMatch[1] : '';
+    const match = (accounts || []).find(a =>
+      (code && String(a.code || '') === code)
+      || String(a.name || '').toLowerCase() === raw.toLowerCase()
+      || ((a.code ? a.code + ' — ' : '') + (a.name || '')).toLowerCase() === raw.toLowerCase()
+    );
+    setLedgerAccountId(match ? (match.id || match.code) : (code ? 'acc_' + code : raw));
+    setTab('ledger');
+  };
+
+  const tabGroups = [
+    { id: 'tb', label: 'Trial Balance', members: ['tb'] },
+    { id: 'bs', label: 'Balance Sheet', members: ['bs'] },
+    { id: 'pnl', label: 'P&L & Dimensions', members: ['pnl', 'site', 'wo', 'cc'], subs: [
+      { id: 'pnl', label: 'Accounting P&L' },
+      { id: 'site', label: 'Site-wise P&L' },
+      { id: 'wo', label: 'WO-wise P&L' },
+      { id: 'cc', label: 'Cost Center P&L' },
+    ] },
+    { id: 'cashbook', label: 'Cash & Bank', members: ['cashbook'] },
+    { id: 'gl', label: 'General Ledger', members: ['gl', 'ledger'], subs: [
+      { id: 'gl', label: 'All Journals' },
+      { id: 'ledger', label: 'Account Ledger' },
+    ] },
+    { id: 'vouchers', label: 'Vouchers', members: ['vouchers', 'manual'] },
+    { id: 'checkbooks', label: 'Controls', members: ['checkbooks', 'opening', 'lock'], subs: [
+      { id: 'checkbooks', label: 'Check My Books' },
+      { id: 'opening', label: 'Opening Balances' },
+      { id: 'lock', label: 'Period Lock' },
+    ] },
   ];
+  const activeGroup = tabGroups.find(g => g.members.includes(tab)) || tabGroups[0];
 
 
-  // Smart strip metrics (journals-backed when available)
+  // Smart strip metrics (active GL journals + receivables)
   const smartStrip = useMemo(() => {
     try {
-      const active = typeof activeGlJournals === 'function' ? activeGlJournals(journals || []) : (journals || []);
-      const n = active.length || (journals || []).length;
+      const active = booksJournals || [];
       const openBills = (billRows || []).filter((b) => {
         try {
           if (!isRevenueDocument(b)) return false;
@@ -296,77 +329,99 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
         } catch { return false; }
       });
       const ar = openBills.reduce((s, b) => s + Math.max(0, (Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0)), 0);
-      return { journalCount: n, openArCount: openBills.length, openAr: ar };
+      return { journalCount: active.length, openArCount: openBills.length, openAr: ar };
     } catch {
       return { journalCount: 0, openArCount: 0, openAr: 0 };
     }
-  }, [journals, billRows]);
+  }, [booksJournals, billRows]);
+
+  const isEmbeddedView = tab === 'cashbook' || tab === 'gl' || tab === 'vouchers' || tab === 'manual';
 
   return (
     <div className="page">
 
-      <div className="fb-smart-strip" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10, marginBottom: 14 }}>
-        <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
-          <div style={{ fontSize: 11, color: '#64748b' }}>GL journals</div>
-          <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>{smartStrip.journalCount}</div>
-        </div>
-        <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
-          <div style={{ fontSize: 11, color: '#64748b' }}>Open AR docs</div>
-          <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>{smartStrip.openArCount}</div>
-        </div>
-        <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
-          <div style={{ fontSize: 11, color: '#64748b' }}>Open receivables</div>
-          <div style={{ fontWeight: 700, fontSize: '1.05rem', color: smartStrip.openAr > 0 ? '#b45309' : undefined }}>{formatCurrency(smartStrip.openAr)}</div>
-        </div>
-        <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
-          <div style={{ fontSize: 11, color: '#64748b' }}>Tip</div>
-          <div style={{ fontSize: 12, lineHeight: 1.35, color: '#475569' }}>Use Trial Balance / P&amp;L tabs for formal books; Reports for management views.</div>
-        </div>
-      </div>
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 12 }}>
         <div>
           <h2 style={{ margin: 0 }}>Financial Books</h2>
-          <p className="page-subtitle" style={{ margin: 0 }}>
-            General Ledger accounting source of truth · Bank+Cash: <strong>{formatCurrency(bank)}</strong>
-          </p>
+          {!isEmbeddedView && (
+            <p className="page-subtitle" style={{ margin: 0 }}>
+              General Ledger accounting source of truth · Bank+Cash: <strong>{formatCurrency(bank)}</strong>
+            </p>
+          )}
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <label style={{ fontSize: 13 }}>From</label>
-          <input type="date" className="form-input" style={{ width: 140 }} value={from} onChange={e => setFrom(e.target.value)} />
-          <label style={{ fontSize: 13 }}>As of</label>
-          <input type="date" className="form-input" style={{ width: 140 }} value={asOf} onChange={e => setAsOf(e.target.value)} />
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
-            if (tab === 'tb') {
-              downloadCsv('trial-balance.csv', tb, ['account', 'debit', 'credit', 'balance']);
-            } else if (tab === 'pnl') {
-              downloadCsv('accounting-pnl.csv', [pnl], ['sales', 'purchases', 'expenses', 'grossProfit', 'netProfit']);
-            } else if (tab === 'site') {
-              downloadCsv('site-pnl.csv', sites, ['site', 'income', 'expense', 'profit']);
-            } else if (tab === 'wo') {
-              const exportWos = wos.map(s => {
-                const woObj = woRows.find(w => w.id === s.workOrderId);
-                return { ...s, workOrder: woObj ? (woObj.woNumber || woObj.id) : s.workOrderId };
-              });
-              downloadCsv('wo-pnl.csv', exportWos, ['workOrder', 'income', 'expense', 'net']);
-            } else if (tab === 'cc') {
-              const exportCcs = (ccs || []).map(r => {
-                const ccObj = costCenters.find(c => c.id === r.costCenter);
-                return { ...r, costCenterName: ccObj ? (ccObj.name || ccObj.id) : r.costCenter };
-              });
-              downloadCsv('cc-pnl.csv', exportCcs, ['costCenterName', 'income', 'expense', 'profit']);
-            }
-          }}>Export CSV</button>
-        </div>
+        {!isEmbeddedView && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <label style={{ fontSize: 13 }}>From</label>
+            <input type="date" className="form-input" style={{ width: 140 }} value={from} onChange={e => setFrom(e.target.value)} />
+            <label style={{ fontSize: 13 }}>As of</label>
+            <input type="date" className="form-input" style={{ width: 140 }} value={asOf} onChange={e => setAsOf(e.target.value)} />
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+              if (tab === 'tb') {
+                downloadCsv('trial-balance.csv', tb, ['account', 'debit', 'credit', 'balance']);
+              } else if (tab === 'pnl') {
+                downloadCsv('accounting-pnl.csv', [pnl], ['sales', 'purchases', 'expenses', 'grossProfit', 'netProfit']);
+              } else if (tab === 'site') {
+                downloadCsv('site-pnl.csv', sites, ['site', 'income', 'expense', 'profit']);
+              } else if (tab === 'wo') {
+                const exportWos = wos.map(s => {
+                  const woObj = woRows.find(w => w.id === s.workOrderId);
+                  return { ...s, workOrder: woObj ? (woObj.woNumber || woObj.id) : s.workOrderId };
+                });
+                downloadCsv('wo-pnl.csv', exportWos, ['workOrder', 'income', 'expense', 'net']);
+              } else if (tab === 'cc') {
+                const exportCcs = (ccs || []).map(r => {
+                  const ccObj = costCenters.find(c => c.id === r.costCenter);
+                  return { ...r, costCenterName: ccObj ? (ccObj.name || ccObj.id) : r.costCenter };
+                });
+                downloadCsv('cc-pnl.csv', exportCcs, ['costCenterName', 'income', 'expense', 'profit']);
+              }
+            }}>Export CSV</button>
+          </div>
+        )}
       </div>
 
-      <div style={{ display: 'flex', gap: 6, marginBottom: 16, flexWrap: 'wrap' }}>
-        {tabs.map(t => (
-          <button key={t.id} type="button"
-            className={`btn btn-sm ${tab === t.id ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setTab(t.id)}>{t.label}</button>
+      <div style={{ display: 'flex', gap: 6, marginBottom: activeGroup.subs ? 8 : 16, flexWrap: 'wrap' }}>
+        {tabGroups.map(g => (
+          <button key={g.id} type="button"
+            className={`btn btn-sm ${activeGroup.id === g.id ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setTab(g.id)}>{g.label}</button>
         ))}
       </div>
+      {activeGroup.subs && (
+        <div style={{ display: 'flex', gap: 6, marginBottom: 14, flexWrap: 'wrap', padding: '6px 10px', borderRadius: 8, background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
+          {activeGroup.subs.map(s => (
+            <button key={s.id} type="button"
+              className={`btn btn-sm ${tab === s.id ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ fontSize: 12, padding: '4px 10px' }}
+              onClick={() => setTab(s.id)}>{s.label}</button>
+          ))}
+        </div>
+      )}
+
+      {tab === 'tb' && (
+        <div className="fb-smart-strip" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10, marginBottom: 14 }}>
+          <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
+            <div style={{ fontSize: 11, color: '#64748b' }}>Active GL journals</div>
+            <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>{smartStrip.journalCount}</div>
+          </div>
+          <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
+            <div style={{ fontSize: 11, color: '#64748b' }}>Open AR docs</div>
+            <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>{smartStrip.openArCount}</div>
+          </div>
+          <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
+            <div style={{ fontSize: 11, color: '#64748b' }}>Open receivables</div>
+            <div style={{ fontWeight: 700, fontSize: '1.05rem', color: smartStrip.openAr > 0 ? '#b45309' : undefined }}>{formatCurrency(smartStrip.openAr)}</div>
+          </div>
+          <div className="glass-panel" style={{ padding: '0.65rem 0.85rem' }}>
+            <div style={{ fontSize: 11, color: '#64748b' }}>Tip</div>
+            <div style={{ fontSize: 12, lineHeight: 1.35, color: '#475569' }}>Use Trial Balance / P&amp;L tabs for formal books; Reports for management views.</div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'cashbook' && <CashBookView />}
+      {tab === 'gl' && <GeneralLedgerView />}
+      {(tab === 'vouchers' || tab === 'manual') && <VoucherEntryView />}
 
       {tab === 'tb' && (
         <table className="data-table" style={{ width: '100%' }}>
@@ -375,8 +430,8 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
           </thead>
           <tbody>
             {tb.map(r => (
-              <tr key={r.account}>
-                <td>{r.account}</td>
+              <tr key={r.account} onClick={() => drillToAccount(r.account)} title="Click to open Account Ledger" style={{ cursor: 'pointer' }}>
+                <td style={{ color: 'var(--primary, #2563eb)', fontWeight: 500 }}>{r.account}</td>
                 <td className="text-end">{r.debit ? formatCurrency(r.debit) : '—'}</td>
                 <td className="text-end">{r.credit ? formatCurrency(r.credit) : '—'}</td>
                 <td className="text-end">{formatCurrency(r.balance)}</td>
@@ -415,8 +470,9 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
             <h3>Assets</h3>
             <ul style={{ listStyle: 'none', padding: 0 }}>
               {bs.assets.map(a => (
-                <li key={a.account} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0' }}>
-                  <span>{a.account}</span><span>{formatCurrency(a.amount)}</span>
+                <li key={a.account} onClick={() => drillToAccount(a.account)} title="Click to open Account Ledger"
+                  style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 4px', cursor: 'pointer', borderRadius: 4 }}>
+                  <span style={{ color: 'var(--primary, #2563eb)' }}>{a.account}</span><span>{formatCurrency(a.amount)}</span>
                 </li>
               ))}
             </ul>
@@ -428,8 +484,10 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
             <h3>Liabilities & Equity</h3>
             <ul style={{ listStyle: 'none', padding: 0 }}>
               {[...bs.liabilities, ...bs.equity].map(a => (
-                <li key={a.account} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0' }}>
-                  <span>{a.account}</span><span>{formatCurrency(a.amount)}</span>
+                <li key={a.account} onClick={() => a.account !== 'Current Year P&L' && drillToAccount(a.account)}
+                  title={a.account !== 'Current Year P&L' ? 'Click to open Account Ledger' : undefined}
+                  style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 4px', cursor: a.account !== 'Current Year P&L' ? 'pointer' : 'default', borderRadius: 4 }}>
+                  <span style={a.account !== 'Current Year P&L' ? { color: 'var(--primary, #2563eb)' } : undefined}>{a.account}</span><span>{formatCurrency(a.amount)}</span>
                 </li>
               ))}
             </ul>
@@ -638,13 +696,10 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
                     return false;
                   };
 
-                  const journalPool = (journals && journals.length) ? journals : (scopedJournals || []);
-                  let activeRaw = showGlReversals
+                  const journalPool = scopedJournals || [];
+                  const activeRaw = showGlReversals
                     ? (journalPool || []).filter(Boolean)
-                    : activeGlJournals(journalPool || []);
-                  if (!showGlReversals && activeRaw.some(j => j && j.glEngine === true)) {
-                    activeRaw = activeRaw.filter(j => j && j.glEngine === true);
-                  }
+                    : booksJournals;
 
                   const flat = [];
                   activeRaw.forEach(j => {
@@ -725,9 +780,8 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
             const cr = lines.reduce((s, e) => s + e.credit, 0);
             if (Math.abs(dr - cr) > 0.01) { toast('Opening must balance', 'error'); return; }
             try {
-              const res = await fetch('/api/gl/post', {
-                method: 'POST', credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json' },
+              await apiFetch('/api/gl/post', {
+                method: 'POST',
                 body: JSON.stringify({
                   sourceType: 'opening_balance',
                   sourceId: 'op_' + from,
@@ -736,8 +790,6 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
                   lines,
                 }),
               });
-              const data = await res.json();
-              if (!res.ok) throw new Error(data.message || data.error || 'Failed');
               toast('Opening balances posted', 'success');
               load();
             } catch (e) { toast(e.message || 'Post failed', 'error'); }
@@ -745,76 +797,38 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
         </div>
       )}
 
-      {tab === 'manual' && (
-        <div className="glass-panel" style={{ padding: 12, maxWidth: 720 }}>
-          <p style={{ fontSize: 13, color: '#64748b' }}>Balanced manual journal. Uses /api/gl/post when engine ON; otherwise legacy saveJournal.</p>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-            <input type="date" className="form-input" value={mjDate} onChange={e => setMjDate(e.target.value)} />
-            <input className="form-input" style={{ flex: 1 }} placeholder="Narration" value={mjNarr} onChange={e => setMjNarr(e.target.value)} />
-          </div>
-          {mjLines.map((row, i) => (
-            <div key={i} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 8, marginBottom: 8 }}>
-              <select className="form-input" value={row.accountId} onChange={e => setMjLines(prev => prev.map((r, j) => j === i ? { ...r, accountId: e.target.value } : r))}>
-                <option value="">Account</option>
-                {(accounts || []).filter(a => !a.isGroup).map(a => (
-                  <option key={a.id} value={a.id}>{(a.code ? a.code + ' ' : '') + a.name}</option>
-                ))}
-              </select>
-              <input type="number" className="form-input" placeholder="Debit" value={row.debit} onChange={e => setMjLines(prev => prev.map((r, j) => j === i ? { ...r, debit: e.target.value } : r))} />
-              <input type="number" className="form-input" placeholder="Credit" value={row.credit} onChange={e => setMjLines(prev => prev.map((r, j) => j === i ? { ...r, credit: e.target.value } : r))} />
-            </div>
-          ))}
-          <button type="button" className="btn btn-sm btn-secondary" onClick={() => setMjLines(prev => [...prev, { accountId: '', debit: '', credit: '' }])}>+ Line</button>
-          <button type="button" className="btn btn-primary" style={{ marginLeft: 8 }} onClick={async () => {
-            const lines = mjLines.filter(r => r.accountId && (Number(r.debit) || Number(r.credit)));
-            const dr = lines.reduce((s, e) => s + (Number(e.debit) || 0), 0);
-            const cr = lines.reduce((s, e) => s + (Number(e.credit) || 0), 0);
-            if (Math.abs(dr - cr) > 0.01) { toast('Journal must balance', 'error'); return; }
-            try {
-              if (useGlEngine) {
-                const res = await fetch('/api/gl/post', {
-                  method: 'POST', credentials: 'same-origin',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    sourceType: 'manual_journal',
-                    sourceId: 'mj_' + Date.now(),
-                    date: mjDate,
-                    narration: mjNarr || 'Manual journal',
-                    lines: lines.map(l => ({ accountId: l.accountId, debit: Number(l.debit) || 0, credit: Number(l.credit) || 0 })),
-                  }),
-                });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.message || data.error || 'Failed');
-              } else {
-                await saveJournal({
-                  id: 'jnl_mj_' + Date.now().toString(36),
-                  date: mjDate,
-                  narration: mjNarr || 'Manual journal',
-                  entries: lines.map(l => {
-                    const acc = accounts.find(a => a.id === l.accountId);
-                    return { account: acc ? acc.name : l.accountId, accountId: l.accountId, debit: Number(l.debit) || 0, credit: Number(l.credit) || 0 };
-                  }),
-                });
-              }
-              toast('Journal saved', 'success');
-              load();
-            } catch (e) { toast(e.message || 'Save failed', 'error'); }
-          }}>Post journal</button>
-        </div>
-      )}
-
       {tab === 'lock' && (
         <div className="glass-panel p-4" style={{ maxWidth: 420 }}>
           <p style={{ fontSize: 14, color: '#64748b' }}>
-            Lock a month to block edits (uses local period lock). Combine with freeze-days for audit control.
+            Lock a month on the server to block edits to invoices, expenses, purchases, receipts, and journals. Combine with freeze-days for audit control.
           </p>
           <input className="form-input" value={lockMonthKey} onChange={e => setLockMonthKey(e.target.value)} placeholder="YYYY-MM" />
           <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-            <button type="button" className="btn btn-primary" onClick={() => { lockMonth(lockMonthKey); toast(`Locked ${lockMonthKey}`, 'success'); }}>Lock month</button>
-            <button type="button" className="btn btn-secondary" onClick={() => { unlockMonth(lockMonthKey); toast(`Unlocked ${lockMonthKey}`, 'success'); }}>Unlock</button>
+            <button type="button" className="btn btn-primary" onClick={async () => {
+              const key = String(lockMonthKey || '').slice(0, 7);
+              if (!/^\d{4}-\d{2}$/.test(key)) { toast('Use YYYY-MM format', 'warning'); return; }
+              try {
+                const d = await apiFetch('/api/period-lock', { method: 'POST', body: JSON.stringify({ month: key, action: 'lock' }) });
+                const list = Array.isArray(d?.lockedMonths) ? d.lockedMonths : [...new Set([...serverLockedMonths, key])];
+                setServerLockedMonths(list);
+                lockMonth(key);
+                toast(`Locked ${key} (server enforced)`, 'success');
+              } catch (e) { toast(e.message || 'Lock failed', 'error'); }
+            }}>Lock month</button>
+            <button type="button" className="btn btn-secondary" onClick={async () => {
+              const key = String(lockMonthKey || '').slice(0, 7);
+              if (!/^\d{4}-\d{2}$/.test(key)) { toast('Use YYYY-MM format', 'warning'); return; }
+              try {
+                const d = await apiFetch('/api/period-lock', { method: 'POST', body: JSON.stringify({ month: key, action: 'unlock' }) });
+                const list = Array.isArray(d?.lockedMonths) ? d.lockedMonths : serverLockedMonths.filter(m => m !== key);
+                setServerLockedMonths(list);
+                unlockMonth(key);
+                toast(`Unlocked ${key}`, 'success');
+              } catch (e) { toast(e.message || 'Unlock failed', 'error'); }
+            }}>Unlock</button>
           </div>
           <p style={{ marginTop: 12, fontSize: 13 }}>
-            Status for {lockMonthKey}: <strong>{isMonthLocked(lockMonthKey + '-01') ? 'LOCKED' : 'Open'}</strong>
+            Status for {lockMonthKey}: <strong>{(serverLockedMonths.includes(String(lockMonthKey).slice(0, 7)) || isMonthLocked(lockMonthKey + '-01')) ? 'LOCKED' : 'Open'}</strong>
           </p>
           <div className="form-group" style={{ marginTop: 16 }}>
             <label className="form-label">Freeze after N days (0 = off)</label>
@@ -823,7 +837,7 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
                 const v = Number(e.target.value) || 0;
                 localStorage.setItem('fgsb_freeze_days', String(v));
                 try {
-                  await fetch('/api/meta/freezeDays', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ value: v }) });
+                  await apiFetch('/api/meta/freezeDays', { method: 'POST', body: JSON.stringify({ value: v }) });
                 } catch (_) {}
                 toast('Freeze days saved (server enforced)', 'success');
               }} />

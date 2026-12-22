@@ -5,7 +5,7 @@ import { getFinancialYearLabel } from './utils';
 
 const API = '/api';
 
-async function apiFetch(url, options = {}) {
+export async function apiFetch(url, options = {}) {
   let sessionToken = '';
   try { sessionToken = sessionStorage.getItem('sd_session_token') || ''; } catch (_) {}
   const headers = {
@@ -539,6 +539,10 @@ export const saveReceipt = async (receipt) => {
   const hadId = !!(receipt && receipt.id);
   const res = await apiFetch(`${API}/receipts`, { method: 'POST', body: JSON.stringify(receipt) });
   if (res.id) receipt.id = res.id;
+  if (res.receiptNumber) {
+    receipt.receiptNumber = res.receiptNumber;
+    if (!receipt.receiptNo) receipt.receiptNo = res.receiptNumber;
+  }
   try {
     const amt = Number(receipt.amount ?? receipt.paidAmount ?? 0) || 0;
     {
@@ -568,8 +572,15 @@ export const saveReceipt = async (receipt) => {
   return receipt;
 };
 
-export const deleteReceipt = async (id) => {
-  return apiFetch(`${API}/receipts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const reverseReceipt = async (id, reason = '') => {
+  return apiFetch(`${API}/receipts/${encodeURIComponent(id)}/reverse`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  });
+};
+
+export const deleteReceipt = async (id, reason = '') => {
+  return apiFetch(`${API}/receipts/${encodeURIComponent(id)}${reason ? '?reason=' + encodeURIComponent(reason) : ''}`, { method: 'DELETE' });
 };
 
 // ---- Budgets (Cost Center x Account x FY) ----

@@ -6,6 +6,42 @@ Notable changes to SD Dynamics are documented here. Versions follow [Semantic Ve
 
 ---
 
+## [v2.5.8] — 2026-12-22
+
+Major ERP, accounting integrity, HRMS, macOS UI, performance, and Windows installer release covering all changes since `v2.5.5`.
+
+### Added
+
+- **Native Windows `.exe` Installer & Standalone Launcher (`installer/`):** `SD-Dynamics-Windows-Setup-2.5.8.exe` (Inno Setup 6) with native `SD-Dynamics.exe` launcher (no `.hta` popup, no black CMD window), embedded SD Dynamics icon, desktop & Start Menu shortcuts, Windows Apps & Features uninstaller (`UninstallDisplayIcon`), and bundled `*-windows.ps1` GitHub Release updater scripts. Live `_system/data/` is excluded so upgrades and uninstalls never overwrite business books.
+- **Native `.xls` / `.xlsx` / `.csv` Importer (`excelImport.js`):** SheetJS-powered local importer for ICICI/HDFC/SBI/Axis bank statements (skips metadata/footer rows, converts Excel serial dates, extracts UTR/Ref) and multi-sheet GST Portal GSTR-2A / 2B / IMS workbooks (`B2B`, `B2BA`, `CDNR`, `CDNRA`, skipping `-Total` rows and handling Credit Notes).
+- **IMS / GSTR-2A → One-Click Draft Purchase Bill:** Filing/IMS badges, Credit Note highlighting, and `+ Draft Bill` action on `portal_only` rows in GST Returns.
+- **Bank Feed Auto-Matching & Short-Pay Split:** Duplicate-UTR guard, per-company saved keyword rules, multi-signal invoice/bill/expense scoring, and manual Map modal with **TDS Deducted / Bank Charges / Retention Held** split + live remaining-open/GST-holdback preview.
+- **Unified ERPNext-Style Payment Entry (`VoucherEntryView.jsx`):** Receive (Customer), Pay (Vendor), and Internal Transfer modes with Bank/Cash account selection, TDS, bank charges, UTR/Ref, and multi-invoice FIFO allocation (Bank cash posting capped to `netCashAmt` to prevent over-debit/double-credit).
+- **Party Groups (Multi-State GSTIN Roll-Up):** Optional `Parent Group` field on clients and consolidated Group Revenue / Paid / Outstanding AR table in Reports.
+- **Premium CA Reports Hub (`CaReportsPanel.jsx`):** AP Aging (Vendor Payables), Retention & GST Holdback Tracker (with `GST?` badge), TDS Summary (Form 26AS Receivable & Form 26Q Payable), and Cash Flow Statement — all with **CSV / Excel (`.xlsx`) / PDF** exports (`downloadExcel` & `downloadTablePdf`).
+- **Printable Accounting Voucher PDFs (`voucherPdf.js`):** Real-vector A4 PDF vouchers with amount in words, narration, and Prepared / Verified / Authorised signature lines from both General Ledger and Voucher Entry.
+- **Unified WhatsApp PDF Share (`whatsappPdfShare.js`):** Shared helper wired into Dashboard, Clients, Invoice Editor, and Payment Reminders (native PDF attachment on mobile/PWA; 1-click download + copy caption + open WhatsApp Web on desktop).
+- **HRMS Upgrades:** Multi-company isolation for employees/attendance/leave/payroll, balanced automatic **Payroll → GL journal posting** on month lock, **Bank NEFT salary payout CSV** export, `GL Posted ✓` status badge, and per-row **Payslip** button.
+- **Appearance & UI Style Panel (`AppearancePanel.jsx`):** Light / Dark / Auto (System) theme mode, 8 working accent color palettes (`Blue`, `Indigo`, `Emerald`, `Purple`, `Cyan`, `Amber`, `Rose`, `Slate`), Font Size selector (`90% / 100% / 108% / 115%`), Normal / Compact (Tally) density, glass blur strength, and top progress bar toggle — placed side-by-side with Dashboard & App Theme Aesthetics.
+- **Popup Blue Progress Bar (`ActionProgressModal.jsx`):** Upstream-style centered modal with animated blue progress bar for Update Software, Backup, Restore, and Move ZIP actions in Control Panel and Settings.
+- **Native Backup Folder Picker:** Custom backup location persisted in `meta.backupFolder` with `GET /api/backup-folder`, `POST /api/backup-folder`, and native Windows `FolderBrowserDialog` (`/api/backup-folder/browse`), plus fixed `Open Folder` button.
+- **Local AI-Driven Smart Insights & Shortcuts:** Offline `SmartInsightsStrip` on Dashboard (overdue chase, likely GST holdbacks, IMS draft bills, GSTR-1/3B due dates) and Tally/Zoho-style keyboard shortcuts (`Alt+I`, `Alt+V`, `Alt+B`, `Alt+G`, `Alt+R`, `Alt+H`).
+- **Global Input Standards (`inputStandards.js`):** Windows spellcheck and smart capitalization rules across inputs.
+
+### Fixed & Improved
+
+- **Company Switching SQLite Isolation (Critical Fix):** Fixed singleton `writeJSON()` SQLite row-key bug in `server.js` where switching profiles inserted a row under the profile ID instead of overwriting `meta/active_profile`. All API reads (`bills`, `clients`, `products`, `expenses`, `recurring`, `receipts`, `purchases`, `workorders`, `purchaseorders`, `journals`, `costcenters`, `budgets`, `activity-logs`, `hrm`) now strictly isolate by active company profile, `dirCache` clears on switch, `businessKey` includes profile ID, and Cash Book opening balance is scoped per company.
+- **Receipt Soft-Void & Reversal Vouchers (`RV/FY/###`):** Cancelling/deleting a receipt now preserves audit history via soft-void + linked reversing voucher & GL journal instead of hard-deleting bank cash entries.
+- **Duplicate Client GSTIN Prevention & Enhanced Search:** Server returns `409 DUPLICATE_GSTIN` for duplicate client GSTINs; Client search now matches GSTIN, city, phone, email, PAN, code, and sites.
+- **PDF Description Wrapping & Vector Quality:** Fixed description text wrapping in `printSettings.js` across templates so HSN columns are never overlapped.
+- **macOS Glass UI & Zero Native Popups:** Redesigned `Toast.jsx` (frosted Notification Center banners with hover-to-pause & progress bar) and `ConfirmModal.jsx` (frosted sheet dialogs), replacing all 18 remaining browser-default `alert()` / `confirm()` / `prompt()` calls.
+- **Financial Books Declutter & Drill-Down:** Grouped 14 wrapped tabs into 7 clean hubs, removed duplicate `Manual Journal` panel, and made Trial Balance / Balance Sheet rows clickable to open Account Ledger.
+- **Brand Icons Fixed:** Replaced legacy `"B"` in `favicon.svg` with **SD** monogram, fixed `<link rel="icon">` paths in `index.html`, and regenerated all 5 PNG app/PWA icons from `sd-dynamics-logo.png`.
+- **Startup & Caching Performance:** Lazy-loaded `InvoiceGenerator`, `HrmView`, `DataExportView`, `ActivityLogView`, and `DashboardChartSettings`; added `1y immutable` caching for `/assets/*` and `no-cache` for `index.html`; bumped `dirCache` TTL to 15s; fixed Vite `xlsx.mjs` import warning.
+- **Repository Safety:** Updated `.gitignore` to exclude `_system/data/` and `installer/dist-exe/` so private business data and installer binaries are never committed; fixed `update-windows.ps1` path resolution inside `_system-scripts/`.
+
+---
+
 ## [v2.5.5] — 2026-12-03
 
 Latest published release. Includes ERP data exchange, accounting integrity, document lifecycle, PDF, and Windows workflow improvements.

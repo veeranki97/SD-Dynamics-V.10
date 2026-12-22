@@ -15,8 +15,13 @@ $ErrorActionPreference = 'Stop'
 $Host.UI.RawUI.WindowTitle = 'SD Dynamics - Update'
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$SystemDir = $ScriptDir
-$RootDir   = Split-Path -Parent $ScriptDir
+$LeafName  = Split-Path -Leaf $ScriptDir
+if ($LeafName -eq '_system-scripts') {
+  $SystemDir = Split-Path -Parent $ScriptDir
+} else {
+  $SystemDir = $ScriptDir
+}
+$RootDir   = Split-Path -Parent $SystemDir
 
 Write-Host ''
 Write-Host '  ============================================================'

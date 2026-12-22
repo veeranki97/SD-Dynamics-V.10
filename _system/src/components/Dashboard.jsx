@@ -2,14 +2,17 @@ import { useState, useEffect, useMemo } from 'react';
 import DashboardCharts from './DashboardCharts';
 import DashboardHomeExtras from './DashboardHomeExtras';
 import DashboardHomeLayout from './DashboardHomeLayout';
+import SmartInsightsStrip from './SmartInsightsStrip';
 import TopCreateMenu from './TopCreateMenu';
 import { FileText, Trash2, Plus, IndianRupee, Receipt, Edit3, TrendingUp, Search, Copy, X, CheckCircle, Clock, AlertTriangle, MessageCircle, Mail, StickyNote, Send, Package, Download, Printer, Bell, Moon, Sun, LogOut, Calendar, ShoppingCart } from 'lucide-react';
 import HelpButton from './HelpButton';
-import { getAllBills, getAllWorkOrders, deleteBill, saveBill, getAllProducts, saveProduct, getProfile, getAllClients, getStockAlertSettings, saveReceipt, deleteReceipt, getAllReceipts, saveJournal, getAllJournals, getNextInvoiceNumber, logActivity, getAllPurchases } from '../store';
+import { getAllBills, getAllWorkOrders, deleteBill, saveBill, getAllProducts, saveProduct, getProfile, getAllClients, getStockAlertSettings, saveReceipt, deleteReceipt, reverseReceipt, getAllReceipts, saveJournal, getAllJournals, getNextInvoiceNumber, logActivity, getAllPurchases } from '../store';
 import { journalFromPayment, journalReversePayment } from '../utils/ledger';
+import { isGlEngineOn } from '../utils/glClient';
 import { formatCurrency, INVOICE_TYPES, getFYOptions, numberToWords, belongsToProfile, parseMoney } from '../utils';
-import { isRevenueDocument, isCreditNote, revenueSignedAmount } from '../utils/revenueFilter';
+import { isRevenueDocument, isCreditNote, isCancelled, revenueSignedAmount } from '../utils/revenueFilter';
 import { openWhatsAppShare } from '../utils/share';
+import { sharePdfOnWhatsApp } from '../utils/whatsappPdfShare';
 import PageHeader from './PageHeader';
 import { toast } from './Toast';
 import { sendMailSmart, loadEmailTemplates, resolveEmailTemplate, promptForEmail } from '../utils/openMail';
@@ -300,8 +303,8 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
       // counted paidAmount when status !== 'paid', so fully paid invoices showed ₹0.
       const paid = Number(b.paidAmount) || 0;
       byCurrency[cur].received = (byCurrency[cur].received || 0) + paid;
-      const due = (Number(b.totalAmount) || 0) - paid;
-      if (b.status !== 'paid' && due > 0.01) {
+      const due = Math.max(0, (Number(b.totalAmount) || 0) - paid - (Number(b.cnApplied) || 0));
+      if (b.status !== 'paid' && b.status !== 'credit-adjusted' && b.status !== 'credit-balance' && due > 0.01) {
         byCurrency[cur].unpaid += due;
         const dueDate = b.data?.details?.dueDate || b.dueDate || b.data?.details?.invoiceDate;
         if (dueDate) {
@@ -385,8 +388,8 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
     const openInv = bills.filter((b) => {
       if (!isRevenueDocument(b)) return false;
       const st = String(b.status || '').toLowerCase();
-      if (st === 'paid' || st === 'cancelled') return false;
-      return ((Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0)) > 1;
+      if (st === 'paid' || st === 'cancelled' || st === 'credit-adjusted' || st === 'credit-balance') return false;
+      return ((Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0) - (Number(b.cnApplied) || 0)) > 1;
     }).length;
     let monthPurchases = 0;
     const byMonthPurchases = {};
@@ -514,6 +517,7 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
         }
         const reconcileWrites = [];
         for (const bill of data) {
+          if (isCancelled(bill) || bill.is_deleted || bill.deleted) continue;
           // v1.10.66 (#64) — only a receipt from the business that raised the
           // invoice may repair it. Two businesses can share an invoice number,
           // and matching on the number alone posted one company's payment onto
@@ -624,7 +628,7 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
       // Outstanding / awaiting payment = unpaid + partial + overdue
       result = result.filter(b => {
         const st = String(b.status || 'unpaid').toLowerCase();
-        const bal = (Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0);
+        const bal = (Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0) - (Number(b.cnApplied) || 0);
         return bal > 0.5 && (st === 'unpaid' || st === 'partial' || st === 'overdue' || st === '');
       });
     } else if (statusFilter !== 'all') {
@@ -837,7 +841,7 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
     const alreadyPaid = (bill.payments || []).reduce((s, p) => s + (Number(p.amount) || 0), 0)
       || Number(bill.paidAmount) || 0;
     const billTotal = Number(bill.totalAmount) || 0;
-    const outstanding = Math.max(0, billTotal - alreadyPaid);
+    const outstanding = Math.max(0, billTotal - alreadyPaid - (Number(bill.cnApplied) || 0));
     const today = new Date().toISOString().split('T')[0];
     let updated = { ...bill, status: newStatus };
 
@@ -884,21 +888,68 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
     
     } else if (newStatus === 'unpaid' || newStatus === 'pending') {
       const proceed = await confirmAction({
-        title: 'Mark unpaid and reverse payments?',
-        message: 'Clears paid amount to ₹0, posts reversing journals, and updates cash book. Works for both Partial and Paid.',
+        title: 'Mark unpaid and issue reversal voucher(s)?',
+        message: 'Keeps original receipt & payment history intact for audit, marks them Reversed, posts linked Reversal Voucher(s) (RV/...) + reversing journals, and sets paid amount to ₹0.',
         confirmLabel: 'Reverse & mark unpaid',
         tone: 'warning',
       }).catch(() => false);
       if (!proceed) return;
 
-      const priorPayments = Array.isArray(bill.payments) ? [...bill.payments] : [];
-      const priorPaid = Number(bill.paidAmount) || priorPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+      const reasonInput = await promptAction({
+        title: 'Reason for reversing receipt(s)',
+        message: 'Recorded permanently on the Reversal Voucher (RV/...) for CA audit trail.',
+        defaultValue: 'Marked unpaid by user',
+        confirmLabel: 'Issue Reversal',
+        tone: 'warning',
+      });
+      if (reasonInput === null) return;
+      const revReason = String(reasonInput).trim() || 'Marked unpaid by user';
 
+      const priorPayments = Array.isArray(bill.payments) ? [...bill.payments] : [];
+      const priorPaid = Number(bill.paidAmount) || priorPayments
+        .filter(p => p && !p.reversed && p.status !== 'reversed')
+        .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+
+      // 1. Soft-reverse receipts FIRST (issues RV/... voucher + reverses GL journal + marks bill.payments row reversed)
+      let receiptsCleared = 0;
+      const reversedReceiptIds = new Set();
+      let lastUpdatedBill = null;
+      try {
+        const receipts = await getAllReceipts().catch(() => []);
+        const inv = String(bill.invoiceNumber || '');
+        const bid = String(bill.id || '');
+        const idsToReverse = new Set();
+        for (const r of (receipts || [])) {
+          if (!r || r.isReversed || r.isReversal || r.status === 'reversed' || r.voucherType === 'reversal') continue;
+          const key = String(r.billId || r.againstInvoice || '');
+          if (r.id && key && (key === bid || key === inv)) idsToReverse.add(String(r.id));
+        }
+        for (const p of priorPayments) {
+          if (p && p.id && !p.reversed && p.status !== 'reversed') idsToReverse.add(String(p.id));
+        }
+        for (const rid of idsToReverse) {
+          try {
+            const rvRes = await reverseReceipt(rid, revReason);
+            if (rvRes && rvRes.bill) lastUpdatedBill = rvRes.bill;
+            reversedReceiptIds.add(rid);
+            receiptsCleared++;
+          } catch (e) { console.warn('reverse receipt', e); }
+        }
+      } catch (e) { console.warn('receipt reverse', e); }
+
+      // Preserve payment history (mark reversed instead of wiping bill.payments = [])
+      const nowIso = new Date().toISOString();
+      const basePayments = lastUpdatedBill && Array.isArray(lastUpdatedBill.payments) ? lastUpdatedBill.payments : priorPayments;
+      const preservedPayments = basePayments.map(p => (
+        !p || p.reversed || p.status === 'reversed'
+          ? p
+          : { ...p, reversed: true, status: 'reversed', reversedAt: nowIso, reversalReason: revReason }
+      ));
       updated.paidAmount = 0;
-      updated.payments = [];
+      updated.payments = preservedPayments;
       updated.status = 'unpaid';
       if (updated.data && typeof updated.data === 'object') {
-        updated.data = { ...updated.data, payments: [], paidAmount: 0 };
+        updated.data = { ...updated.data, payments: preservedPayments, paidAmount: 0 };
       }
       try {
         await saveBill(updated, { overwrite: true });
@@ -907,14 +958,15 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
         return;
       }
 
-      let reversed = 0;
+      let reversed = reversedReceiptIds.size;
       try {
+        const glOn = await isGlEngineOn().catch(() => false);
         const journals = await getAllJournals().catch(() => []);
         const inv = String(bill.invoiceNumber || '');
         const bid = String(bill.id || '');
         const related = (journals || []).filter(j => {
-          if (!j || j.refType === 'payment-reversal') return false;
-          if (j.refType !== 'payment' && j.refType !== 'advance') return false;
+          if (!j || j.glEngine === true || j.refType === 'payment-reversal' || j.isReversed || j.isReversal) return false;
+          if (!['payment', 'advance', 'receipt'].includes(String(j.refType || j.sourceType || ''))) return false;
           if ((journals || []).some(x => x && x.reversesId === j.id)) return false;
           const id = String(j.id || '');
           return (
@@ -935,8 +987,8 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
           } catch (e) { console.warn('reverse one journal', e); }
         }
 
-        // No matching journals: post direct reversing entries from payment amounts
-        if (reversed === 0 && (priorPayments.length > 0 || priorPaid > 0.01)) {
+        // Legacy-only fallback when GL engine is OFF and no matching journal existed
+        if (!glOn && reversed === 0 && (priorPayments.length > 0 || priorPaid > 0.01)) {
           const toReverse = priorPayments.length
             ? priorPayments
             : [{ amount: priorPaid, mode: 'bank-transfer', date: new Date().toISOString().split('T')[0], id: 'manual' }];
@@ -948,7 +1000,6 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
             const srcType = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
             const isAdv = srcType.includes('proforma') || srcType.includes('quot');
             const creditAcc = isAdv ? 'Advance from Customers' : 'Sundry Debtors';
-            const inv = bill.invoiceNumber || bill.id || '';
             const rev = {
               id: 'jnl_rev_direct_' + (p.id || Date.now()) + '_' + Math.random().toString(36).slice(2, 6),
               date: new Date().toISOString().split('T')[0],
@@ -972,28 +1023,10 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
           }
         }
 
-        // CRITICAL: remove receipts so orphaned-payment reconcile in loadBills
-        // does not re-apply paidAmount and force status back to Paid/Partial.
-        let receiptsCleared = 0;
-        try {
-          const receipts = await getAllReceipts().catch(() => []);
-          const inv = String(bill.invoiceNumber || '');
-          const bid = String(bill.id || '');
-          for (const r of (receipts || [])) {
-            const key = String(r.billId || r.againstInvoice || '');
-            if (key && (key === bid || key === inv)) {
-              try {
-                await deleteReceipt(r.id);
-                receiptsCleared++;
-              } catch (e) { console.warn('delete receipt', e); }
-            }
-          }
-        } catch (e) { console.warn('receipt cleanup', e); }
-
-        // Optimistic UI — paid total becomes ₹0 before next full reload
+        // Optimistic UI — paid total becomes ₹0 while preserving reversed payment history
         setBills(prev => (prev || []).map(b =>
           (b.id === bill.id || b.invoiceNumber === bill.invoiceNumber)
-            ? { ...b, status: 'unpaid', paidAmount: 0, payments: [] }
+            ? { ...b, status: 'unpaid', paidAmount: 0, payments: preservedPayments }
             : b
         ));
 
@@ -1077,7 +1110,7 @@ const openPaymentModal = (bill) => {
     const bill = paymentModal;
     const billTotal = resolveBillTotal(bill);
     const alreadyPaid = resolveAlreadyPaid(bill);
-    const outstanding = Math.max(0, Math.round((billTotal - alreadyPaid) * 100) / 100);
+    const outstanding = Math.max(0, Math.round((billTotal - alreadyPaid - (Number(bill.cnApplied) || 0)) * 100) / 100);
     if (amount > outstanding + 0.05) {
       toast(
         `Payment ₹${amount.toFixed(2)} exceeds outstanding ₹${outstanding.toFixed(2)} (invoice ₹${billTotal.toFixed(2)}). Entry rejected.`,
@@ -1121,25 +1154,72 @@ const openPaymentModal = (bill) => {
   // index directly. Modern rows still have ids for the receipt modal
   // to reference, but mutation is index-based.
   const deletePaymentAt = async (bill, idx) => {
-    if (!await confirmAction({
-      title: 'Delete this payment?',
-      message: 'The invoice will revert to unpaid/partial if the sum drops below the total.',
-      confirmLabel: 'Delete payment',
-      tone: 'danger',
-    })) return;
     const target = (bill.payments || [])[idx];
-    const payments = (bill.payments || []).filter((_, i) => i !== idx);
-    const totalPaid = payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
-    const total = Number(bill.totalAmount) || 0;
-    const updated = { ...bill, payments, paidAmount: totalPaid, status: totalPaid >= total && total > 0 ? 'paid' : (totalPaid > 0 ? 'partial' : 'unpaid') };
-    await saveBill(updated, { overwrite: true });
-    // v1.10.10 — Also remove the linked Receipt record so the Receipts
-    // page stays in sync. Silently skips if this was a legacy payment
-    // that never had a receipt written (pre-v1.10.10 recordings).
-    if (target?.id) {
-      try { await deleteReceipt(target.id); } catch { /* ignore */ }
+    if (!target || target.reversed || target.status === 'reversed') {
+      toast('This payment is already reversed.', 'info');
+      return;
     }
-    toast('Payment deleted', 'success');
+    if (!await confirmAction({
+      title: 'Reverse this payment?',
+      message: 'Issues a Reversal Voucher (RV/...) and reverses the Cash/Bank journal entry. Original payment history is preserved for audit.',
+      confirmLabel: 'Reverse payment',
+      tone: 'warning',
+    })) return;
+    const reasonInput = await promptAction({
+      title: 'Reason for reversing payment',
+      message: 'Recorded permanently on the Reversal Voucher (RV/...) for audit trail.',
+      defaultValue: 'Payment reversed',
+      confirmLabel: 'Issue Reversal',
+      tone: 'warning',
+    });
+    if (reasonInput === null) return;
+    const revReason = String(reasonInput).trim() || 'Payment reversed';
+
+    let rvInfo = null;
+    try {
+      let receiptIdToReverse = target?.id || null;
+      if (!receiptIdToReverse && target?.receiptNo) {
+        const allRcpts = await getAllReceipts().catch(() => []);
+        const hit = (allRcpts || []).find(r =>
+          r.receiptNo === target.receiptNo || r.receiptNumber === target.receiptNo
+        );
+        if (hit?.id) receiptIdToReverse = hit.id;
+      }
+      if (receiptIdToReverse) {
+        rvInfo = await reverseReceipt(receiptIdToReverse, revReason);
+      }
+    } catch { /* fallback to marking payment row reversed directly */ }
+
+    const nowIso = new Date().toISOString();
+    const payments = (bill.payments || []).map((p, i) => (
+      i === idx
+        ? {
+            ...p,
+            reversed: true,
+            status: 'reversed',
+            reversedAt: nowIso,
+            reversalReason: revReason,
+            reversalVoucherNumber: rvInfo?.reversalVoucher?.receiptNumber || p.reversalVoucherNumber || '',
+          }
+        : p
+    ));
+    const totalPaid = payments.reduce((s, p) => (
+      !p || p.reversed || p.status === 'reversed' ? s : s + (Number(p.amount) || 0)
+    ), 0);
+    const total = Number(bill.totalAmount) || 0;
+    const updated = {
+      ...bill,
+      payments,
+      paidAmount: Math.round(totalPaid * 100) / 100,
+      status: totalPaid >= total - 0.01 && total > 0 ? 'paid' : (totalPaid > 0.01 ? 'partial' : 'unpaid'),
+    };
+    await saveBill(updated, { overwrite: true });
+    toast(
+      rvInfo?.reversalVoucher?.receiptNumber
+        ? `Payment reversed · Voucher ${rvInfo.reversalVoucher.receiptNumber}`
+        : 'Payment reversed & ledger updated',
+      'success'
+    );
     setPaymentModal(updated);
     loadBills();
   };
@@ -1195,22 +1275,26 @@ const openPaymentModal = (bill) => {
     const status = totalPaid >= billTotal && billTotal > 0 ? 'paid' : (totalPaid > 0 ? 'partial' : 'unpaid');
     const updated = { ...bill, payments, paidAmount: totalPaid, status };
     await saveBill(updated, { overwrite: true });
-    // Also update the linked Receipt record so the Receipts page reflects the edit.
+    // Also update the linked Receipt record so the Receipts page + GL stay in sync.
     try {
       await saveReceipt({
         id: withId,
         date: form.date,
-        receiptNo: payment.receiptNo || `REC/${String(withId).slice(-6)}`,
+        receiptNo: target.receiptNo || `REC/${String(withId).slice(-6)}`,
         clientName: bill.data?.client?.name || bill.clientName || '',
         clientAddress: bill.data?.client?.address || '',
         amount: newAmount,
         paymentMode: form.mode,
         referenceNo: form.note || '',
         againstInvoice: bill.invoiceNumber || bill.id || '',
+        invoiceNumber: bill.invoiceNumber || '',
+        invoiceType: bill.invoiceType || bill.data?.invoiceType || '',
         note: form.note || '',
         currency: bill.currency || bill.data?.invoiceOptions?.currency || 'INR',
         source: 'auto-from-payment',
         billId: bill.id,
+        ownerGstin: profile?.gstin || '',
+        ownerName: profile?.businessName || '',
       });
     } catch { /* non-fatal */ }
     toast('Payment updated', 'success');
@@ -1270,6 +1354,7 @@ const openPaymentModal = (bill) => {
        // the same fix on the single-row path (P1 #18).
       const nowIso = new Date().toISOString();
       const today = nowIso.slice(0, 10);
+      const pendingReceipts = [];
       const updates = sel.map(b => {
         const patch = { ...b, status: newStatus };
         if (newStatus === 'paid') {
@@ -1277,15 +1362,35 @@ const openPaymentModal = (bill) => {
           const already = (b.payments || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
           const outstanding = Math.max(0, Number(b.totalAmount) - already);
           if (outstanding > 0) {
+            const payId = 'pay_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
             patch.payments = [...(b.payments || []), {
-              amount: outstanding, date: today, mode: 'other',
+              id: payId,
+              amount: outstanding, date: today, mode: 'bank-transfer',
               note: 'Marked paid (bulk)', recordedAt: nowIso,
             }];
+            pendingReceipts.push({
+              id: payId,
+              date: today,
+              clientName: b.data?.client?.name || b.clientName || '',
+              amount: outstanding,
+              paymentMode: 'bank-transfer',
+              mode: 'bank-transfer',
+              againstInvoice: b.invoiceNumber || b.id || '',
+              invoiceNumber: b.invoiceNumber || '',
+              invoiceType: b.invoiceType || b.data?.invoiceType || '',
+              note: 'Marked paid (bulk)',
+              billId: b.id,
+              ownerGstin: profile?.gstin || '',
+              ownerName: profile?.businessName || '',
+            });
           }
         }
         return saveBill(patch, { overwrite: true });
       });
       const results = await Promise.allSettled(updates);
+      if (pendingReceipts.length) {
+        await Promise.allSettled(pendingReceipts.map(r => saveReceipt(r)));
+      }
       const failed = results.filter(r => r.status === 'rejected').length;
       if (failed > 0) toast(`${sel.length - failed} updated, ${failed} failed`, 'warning');
       else toast(`Marked ${sel.length} as ${newStatus}`, 'success');
@@ -1349,6 +1454,13 @@ const openPaymentModal = (bill) => {
   // was just one picture of the page. Pass `doc` to append to an existing jsPDF (bulk export).
   const buildBillVectorDoc = async (bill, doc = null) => {
     const data = bill.data || {};
+    const ps = getPrintSettings();
+    const opts = {
+      pdfStyle: ps.pdfTemplate || 'classic',
+      accentColor: ps.accentColor,
+      ...(data.invoiceOptions || {}),
+      paidAmount: Number(bill?.paidAmount ?? data.paidAmount ?? 0) || 0,
+    };
     return buildVectorInvoicePdf({
       profile: data.profile || profile || {},
       client: data.client || { name: bill.clientName },
@@ -1359,8 +1471,8 @@ const openPaymentModal = (bill) => {
       customTerms: data.customTerms,
       customNotes: data.customNotes,
       extraSections: data.extraSections || [],
-      invoiceOptions: { ...(data.invoiceOptions || {}), paidAmount: Number(bill?.paidAmount ?? data.paidAmount ?? 0) || 0 },
-      printSettings: getPrintSettings(),
+      invoiceOptions: opts,
+      printSettings: ps,
       doc,
     });
   };
@@ -1502,42 +1614,14 @@ const openPaymentModal = (bill) => {
 
   const shareWhatsApp = async (bill) => {
     const msg = buildShareMessage(bill);
-    // v1.10.22 — try the native Web Share API first, with the actual PDF
-    // attached. On mobile Chrome / Safari the share sheet lets the user
-    // pick WhatsApp (or any other target). Falls through to the text-only
-    // wa.me URL on desktop and older browsers.
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        toast('Preparing PDF for share…', 'info', 1500);
-        const blob = await generateSingleBillPdfBlob(bill);
-        const file = new File([blob], `${bill.invoiceNumber}.pdf`, { type: 'application/pdf' });
-        const canShareFile = typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
-        if (canShareFile) {
-          await navigator.share({
-            title: `Invoice ${bill.invoiceNumber}`,
-            text: msg,
-            files: [file],
-          });
-          return;
-        }
-      } catch (e) {
-        // AbortError = user dismissed the share sheet; not an error.
-        if (e?.name !== 'AbortError') console.warn('Web Share failed, falling back to WhatsApp URL:', e);
-        else return;
-      }
-    }
-    // Fallback: text-only WhatsApp URL (existing behaviour).
-    // v1.10.24 — Explain WHY the PDF didn't attach the first time a
-    // desktop user hits this path. Once per session, then silent — no
-    // one wants a toast on every share. Framed as a browser limitation
-    // (which is what it is) so users don't blame the app.
-    try {
-      if (!sessionStorage.getItem('fgsb_whatsappDesktopExplained')) {
-        toast('Desktop browsers can\'t attach PDF to WhatsApp Web (a browser security rule). Sharing invoice details as text — download PDF and drop it into WhatsApp Web manually if you need the file. On phone the PDF attaches automatically.', 'info', 7000);
-        sessionStorage.setItem('fgsb_whatsappDesktopExplained', '1');
-      }
-    } catch { /* sessionStorage sandboxed — skip */ }
-    openWhatsAppShare(bill.clientPhone, msg);
+    await sharePdfOnWhatsApp({
+      phone: bill.clientPhone || bill.data?.client?.phone || '',
+      message: msg,
+      title: `Invoice ${bill.invoiceNumber}`,
+      filename: `${bill.invoiceNumber || 'Invoice'}.pdf`,
+      getPdfBlob: () => generateSingleBillPdfBlob(bill),
+      toast,
+    });
   };
 
 
@@ -1990,8 +2074,10 @@ const openPaymentModal = (bill) => {
           </div>
         </div>
       )}
-      {/* Home: premium KPIs + trend/donut, then other charts */}
+      {/* Home: AI Smart Insights strip + KPIs + trend/donut, then other charts */}
       {!listMode && (
+        <>
+        <SmartInsightsStrip bills={bills} purchases={purchasesList || []} />
         <DashboardHomeLayout
           bills={bills}
           purchases={purchasesList || []}
@@ -2006,6 +2092,7 @@ const openPaymentModal = (bill) => {
             if (f?.statusFilter) setStatusFilter(f.statusFilter);
           }}
         />
+        </>
       )}
 
       {!listMode && (

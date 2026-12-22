@@ -2,11 +2,13 @@ import DataExportView from './DataExportView';
 import { useState, useEffect, useMemo } from 'react';
 import { TrendingUp, TrendingDown, Wallet, BarChart3, Clock, Search, X, Users, Package, FileText, Download, Briefcase } from 'lucide-react';
 import PageHeader from './PageHeader';
-import { getAllBills, getAllExpenses, getProfile, getAllWorkOrders } from '../store';
+import { getAllBills, getAllExpenses, getProfile, getAllWorkOrders, getAllClients } from '../store';
 import { formatCurrency, getFYOptions, belongsToProfile } from '../utils';
 import { toast } from './Toast';
 import { downloadCsv } from '../utils/exportData';
 import AuditReportView from './AuditReportView';
+import AnalyticsView from './AnalyticsView';
+import CaReportsPanel from './CaReportsPanel';
 import { isRevenueDocument, isCreditNote, isReceivableDocument, revenueSignedAmount, revenueSignedTaxable, revenueSignedTax } from '../utils/revenueFilter';
 
 const escHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -18,11 +20,13 @@ const MONTHS = [
 
 const getBillCurrency = (b) => b.currency || b.data?.invoiceOptions?.currency || 'INR';
 
-export default function ReportsView() {
+export default function ReportsView({ initialTab = 'pl' }) {
   const [bills, setBills] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [workOrders, setWorkOrders] = useState([]);
-  const [activeTab, setActiveTab] = useState('pl');
+  const [clients, setClients] = useState([]);
+  const [activeTab, setActiveTab] = useState(initialTab);
+  useEffect(() => { if (initialTab) setActiveTab(initialTab); }, [initialTab]);
   const [filterMode, setFilterMode] = useState('fy');
   const [fyFilter, setFyFilter] = useState('');
   const [monthFilter, setMonthFilter] = useState('');
@@ -37,12 +41,13 @@ export default function ReportsView() {
 
   const loadData = async () => {
     try {
-      const [billData, expData, prof, wos] = await Promise.all([
-        getAllBills(), getAllExpenses(), getProfile().catch(() => null), getAllWorkOrders().catch(() => []),
+      const [billData, expData, prof, wos, cliData] = await Promise.all([
+        getAllBills(), getAllExpenses(), getProfile().catch(() => null), getAllWorkOrders().catch(() => []), getAllClients().catch(() => []),
       ]);
       setWorkOrders((wos || []).filter(w => belongsToProfile(w, prof)));
       setBills((billData || []).filter(b => belongsToProfile(b, prof)));
       setExpenses((expData || []).filter(e => belongsToProfile(e, prof)));
+      setClients((cliData || []).filter(c => !c.isVendor && c.type !== 'vendor'));
     } catch {
       toast('Failed to load data', 'error');
     }
@@ -255,6 +260,14 @@ export default function ReportsView() {
         <button className={`btn ${activeTab === 'products' ? 'btn-primary' : 'btn-secondary'}`}
           onClick={() => setActiveTab('products')}>
           <Package size={16} /> Service / Product Performance
+        </button>
+        <button className={`btn ${activeTab === 'analytics' ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setActiveTab('analytics')}>
+          <BarChart3 size={16} /> Analytics
+        </button>
+        <button className={`btn ${activeTab === 'careports' ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setActiveTab('careports')}>
+          <FileText size={16} /> CA Reports (AP / TDS / Retention / CF)
         </button>
         <button className={`btn ${activeTab === 'audit' ? 'btn-primary' : 'btn-secondary'}`}
           onClick={() => setActiveTab('audit')}>
@@ -563,9 +576,50 @@ export default function ReportsView() {
           }
         });
         const clientArr = Object.values(byClient);
+        // Consolidated Party Group roll-up (e.g. Adani Group across multiple state GSTINs)
+        const groupMap = {};
+        const groupByName = new Map();
+        (clients || []).forEach(c => {
+          if (c?.name && c?.parentGroup?.trim()) {
+            groupByName.set(String(c.name).trim().toLowerCase(), c.parentGroup.trim());
+          }
+        });
+        clientArr.forEach(c => {
+          const gName = groupByName.get(String(c.name || '').trim().toLowerCase()) || c.name || '—';
+          if (!groupMap[gName]) groupMap[gName] = { group: gName, entities: 0, revenue: 0, paid: 0, outstanding: 0, count: 0 };
+          groupMap[gName].entities += 1;
+          groupMap[gName].revenue += c.revenue;
+          groupMap[gName].paid += c.paid;
+          groupMap[gName].outstanding += c.outstanding;
+          groupMap[gName].count += c.count;
+        });
+        const groupArr = Object.values(groupMap).sort((a, b) => b.revenue - a.revenue);
         const topByRevenue = [...clientArr].sort((a, b) => b.revenue - a.revenue).slice(0, 10);
         const worstPayers = clientArr.filter(c => c.outstanding > 0).sort((a, b) => b.outstanding - a.outstanding).slice(0, 10);
         return (
+          <div>
+          {groupArr.some(g => g.entities > 1) && (
+            <div className="glass-panel report-card" style={{ padding: '1rem 1.15rem', marginBottom: '1rem', background: 'var(--card, #fff)', border: '1px solid var(--border, #e2e8f0)', borderRadius: 12 }}>
+              <h3 style={{ marginTop: 0, fontSize: '1rem' }}>Consolidated Party Groups (multi-state GSTIN roll-up)</h3>
+              <div style={{ overflowX: 'auto' }}>
+                <table className="data-table" style={{ width: '100%', marginBottom: 0 }}>
+                  <thead><tr><th>Group</th><th style={{ textAlign: 'right' }}>GSTINs</th><th style={{ textAlign: 'right' }}>Revenue</th><th style={{ textAlign: 'right' }}>Paid</th><th style={{ textAlign: 'right' }}>Outstanding AR</th><th style={{ textAlign: 'right' }}>Invoices</th></tr></thead>
+                  <tbody>
+                    {groupArr.map((g, i) => (
+                      <tr key={i}>
+                        <td className="font-medium">{g.group}</td>
+                        <td style={{ textAlign: 'right' }}>{g.entities}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatCurrency(g.revenue, currencyFilter)}</td>
+                        <td style={{ textAlign: 'right', color: '#059669' }}>{formatCurrency(g.paid, currencyFilter)}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 600, color: g.outstanding > 0 ? '#dc2626' : '#059669' }}>{formatCurrency(g.outstanding, currencyFilter)}</td>
+                        <td style={{ textAlign: 'right' }}>{g.count}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
           <div className="client-analytics-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '1rem', alignItems: 'stretch' }}>
             <style>{`@media (max-width:900px){.client-analytics-grid{grid-template-columns:1fr!important}} .client-analytics-grid .data-table{width:100%;table-layout:fixed} .client-analytics-grid .data-table th,.client-analytics-grid .data-table td{overflow:hidden;text-overflow:ellipsis}`}</style>
             <div className="glass-panel report-card" style={{ padding: '1rem 1.15rem', background: 'var(--card, #fff)', border: '1px solid var(--border, #e2e8f0)', borderRadius: 12, minWidth: 0, overflow: 'hidden' }}>
@@ -645,6 +699,7 @@ export default function ReportsView() {
                 </table>
               </div>
             </div>
+          </div>
           </div>
         );
       })()}
@@ -951,6 +1006,15 @@ export default function ReportsView() {
         );
       })()}
 
+      {activeTab === 'analytics' && <AnalyticsView />}
+      {activeTab === 'careports' && (() => {
+        const fyObj = filterMode === 'fy' ? fyOptions.find(f => f.value === fyFilter) : null;
+        const mStart = filterMode === 'month' && yearFilter && monthFilter !== ''
+          ? `${yearFilter}-${String(Number(monthFilter) + 1).padStart(2, '0')}-01` : '';
+        const mEnd = filterMode === 'month' && yearFilter && monthFilter !== ''
+          ? `${yearFilter}-${String(Number(monthFilter) + 1).padStart(2, '0')}-${String(new Date(Number(yearFilter), Number(monthFilter) + 1, 0).getDate()).padStart(2, '0')}` : '';
+        return <CaReportsPanel from={fyObj ? fyObj.from : mStart} to={fyObj ? fyObj.to : mEnd} />;
+      })()}
       {activeTab === 'audit' && <AuditReportView />}
       {activeTab === 'dataexport' && <DataExportView />}
     </div>

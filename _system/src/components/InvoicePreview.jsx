@@ -1293,7 +1293,7 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
                 return (
                   <tr key={item.id || index}>
                     <td style={{ border: '1px solid #000', padding: 4, textAlign: 'center' }}>{index + 1}</td>
-                    <td style={{ border: '1px solid #000', padding: 4 }}>{item.name || '-'}{item.description ? <div style={{ fontSize: 9, color: '#333' }}>{item.description}</div> : null}</td>
+                    <td style={{ border: '1px solid #000', padding: 4, overflowWrap: 'anywhere', wordBreak: 'break-word', whiteSpace: 'normal' }}>{item.name || '-'}{item.description ? <div style={{ fontSize: 9, color: '#333', whiteSpace: 'pre-wrap' }}>{item.description}</div> : null}</td>
                     {showHSN && <td style={{ border: '1px solid #000', padding: 4, textAlign: 'center' }}>{item.hsn || '-'}</td>}
                     {showItemQty && <td style={{ border: '1px solid #000', padding: 4, textAlign: 'center' }}>{item.quantity}{showItemUnit && item.unit ? ` ${item.unit}` : ''}</td>}
                     {showRateColumn && <td style={{ border: '1px solid #000', padding: 4, textAlign: 'right' }}>{fmt(item.rate)}</td>}

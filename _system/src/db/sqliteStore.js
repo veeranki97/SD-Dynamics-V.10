@@ -163,8 +163,8 @@ export function pathToCollectionId(filePath, dataDir) {
   // Singletons
   if (rel === 'meta') return { collection: 'meta', id: 'app' };
   if (rel === 'master-data') return { collection: 'master_data', id: 'default' };
-  // Root profile.json (company name / GST / PAN) — was file-only; blank UI after SQLite primary
-  if (rel === 'profile') return { collection: 'profiles', id: 'default' };
+  // Root profile.json = active company pointer (separate from profiles/default.json so switching never overwrites a saved profile!)
+  if (rel === 'profile') return { collection: 'meta', id: 'active_profile' };
 
   // activity-logs/<file>
   if (rel.startsWith('activity-logs/')) {
@@ -219,9 +219,9 @@ export function pathToCollectionId(filePath, dataDir) {
 
 function mirrorPath(collection, id) {
   if (!_dataDir) return null;
+  if (collection === 'meta' && id === 'active_profile') return path.join(_dataDir, 'profile.json');
   if (collection === 'meta') return path.join(_dataDir, 'meta.json');
   if (collection === 'master_data') return path.join(_dataDir, 'master-data.json');
-  if (collection === 'profiles' && (id === 'default' || id === 'app')) return path.join(_dataDir, 'profile.json');
   if (collection === 'activity_logs') return path.join(_dataDir, 'activity-logs', `${id}.json`);
   if (collection === 'invoice_revisions') return path.join(_dataDir, 'invoice-revisions', `${id}.json`);
   if (collection === 'trash') {
@@ -481,23 +481,16 @@ function migrateFromDisk(dataDir, { force = false } = {}) {
     }
   }
 
-  // Root profile.json → profiles/default (company GST/PAN — fixes blank after PIN)
+  // Root profile.json → meta/active_profile (kept separate from saved profiles/ rows)
   {
     const fp = path.join(dataDir, 'profile.json');
     if (fs.existsSync(fp)) {
-      let need = forceAll || sqliteCount('profiles', { includeDeleted: true }) === 0;
-      if (!need) {
-        try {
-          const existing = sqliteGet('profiles', 'default');
-          if (!existing || !(existing.businessName || existing.gstin || existing.pan)) need = true;
-        } catch { /* */ }
-      }
+      let need = forceAll || !sqliteGet('meta', 'active_profile');
       if (need) {
         try {
           const obj = JSON.parse(fs.readFileSync(fp, 'utf8'));
           if (obj && typeof obj === 'object') {
-            obj.id = 'default';
-            if (sqliteUpsert('profiles', obj, { mirror: false })) migrated++;
+            if (sqliteUpsert('meta', { ...obj, id: 'active_profile' }, { mirror: false })) migrated++;
           }
         } catch { /* */ }
       }
@@ -619,9 +612,25 @@ export function initSqliteStore(dataDir) {
   }
 }
 
+export function closeSqliteStore() {
+  if (_db) {
+    try { _db.close(); } catch { /* ignore */ }
+    _db = null;
+  }
+  _ready = false;
+}
+
+export async function sqliteBackupTo(destDbPath) {
+  if (!_db || !_ready) return { ok: false, reason: 'sqlite-not-ready' };
+  await _db.backup(destDbPath);
+  return { ok: true, path: destDbPath };
+}
+
 export default {
   COLLECTIONS,
   initSqliteStore,
+  closeSqliteStore,
+  sqliteBackupTo,
   isSqliteReady,
   sqliteList,
   sqliteGet,

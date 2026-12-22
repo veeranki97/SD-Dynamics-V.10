@@ -22,10 +22,14 @@
  */
 import { firefox } from 'playwright';
 import { spawn } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { setTimeout as sleep } from 'timers/promises';
 
 const results = [];
 let serverProc = null;
+let tempDataDir = null;
 
 const check = (name, pass, detail = '') => {
   results.push({ name, pass, detail });
@@ -35,11 +39,13 @@ const check = (name, pass, detail = '') => {
 /** Boot the app unless the caller pointed us at a running one. */
 async function startServer() {
   if (process.env.APP_URL) return process.env.APP_URL;
-  serverProc = spawn(process.execPath, ['server.js'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sd-smoke-'));
+  const env = { ...process.env, SD_DATA_DIR: tempDataDir, SD_PORT: '47499' };
+  serverProc = spawn(process.execPath, ['server.js'], { stdio: ['ignore', 'pipe', 'pipe'], env });
   const url = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('server did not report a port within 30s')), 30_000);
     serverProc.stdout.on('data', (d) => {
-      const m = String(d).match(/http:\/\/localhost:(\d+)/);
+      const m = String(d).match(/http:\/\/(?:localhost|127\.0\.0\.1):(\d+)/);
       if (m) { clearTimeout(timer); resolve(m[0]); }
     });
     serverProc.on('error', reject);
@@ -890,7 +896,13 @@ try {
     }).catch(() => {});
   }
   await browser.close();
-  if (serverProc) serverProc.kill();
+  if (serverProc) {
+    serverProc.kill();
+    await sleep(400);
+  }
+  if (tempDataDir) {
+    try { fs.rmSync(tempDataDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
 }
 
 const failed = results.filter((r) => !r.pass);

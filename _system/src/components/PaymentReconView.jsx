@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { getAllBills, getAllReceipts, saveBill, getProfile } from '../store';
+import { getAllBills, getAllReceipts, saveBill, saveReceipt, getProfile } from '../store';
 import { formatCurrency, belongsToProfile } from '../utils';
 import { isReceivableDocument } from '../utils/revenueFilter';
 import { downloadCsv } from '../utils/exportData';
@@ -54,33 +54,40 @@ export default function PaymentReconView() {
   const open = useMemo(() => mine.filter(b => {
     // CA: only tax-invoice AR — exclude DC, QUO, PI, CN, cancelled, converted
     if (!isReceivableDocument(b)) return false;
-    const due = (b.totalAmount || 0) - (b.paidAmount || 0);
+    const due = (b.totalAmount || 0) - (b.paidAmount || 0) - (Number(b.cnApplied) || 0);
     const st = String(b.status || '').toLowerCase();
     return due > 0.01 && (st === 'unpaid' || st === 'partial' || st === 'overdue' || st === '');
   }).sort((a, b) => String(a.data?.details?.invoiceDate || a.invoiceDate || '').localeCompare(String(b.data?.details?.invoiceDate || b.invoiceDate || ''))), [mine]);
 
   const applyCredit = async (creditRow, openBill) => {
-    const due = (openBill.totalAmount || 0) - (openBill.paidAmount || 0);
-    const use = Math.min(creditRow.credit, due);
+    const due = Math.max(0, (openBill.totalAmount || 0) - (openBill.paidAmount || 0) - (Number(openBill.cnApplied) || 0));
+    const use = Math.round(Math.min(creditRow.credit, due) * 100) / 100;
     if (use <= 0) return;
     setBusy(true);
     try {
       const entry = {
+        id: 'adj_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         amount: use,
         date: new Date().toISOString().slice(0, 10),
         mode: 'adjustment',
+        noBank: true,
         note: `Recon from ${creditRow.label}`,
         recordedAt: new Date().toISOString(),
       };
       const nextPayments = [...(openBill.payments || []), entry];
-      const newPaid = (openBill.paidAmount || 0) + use;
+      const newPaid = Math.round(((openBill.paidAmount || 0) + use) * 100) / 100;
       const nextStatus = newPaid >= (openBill.totalAmount || 0) - 0.01 ? 'paid' : 'partial';
       await saveBill({ ...openBill, paidAmount: newPaid, status: nextStatus, payments: nextPayments }, { overwrite: true });
 
       if (creditRow.kind === 'overpay' && creditRow.bill) {
         const src = creditRow.bill;
-        const srcPaid = Math.max(0, (src.paidAmount || 0) - use);
-        await saveBill({ ...src, paidAmount: srcPaid, status: srcPaid >= (src.totalAmount || 0) - 0.01 ? 'paid' : 'partial' }, { overwrite: true });
+        const srcPaid = Math.max(0, Math.round(((src.paidAmount || 0) - use) * 100) / 100);
+        await saveBill({ ...src, paidAmount: srcPaid, status: srcPaid >= (src.totalAmount || 0) - 0.01 ? 'paid' : (srcPaid > 0.01 ? 'partial' : 'unpaid') }, { overwrite: true });
+      } else if (creditRow.kind === 'advance' && creditRow.receipt) {
+        const r = creditRow.receipt;
+        const prevApplied = Number(r.appliedAmount) || 0;
+        const nextApplied = Math.min(Number(r.amount) || 0, Math.round((prevApplied + use) * 100) / 100);
+        await saveReceipt({ ...r, appliedAmount: nextApplied });
       }
       toast(`Applied ${formatCurrency(use)} to ${openBill.invoiceNumber}`, 'success');
       load();

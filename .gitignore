@@ -7,3 +7,7 @@ data/*.sqlite*
 *.db
 .vs/
 node_modules/
+
+# Never commit live business data or built installer binaries
+_system/data/
+installer/dist-exe/

@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { getAllBills, getProfile } from '../store';
 import { formatCurrency, belongsToProfile } from '../utils';
+import { isRevenueDocument, isCreditNote, isConverted } from '../utils/revenueFilter';
 import { toast } from './Toast';
 import { downloadCsv } from '../utils/exportData';
 
@@ -25,11 +26,12 @@ export default function ServiceRevenueReport() {
   const rows = useMemo(() => {
     const map = {};
     for (const b of bills) {
-      const typ = String(b.invoiceType || b.data?.invoiceType || b.type || '').toLowerCase();
-      // Only tax / sales invoices count as service revenue (not QUO / PI / CN / DC)
-      if (/proforma|quotation|quote|estimate|credit|challan|delivery|dc\b|pi\b|quo/.test(typ)) continue;
+      if (isConverted(b)) continue;
+      const isCn = isCreditNote(b);
+      if (!isRevenueDocument(b) && !isCn) continue;
       const st = String(b.status || '').toLowerCase();
-      if (st === 'cancelled' || st === 'canceled' || st === 'draft') continue;
+      if (st === 'draft') continue;
+      const sign = isCn ? -1 : 1;
       const items = b.data?.items || b.items || b.lineItems || [];
       for (const it of items) {
         if (!it) continue;
@@ -40,9 +42,9 @@ export default function ServiceRevenueReport() {
         const qty = Number(it.quantity ?? it.qty ?? it.qtyNos) || 0;
         const rate = Number(it.rate ?? it.unitPrice ?? it.price) || 0;
         const line = Number(it.amount ?? it.lineTotal ?? it.taxableAmount ?? it.taxable) || (qty * rate);
-        map[key].qty += qty;
-        map[key].amount += line;
-        map[key].invoices += 1;
+        map[key].qty += sign * qty;
+        map[key].amount += sign * line;
+        map[key].invoices += sign;
       }
     }
     return Object.values(map).sort((a, b) => b.amount - a.amount);

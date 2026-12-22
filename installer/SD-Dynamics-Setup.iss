@@ -1,0 +1,57 @@
+; Inno Setup 6 script to build SD-Dynamics-Windows-Setup.exe
+; Matches the lightweight local Node.js + Express architecture (no Electron bloat!).
+; Build steps:
+;   1. Install Inno Setup 6: https://jrsoftware.org/isdl.php (or: winget install JRSoftware.InnoSetup)
+;   2. Build frontend:       cd _system && npm run build
+;   3. Compile installer:    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\SD-Dynamics-Setup.iss
+
+#define MyAppName "SD Dynamics"
+#define MyAppVersion "2.5.8"
+#define MyAppPublisher "SD Dynamics"
+#define MyAppLauncher "SD-Dynamics.exe"
+
+[Setup]
+AppId={{8F9B3C2A-6D4E-4C1B-9A2D-5E7F8A1C3B20}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultGroupName={#MyAppName}
+PrivilegesRequired=lowest
+OutputDir=dist-exe
+OutputBaseFilename=SD-Dynamics-Windows-Setup-{#MyAppVersion}
+SetupIconFile=..\_system\app-icon.ico
+UninstallDisplayIcon={app}\_system\app-icon.ico
+Compression=lzma2/fast
+SolidCompression=no
+WizardStyle=modern
+DisableProgramGroupPage=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"
+
+[Files]
+; App launcher & core files (excludes live user data so upgrades NEVER overwrite accounting data!)
+Source: "SD-Dynamics.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\SD Dynamics - WINDOWS.hta"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\_system\server.js"; DestDir: "{app}\_system"; Flags: ignoreversion
+Source: "..\_system\app-icon.ico"; DestDir: "{app}\_system"; Flags: ignoreversion
+Source: "..\_system\package.json"; DestDir: "{app}\_system"; Flags: ignoreversion
+Source: "..\_system\dist\*"; DestDir: "{app}\_system\dist"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\_system\src\db\*"; DestDir: "{app}\_system\src\db"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\_system\src\middleware\*"; DestDir: "{app}\_system\src\middleware"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\_system\src\utils.js"; DestDir: "{app}\_system\src"; Flags: ignoreversion
+Source: "..\_system\src\mailRoutes.js"; DestDir: "{app}\_system\src"; Flags: ignoreversion
+Source: "..\_system\src\utils\*"; DestDir: "{app}\_system\src\utils"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\_system\release-templates\_system-scripts\*-windows.ps1"; DestDir: "{app}\_system\_system-scripts"; Flags: ignoreversion
+Source: "..\_system\node_modules\*"; DestDir: "{app}\_system\node_modules"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "tesseract.js*,tesseract.js-core*,lucide-react*,jspdf*,html2canvas*,@img*,playwright*,@esbuild*,esbuild*,@babel*,workbox-*,react*,xlsx*,zod*,chart.js*,codepage*,sharp*,vite*,@vitejs*,eslint*,@eslint*,rollup*,@rollup*,@types*,globals*,*.map,*.d.ts"
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppLauncher}"; IconFilename: "{app}\_system\app-icon.ico"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppLauncher}"; IconFilename: "{app}\_system\app-icon.ico"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppLauncher}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent

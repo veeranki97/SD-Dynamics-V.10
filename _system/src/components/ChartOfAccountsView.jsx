@@ -6,6 +6,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Pencil, Trash2, Plus, FolderTree, Leaf } from 'lucide-react';
 import { toast } from './Toast';
+import { confirmAction } from './ConfirmModal';
 import { getAllAccounts, saveAccount } from '../store';
 import { COA_SEED } from '../utils/coaSeed';
 
@@ -168,7 +169,13 @@ export default function ChartOfAccountsView() {
                 className="btn btn-sm btn-secondary"
                 title="Deactivate"
                 onClick={async () => {
-                  if (!window.confirm('Deactivate account ' + node.name + '?')) return;
+                  const ok = await confirmAction({
+                    title: 'Deactivate account?',
+                    message: `Deactivate "${node.name}" from active Chart of Accounts? Existing journal history stays intact.`,
+                    confirmLabel: 'Deactivate',
+                    tone: 'warning',
+                  });
+                  if (!ok) return;
                   try {
                     await saveAccount({ ...node, isActive: false, updatedAt: new Date().toISOString() });
                     toast('Account deactivated', 'success');

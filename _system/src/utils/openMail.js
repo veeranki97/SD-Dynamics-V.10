@@ -1,4 +1,6 @@
 
+import { promptAction } from '../components/ConfirmModal';
+
 export function applyEmailTemplate(template, vars = {}) {
   let s = String(template?.subject || '');
   let b = String(template?.body || '');
@@ -93,7 +95,12 @@ export async function promptForEmail(defaultEmail = '') {
     if (r.isDismissed) return null;
     return String(r.value || '').trim();
   }
-  const v = window.prompt('Client email is missing. Enter email to send:', '');
+  const v = await promptAction({
+    title: 'Recipient email address',
+    message: 'Client email is missing. Enter an email address to send this document.',
+    placeholder: 'name@company.com',
+    confirmLabel: 'Continue',
+  });
   if (!v || !v.includes('@')) return null;
   return v.trim();
 }

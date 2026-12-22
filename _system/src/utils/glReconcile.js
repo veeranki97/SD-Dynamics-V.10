@@ -15,17 +15,25 @@ export function reconcileDocumentsToJournals(journals, docs = {}) {
   const active = (journals || []).filter(isActiveJournal);
   const byRef = new Map();
   for (const j of active) {
-    const key = `${norm(j.refType)}::${norm(j.refId)}`;
-    if (!byRef.has(key)) byRef.set(key, []);
-    byRef.get(key).push(j);
+    const types = [j.refType, j.sourceType].map(norm).filter(Boolean);
+    const ids = [j.refId, j.sourceId, j.refLabel].map(norm).filter(Boolean);
+    for (const tp of types) {
+      for (const rid of ids) {
+        const key = `${tp}::${rid}`;
+        if (!byRef.has(key)) byRef.set(key, []);
+        byRef.get(key).push(j);
+      }
+    }
   }
 
   const missingInvoiceJournals = [];
   for (const b of docs.bills || []) {
+    if (b.is_deleted || b.deleted || b.isDeleted || String(b.status || '').toLowerCase() === 'cancelled' || String(b.status || '').toLowerCase() === 'converted') continue;
     const t = String(b.invoiceType || b.data?.invoiceType || '').toLowerCase();
-    if (!(t.includes('tax') || t === 'invoice' || t.includes('debit'))) continue;
+    if (!(t.includes('tax') || t === 'invoice' || t.includes('debit') || t.includes('credit'))) continue;
     const ids = [b.id, b.invoiceNumber].filter(Boolean);
-    const found = ids.some((id) => byRef.has(`invoice::${norm(id)}`));
+    const types = ['invoice', 'tax_invoice', 'credit_note', 'debit_note'];
+    const found = ids.some((id) => types.some((tp) => byRef.has(`${tp}::${norm(id)}`)));
     if (!found) {
       missingInvoiceJournals.push({
         entityType: 'invoice',
@@ -60,8 +68,8 @@ export function reconcileDocumentsToJournals(journals, docs = {}) {
   }
 
   const orphanJournals = active
-    .filter((j) => ['invoice', 'expense', 'payment'].includes(String(j.refType || '')) && j.refId && !known.has(norm(j.refId)))
-    .map((j) => ({ id: j.id, refType: j.refType, refId: j.refId, narration: j.narration }));
+    .filter((j) => ['invoice', 'tax_invoice', 'credit_note', 'debit_note', 'expense', 'payment', 'receipt'].includes(String(j.refType || j.sourceType || '')) && (j.refId || j.sourceId) && !known.has(norm(j.refId)) && !known.has(norm(j.sourceId)))
+    .map((j) => ({ id: j.id, refType: j.refType || j.sourceType, refId: j.refId || j.sourceId, narration: j.narration }));
 
   return {
     missingInvoiceJournals,

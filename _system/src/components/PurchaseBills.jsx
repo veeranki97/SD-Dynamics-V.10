@@ -548,7 +548,7 @@ export default function PurchaseBills() {
         paymentStatus: form.paymentStatus,
         // Keep paidAmount in sync so vendor statement / AP reports stay correct
         paidAmount: (() => {
-          const tot = Number(form.totalAmount || form.total || 0) || 0;
+          const tot = Number(totals.finalTotal || 0) || 0;
           const st = String(form.paymentStatus || '').toLowerCase();
           if (st === 'paid') return tot;
           if (st === 'partial') return Number(form.paidAmount || 0) || 0;

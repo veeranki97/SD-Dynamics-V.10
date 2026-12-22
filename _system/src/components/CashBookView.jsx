@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Banknote, TrendingUp, TrendingDown, Wallet, ArrowLeftRight, Search, CalendarDays, Landmark } from 'lucide-react';
 import { getAllReceipts, getAllBills, getAllExpenses, getProfile, getAllJournals, getAllAccounts } from '../store';
-import { activeGlJournals } from '../utils/glPosting';
 import { formatCurrency, belongsToProfile, localToday } from '../utils';
+import { filterJournalsByProfile } from '../utils/ledger';
+import { effectiveGlJournals } from '../utils/glPosting';
 import { toast } from './Toast';
 import PageHeader from './PageHeader';
 import BankFeedView from './BankFeedView';
@@ -84,7 +85,7 @@ function exportCashPdf({ title, subtitle, company, rows, mode, dayDate, closing 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(80);
-    doc.text('Account: Main Cashbook', mx, y);
+    doc.text('Account: ' + (mode === 'daybook' ? 'Day Book' : 'Cash & Bank (1100 / 1210)'), mx, y);
     doc.text('Generated: ' + new Date().toLocaleString('en-IN'), pageW - mx, y, { align: 'right' });
     y += 4;
     if (closing != null) {
@@ -174,6 +175,14 @@ export default function CashBookView() {
     try { return localStorage.getItem('freegstbill_cashbook_ob_date') || '2024-04-01'; } catch { return '2024-04-01'; }
   });
 
+  const obKeys = (p) => {
+    const isPrim = !p || p.isPrimaryProfile !== false;
+    const scope = String(p?.id || p?.profileId || p?.gstin || 'default').replace(/[^a-z0-9_-]/gi, '_');
+    return isPrim
+      ? { bal: 'freegstbill_cashbook_ob', date: 'freegstbill_cashbook_ob_date' }
+      : { bal: `freegstbill_cashbook_ob_${scope}`, date: `freegstbill_cashbook_ob_date_${scope}` };
+  };
+
   useEffect(() => {
     (async () => {
       try {
@@ -182,6 +191,11 @@ export default function CashBookView() {
           getAllAccounts().catch(() => [])
         ]);
         setProfile(p || {});
+        try {
+          const ks = obKeys(p);
+          setOb(Number(localStorage.getItem(ks.bal) || 0));
+          setObDate(localStorage.getItem(ks.date) || '2024-04-01');
+        } catch { /* ignore */ }
         setReceipts((r || []).filter(x => belongsToProfile(x, p)));
         setExpenses((e || []).filter(x => belongsToProfile(x, p)));
         setBills((b || []).filter(x => belongsToProfile(x, p)));
@@ -207,14 +221,15 @@ export default function CashBookView() {
     });
     const isCashBankLine = (e) => {
       if (e.accountId && cashBankIds.has(e.accountId)) return true;
-      const acc = String(e.account || '').toLowerCase();
-      return /bank|cash/.test(acc);
+      const code = String(e.accountCode || '').trim();
+      if (code === '1100' || code === '1210') return true;
+      const acc = String(e.account || '').trim();
+      if (/\b(charge|fee|interest|commission|loan|overdraft)\b/i.test(acc)) return false;
+      return /^(cash|cash-in-hand|petty cash|bank|primary operating bank|cash\/bank)$/i.test(acc)
+        || /^(1100|1210)\s*[—-]/i.test(acc);
     };
     const entries = [];
-    const allActive = activeGlJournals(journals || []);
-    // When GL engine has posted, ignore legacy free-text journals (prevents double Bank inflow)
-    const hasEnginePosts = allActive.some(j => j.glEngine === true);
-    const journalList = hasEnginePosts ? allActive.filter(j => j.glEngine === true) : allActive;
+    const journalList = effectiveGlJournals(filterJournalsByProfile(journals || [], profile));
     journalList.forEach(j => {
       // activeGlJournals already drops reversed originals that have a reverse batch
       (j.entries || []).forEach(e => {
@@ -247,8 +262,9 @@ export default function CashBookView() {
         entries.push({
           date: j.date,
           type: j.refType === 'payment-reversal' ? 'Reversal'
-            : (j.refType === 'payment' || j.refType === 'advance') ? 'Receipt'
-            : j.refType === 'expense' ? 'Expense'
+            : (j.sourceType === 'receipt' || j.refType === 'receipt' || j.refType === 'payment' || j.refType === 'advance') ? 'Receipt'
+            : (j.sourceType === 'expense' || j.refType === 'expense') ? 'Expense'
+            : (j.sourceType === 'purchase' || j.refType === 'purchase') ? 'Purchase'
             : (dr > 0 ? 'Inflow' : 'Outflow'),
           ref: invRef || j.narration || '',
           name: j.party || j.clientName || e.party || '',
@@ -265,11 +281,12 @@ export default function CashBookView() {
         bal = bal + e.inflow - e.outflow;
         return { ...e, balance: bal };
       });
-  }, [journals, accounts, ob, obDate]);
+  }, [journals, accounts, profile, ob, obDate]);
 
   const saveOb = () => {
-    localStorage.setItem('freegstbill_cashbook_ob', String(ob));
-    localStorage.setItem('freegstbill_cashbook_ob_date', obDate);
+    const ks = obKeys(profile);
+    localStorage.setItem(ks.bal, String(ob));
+    localStorage.setItem(ks.date, obDate);
     toast('Opening balance saved', 'success');
   };
 

@@ -15,10 +15,10 @@ import { fileURLToPath } from 'url';
 // v1.10.1 extraction fixed. Same source of truth now.
 import { computeInvoiceTotals, isValidIndianGSTIN, getStateCode } from './src/utils.js';
 import {
-  initSqliteStore, isSqliteReady, sqliteList, sqliteGet, sqliteUpsert, sqliteRemove, sqliteStats,
+  initSqliteStore, closeSqliteStore, sqliteBackupTo, isSqliteReady, sqliteList, sqliteGet, sqliteUpsert, sqliteRemove, sqliteStats,
   sqliteCount, verifyParity, pathToCollectionId, sqliteUpsertMany,
 } from './src/db/sqliteStore.js';
-import { filterActiveRecords, softDeleteRecord, isSoftDeleted, isSubmitted } from './src/utils/softDelete.js';
+import { filterActiveRecords, softDeleteRecord, restoreSoftDeletedRecord, isSoftDeleted, isSubmitted } from './src/utils/softDelete.js';
 import { auditChange, auditMiddleware } from './src/middleware/auditLog.js';
 import {
   createServerGlContext,
@@ -28,6 +28,7 @@ import {
   afterTaxInvoiceSaved,
   afterBillDeleted,
   afterReceiptSaved,
+  afterReceiptDeleted,
   afterExpenseSaved,
   afterPurchaseSaved,
   afterPiToTiAdvance,
@@ -37,7 +38,7 @@ import { sendExcelXml, hrmSiteHeader, monthLabel as hrmMonthLabel } from './src/
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 try { /* ensure activity dir early */ } catch {}
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.SD_DATA_DIR ? path.resolve(process.env.SD_DATA_DIR) : path.join(__dirname, 'data');
 
 /** GSTIN: empty OK (B2C); else 15-char + checksum; optional state name must match first 2 digits. */
 function validateGstin(gstin, stateName) {
@@ -114,7 +115,7 @@ function clientHasTaxInvoices(client) {
 // wins over this default — so a single user who genuinely needs 47371 for
 // something else can edit that file and we'll respect it forever.
 const DEFAULT_PORT = 47371;
-const PORT_FILE = path.join(__dirname, 'data', 'port.txt');
+const PORT_FILE = path.join(DATA_DIR, 'port.txt');
 
 // Read the persisted port (if any) — written once on first successful start
 // and every time we get bumped off our preferred port by EADDRINUSE.
@@ -125,7 +126,8 @@ const persistedPort = (() => {
     return (isFinite(n) && n >= 1024 && n <= 65535) ? n : null;
   } catch { return null; }
 })();
-const STARTING_PORT = persistedPort || DEFAULT_PORT;
+const envPort = process.env.SD_PORT ? parseInt(process.env.SD_PORT, 10) : null;
+const STARTING_PORT = (isFinite(envPort) && envPort >= 1024 && envPort <= 65535) ? envPort : (persistedPort || DEFAULT_PORT);
 const MAX_PORT_SCAN = 50; // 47371 → 47420 is enough headroom for any conceivable collision
 
 const app = express();
@@ -306,7 +308,7 @@ const ERRORS_LOG = path.join(DATA_DIR, 'errors.log');
 // external edits until a POST/DELETE happened to invalidate. Now: any
 // cached entry older than 5 seconds is treated as stale and re-read.
 const dirCache = {};
-const DIR_CACHE_TTL_MS = 5000;
+const DIR_CACHE_TTL_MS = 15000;
 function invalidateCache(dir) { delete dirCache[dir]; }
 
 // Helper: read all JSON files from a directory (cached, 5s TTL)
@@ -361,7 +363,7 @@ function readAllFromDir(dir, { includeDeleted = false } = {}) {
 
   let out = [...byId.values()];
   if (!includeDeleted) {
-    out = out.filter(o => !(o.deleted || o.isDeleted || o._deleted));
+    out = out.filter(o => !(o.deleted || o.isDeleted || o.is_deleted || o._deleted));
   }
   return out;
 }
@@ -392,8 +394,12 @@ function writeJSON(filePath, data) {
     if (isSqliteReady() && data && typeof data === 'object') {
       const key = pathToCollectionId(filePath, DATA_DIR);
       if (key) {
-        if (data.id == null) data.id = key.id;
-        sqliteUpsert(key.collection, data, { mirror: false });
+        const isSingleton = key.collection === 'meta' || key.collection === 'master_data';
+        const sqlRow = isSingleton
+          ? { ...data, id: key.id }
+          : (data.id == null ? { ...data, id: key.id } : data);
+        if (!isSingleton && data.id == null) data.id = key.id;
+        sqliteUpsert(key.collection, sqlRow, { mirror: false });
       }
     }
   } catch (se) { console.warn('[sqlite] upsert on writeJSON:', se.message); }
@@ -621,6 +627,124 @@ try {
 registerGlMetaRoutes(app, glCtx);
 // ========== end GL bootstrap ==========
 
+// ========================
+// MULTI-COMPANY PROFILE ISOLATION HELPERS
+// ========================
+const normCoGstin = (v) => String(v || '').trim().toUpperCase().replace(/\s+/g, '');
+const normCoName = (v) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+function getActiveCompanyProfile() {
+  try {
+    const p = readJSON(path.join(DATA_DIR, 'profile.json'), {}) || {};
+    const realId = String(p.profileId || p.activeProfileId || (p.id !== 'active_profile' ? p.id : '') || '').trim();
+    return realId ? { ...p, id: realId, profileId: realId } : { ...p };
+  } catch {
+    return {};
+  }
+}
+
+function getPrimaryCompanyIdentity() {
+  try {
+    const metaPath = path.join(DATA_DIR, 'meta.json');
+    const meta = readJSON(metaPath, {}) || {};
+    if (meta.primaryProfileId || meta.primaryProfileGstin || meta.primaryProfileName) {
+      return {
+        id: String(meta.primaryProfileId || '').trim(),
+        gstin: normCoGstin(meta.primaryProfileGstin),
+        name: normCoName(meta.primaryProfileName),
+      };
+    }
+    const profiles = readAllFromDir('profiles') || [];
+    const active = getActiveCompanyProfile();
+    // Pick the earliest saved profile, else active profile.json, and persist once.
+    const sorted = [...profiles].sort((a, b) => String(a.createdAt || a.id || '').localeCompare(String(b.createdAt || b.id || '')));
+    const first = sorted[0] || active || {};
+    const id = String(first.id || first.profileId || '').trim();
+    const gstin = normCoGstin(first.gstin);
+    const name = normCoName(first.businessName);
+    if (id || gstin || name) {
+      try {
+        writeJSON(metaPath, {
+          ...meta,
+          primaryProfileId: id,
+          primaryProfileGstin: gstin,
+          primaryProfileName: first.businessName || '',
+        });
+      } catch { /* ignore */ }
+    }
+    return { id, gstin, name };
+  } catch {
+    return { id: '', gstin: '', name: '' };
+  }
+}
+
+function isPrimaryCompanyProfile(profile) {
+  const p = profile || getActiveCompanyProfile();
+  const primary = getPrimaryCompanyIdentity();
+  if (!primary.id && !primary.gstin && !primary.name) return true;
+  const pid = String(p.id || p.profileId || '').trim();
+  const pgst = normCoGstin(p.gstin);
+  const pname = normCoName(p.businessName);
+  if (!pid && !pgst && !pname) return true;
+  if (primary.id && pid && primary.id === pid) return true;
+  if (primary.gstin && pgst && primary.gstin === pgst) return true;
+  if (primary.name && pname && primary.name === pname) return true;
+  return false;
+}
+
+function getRecordCompanyTags(rec) {
+  if (!rec || typeof rec !== 'object') return { id: '', gstin: '', name: '' };
+  const id = String(rec.profileId || rec.businessId || rec.companyProfileId || '').trim();
+  const gstin = normCoGstin(
+    rec.profileGstin || rec.ownerGstin || rec.sellerGstin
+    || rec.data?.profile?.gstin || rec.profile?.gstin || ''
+  );
+  const name = normCoName(
+    rec.ownerName || rec.sellerName || rec.businessName
+    || rec.data?.profile?.businessName || rec.profile?.businessName || ''
+  );
+  return { id, gstin, name };
+}
+
+function recordBelongsToActiveCompany(rec, req) {
+  if (req && (req.query?.allProfiles === '1' || req.query?.allProfiles === 'true')) return true;
+  const active = getActiveCompanyProfile();
+  const activeId = String(active.id || active.profileId || '').trim();
+  const activeGstin = normCoGstin(active.gstin);
+  const activeName = normCoName(active.businessName);
+  if (!activeId && !activeGstin && !activeName) return true;
+
+  const tags = getRecordCompanyTags(rec);
+  const hasAnyTag = !!(tags.id || tags.gstin || tags.name);
+  if (!hasAnyTag) {
+    // Legacy untagged records belong strictly to the primary company only.
+    return isPrimaryCompanyProfile(active);
+  }
+  if (activeId && tags.id) return activeId === tags.id;
+  if (activeGstin && tags.gstin) return activeGstin === tags.gstin;
+  if (activeName && tags.name) return activeName === tags.name;
+  return false;
+}
+
+function stampActiveCompany(rec) {
+  if (!rec || typeof rec !== 'object') return rec;
+  const active = getActiveCompanyProfile();
+  const pid = String(active.id || active.profileId || '').trim();
+  const pgst = normCoGstin(active.gstin);
+  const pname = String(active.businessName || '').trim();
+  if (!rec.profileId && pid) rec.profileId = pid;
+  if (!rec.profileGstin && pgst) rec.profileGstin = pgst;
+  if (!rec.ownerGstin && pgst) rec.ownerGstin = pgst;
+  if (!rec.ownerName && pname) rec.ownerName = pname;
+  return rec;
+}
+
+function filterByActiveCompany(list, req) {
+  if (!Array.isArray(list)) return [];
+  if (req && (req.query?.allProfiles === '1' || req.query?.allProfiles === 'true')) return list;
+  return list.filter((rec) => recordBelongsToActiveCompany(rec, req));
+}
+
 app.get('/api/bills', (req, res) => {
   try {
     const includeDeleted = req.query.includeDeleted === '1';
@@ -629,11 +753,11 @@ app.get('/api/bills', (req, res) => {
     const status = req.query.status || undefined;
     const q = req.query.q || undefined;
     if (limit != null && limit > 0 && isSqliteReady()) {
-      const items = sqliteList('bills', { includeDeleted, limit, offset, status, q }) || [];
-      const total = sqliteCount('bills', { includeDeleted, status, q });
+      const items = filterByActiveCompany(sqliteList('bills', { includeDeleted, limit, offset, status, q }) || [], req);
+      const total = items.length;
       return res.json({ items, total, limit, offset });
     }
-    let list = readAllFromDir('bills', { includeDeleted });
+    let list = filterByActiveCompany(readAllFromDir('bills', { includeDeleted }), req);
     if (status) list = list.filter((b) => String(b.status || '') === status);
     list.sort((a, b) => new Date(b.invoiceDate || b.date || b.createdAt || 0) - new Date(a.invoiceDate || a.date || a.createdAt || 0));
     res.json(list);
@@ -700,6 +824,86 @@ function postGlForBillPayments(bill) {
 }
 
 
+function isCreditNoteBill(bill) {
+  if (!bill) return false;
+  const invTypeSave = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
+  return invTypeSave.includes('credit') || String(bill.invoiceNumber || '').toUpperCase().startsWith('CN/');
+}
+
+function getCnParentRef(bill) {
+  const det = (bill?.data && bill.data.details) || bill?.details || {};
+  return String(
+    det.originalInvoiceNumber || det.originalInvoiceRef || det.againstInvoice ||
+    bill?.againstInvoice || bill?.originalInvoiceNumber || ''
+  ).trim();
+}
+
+function syncParentCnSettlement(againstRef, overrideCnBill = null, { excludeCnId = null } = {}) {
+  const ref = String(againstRef || '').trim();
+  if (!ref) return;
+  const allBills = readAllFromDir('bills') || [];
+  const parent = allBills.find(b =>
+    String(b.invoiceNumber || '') === ref || String(b.id || '') === ref
+  );
+  if (!parent) return;
+
+  const parentKeys = new Set([String(parent.invoiceNumber || ''), String(parent.id || '')].filter(Boolean));
+  const merged = new Map();
+  for (const b of allBills) {
+    if (!b || !b.id) continue;
+    merged.set(String(b.id), b);
+  }
+  if (overrideCnBill && overrideCnBill.id) {
+    merged.set(String(overrideCnBill.id), overrideCnBill);
+  }
+  if (excludeCnId) {
+    merged.delete(String(excludeCnId));
+  }
+
+  let cnSum = 0;
+  for (const b of merged.values()) {
+    if (!isCreditNoteBill(b)) continue;
+    const st = String(b.status || '').toLowerCase();
+    if (st === 'cancelled' || st === 'canceled' || b.deleted || b.isDeleted || b.is_deleted) continue;
+    const targetRef = getCnParentRef(b);
+    if (!targetRef || !parentKeys.has(targetRef)) continue;
+    const amt = Math.round((Number(b.totalAmount || b.data?.totals?.total || 0) || 0) * 100) / 100;
+    if (amt > 0.009) cnSum = Math.round((cnSum + amt) * 100) / 100;
+  }
+
+  const pTotal = Math.round((Number(parent.totalAmount || parent.data?.totals?.total || 0) || 0) * 100) / 100;
+  const pPaid = Math.round((Number(parent.paidAmount || parent.paid || 0) || 0) * 100) / 100;
+  const outstanding = Math.max(0, Math.round((pTotal - pPaid) * 100) / 100);
+  const currentSt = String(parent.status || '').toLowerCase();
+
+  parent.cnApplied = cnSum;
+  if (pPaid >= pTotal - 0.009 && pTotal > 0.009) {
+    if (cnSum > 0.009) {
+      parent.status = 'credit-balance';
+      parent.creditBalance = cnSum;
+    } else {
+      parent.status = 'paid';
+      parent.creditBalance = 0;
+    }
+  } else if (cnSum >= outstanding - 0.009 && outstanding > 0.009) {
+    if (pPaid > 0.009 && cnSum > outstanding + 0.009) {
+      parent.status = 'credit-balance';
+      parent.creditBalance = Math.round((cnSum - outstanding) * 100) / 100;
+    } else {
+      parent.status = 'credit-adjusted';
+      parent.creditBalance = 0;
+    }
+  } else {
+    parent.creditBalance = 0;
+    if (currentSt === 'credit-adjusted' || currentSt === 'credit-balance') {
+      parent.status = pPaid > 0.009 ? 'partial' : 'unpaid';
+    }
+  }
+  parent.updatedAt = new Date().toISOString();
+  const pPath = path.join(DATA_DIR, 'bills', safeFileName(parent.id) + '.json');
+  writeJSON(pPath, parent);
+}
+
 app.post('/api/bills', (req, res) => {
   try {
     const bill0 = req.body || {};
@@ -717,7 +921,8 @@ app.post('/api/bills', (req, res) => {
   // client to pass ?overwrite=1 to allow it — used for edits + auto-fire
   // re-processing. Otherwise refuse with 409 so the UI can prompt the user.
   const overwrite = req.query.overwrite === '1' || req.query.overwrite === 'true';
-  if (!overwrite && fs.existsSync(filePath)) {
+  const existingOnSave = readJSON(filePath, null);
+  if (!overwrite && (existingOnSave || fs.existsSync(filePath))) {
     return res.status(409).json({
       error: 'A bill with this invoice number already exists',
       invoiceNumber: bill.id,
@@ -814,15 +1019,12 @@ app.post('/api/bills', (req, res) => {
   }
 
   // Credit note must reference an active (non-cancelled) tax invoice — never a cancelled doc
+  let cnParentAgainst = '';
+  const isCnSave = isCreditNoteBill(bill);
   try {
-    const invTypeSave = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
-    const isCnSave = invTypeSave.includes('credit') || String(bill.invoiceNumber || '').toUpperCase().startsWith('CN/');
     if (isCnSave) {
-      const det = (bill.data && bill.data.details) || bill.details || {};
-      const against = String(
-        det.originalInvoiceNumber || det.originalInvoiceRef || det.againstInvoice ||
-        bill.againstInvoice || bill.originalInvoiceNumber || ''
-      ).trim();
+      const against = getCnParentRef(bill);
+      cnParentAgainst = against;
       if (!against) {
         return res.status(400).json({
           error: 'Credit Note must link to an active Tax Invoice (original invoice number required).',
@@ -841,7 +1043,7 @@ app.post('/api/bills', (req, res) => {
         });
       }
       const pst = String(parent.status || '').toLowerCase();
-      if (pst === 'cancelled' || pst === 'canceled' || parent.deleted || parent.isDeleted) {
+      if (pst === 'cancelled' || pst === 'canceled' || parent.deleted || parent.isDeleted || parent.is_deleted) {
         return res.status(400).json({
           error: 'Credit Note cannot be issued against a cancelled invoice (' + against + '). Select an active Tax Invoice.',
           code: 'cn-against-cancelled',
@@ -856,25 +1058,6 @@ app.post('/api/bills', (req, res) => {
           against,
         });
       }
-      // Settlement hint on parent when CN reduces outstanding / creates credit balance
-      try {
-        const cnTotal = Math.round((Number(bill.totalAmount || bill.data?.totals?.total || 0) || 0) * 100) / 100;
-        const pTotal = Math.round((Number(parent.totalAmount || parent.data?.totals?.total || 0) || 0) * 100) / 100;
-        const pPaid = Math.round((Number(parent.paidAmount || parent.paid || 0) || 0) * 100) / 100;
-        const outstanding = Math.max(0, Math.round((pTotal - pPaid) * 100) / 100);
-        if (cnTotal > 0.009) {
-          parent.cnApplied = Math.round(((Number(parent.cnApplied) || 0) + cnTotal) * 100) / 100;
-          if (cnTotal >= outstanding - 0.009 && outstanding > 0.009) {
-            parent.status = parent.status === 'paid' ? 'paid' : 'credit-adjusted';
-          } else if (pPaid > 0.009 && cnTotal > outstanding + 0.009) {
-            parent.status = 'credit-balance';
-            parent.creditBalance = Math.round((cnTotal - outstanding) * 100) / 100;
-          }
-          parent.updatedAt = new Date().toISOString();
-          const pPath = path.join(DATA_DIR, 'bills', safeFileName(parent.id) + '.json');
-          if (fs.existsSync(pPath)) writeJSON(pPath, parent);
-        }
-      } catch (pe) { console.warn('[cn] parent settlement', pe.message); }
     }
   } catch (cne) {
     console.warn('[cn] parent validate', cne.message);
@@ -898,7 +1081,15 @@ app.post('/api/bills', (req, res) => {
   if (String(bill.status || '').toLowerCase() === 'cancelled' && beforeBill) {
     bill = { ...beforeBill, ...bill, status: 'cancelled', cancelledAt: bill.cancelledAt || new Date().toISOString() };
   }
+  stampActiveCompany(bill);
   writeJSON(filePath, bill);
+  // Sync CN parent settlement AFTER final bill status is settled (recomputes cleanly, handles cancel rollback too)
+  if (isCnSave && cnParentAgainst) {
+    try {
+      const cancelledNow = String(bill.status || '').toLowerCase() === 'cancelled';
+      syncParentCnSettlement(cnParentAgainst, cancelledNow ? null : bill, cancelledNow ? { excludeCnId: bill.id } : {});
+    } catch (pe) { console.warn('[cn] parent settlement sync', pe.message); }
+  }
   // Reverse sales GL for cancelled bills (idempotent). Covers first cancel + re-save of stuck cancelled docs.
   if (String(bill.status || '').toLowerCase() === 'cancelled') {
     try {
@@ -989,18 +1180,33 @@ app.post('/api/bills', (req, res) => {
     }
     try { writeJSON(filePath, bill); } catch { /* keep prior write */ }
     try { postGlForBillPayments(bill); } catch (pe) { console.warn('[gl] bill payments', pe.message); }
-    // PI → TI advance: if client sent advanceApplied / convertedFromPi with amount
+    // PI → TI advance: only post when saving an active Tax Invoice converted from a Proforma/Estimate
+    const billInvType = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
+    const isTaxInvTarget = (billInvType === '' || billInvType === 'invoice' || billInvType.includes('tax'))
+      && !billInvType.includes('proforma') && !billInvType.includes('quotation')
+      && !billInvType.includes('challan') && !billInvType.includes('credit') && !billInvType.includes('debit');
+    const isCancelledNow = String(bill.status || '').toLowerCase() === 'cancelled';
+    const fromPi = String(
+      bill.convertedFrom || bill.data?.convertedFrom || bill.data?.details?.convertedFrom
+      || bill.data?.details?.convertedFromPi || ''
+    ).trim();
+    const fromPiSource = fromPi
+      ? (readAllFromDir('bills') || []).find(b => String(b.invoiceNumber || '') === fromPi || String(b.id || '') === fromPi)
+      : null;
+    const fromPiType = String(fromPiSource?.invoiceType || fromPiSource?.data?.invoiceType || '').toLowerCase();
+    const isFromProforma = fromPi && (
+      fromPiType ? (fromPiType.includes('proforma') || fromPiType.includes('estimate')) : !/^(QUO|DC|DEL|INV|SD)\b/i.test(fromPi)
+    );
     let adv = Number(bill.advanceApplied || bill.data?.advanceApplied || bill.data?.details?.advanceApplied || 0);
-    const fromPi = bill.convertedFrom || bill.data?.convertedFrom || bill.data?.details?.convertedFrom
-      || bill.data?.details?.convertedFromPi || '';
-    if (adv <= 0 && fromPi) {
-      const paidAmt = Number(bill.paidAmount || 0);
-      const hasApply = Array.isArray(bill.payments) && bill.payments.some(p =>
-        p && (p.noBank || p.settlement === 'advance-apply' || String(p.mode || '').includes('advance'))
-      );
-      if (hasApply || paidAmt > 0) adv = paidAmt;
+    const hasApply = Array.isArray(bill.payments) && bill.payments.some(p =>
+      p && (p.noBank || p.settlement === 'advance-apply' || String(p.mode || '').includes('advance'))
+    );
+    if (adv <= 0 && hasApply) {
+      adv = (bill.payments || [])
+        .filter(p => p && (p.noBank || p.settlement === 'advance-apply' || String(p.mode || '').includes('advance')))
+        .reduce((s, p) => s + (Number(p.amount) || 0), 0);
     }
-    if (adv > 0 && fromPi) {
+    if (isTaxInvTarget && !isCancelledNow && isFromProforma && adv > 0) {
       afterPiToTiAdvance(
         glCtx,
         adv,
@@ -1107,7 +1313,8 @@ app.delete('/api/bills/:id', (req, res) => {
   // deletes forever (used by the Trash bin UI's "Delete forever" action).
   const fname = safeFileName(req.params.id) + '.json';
   const filePath = path.join(DATA_DIR, 'bills', fname);
-  if (!fs.existsSync(filePath)) return res.json({ success: true });
+  const existingBill = readJSON(filePath, null);
+  if (!existingBill && !fs.existsSync(filePath)) return res.json({ success: true });
 
   // v1.10.31 — Data-F9.1: client-credit dependency check. Blocks silent
   // deletion of a credit source that would leave a paid-via-credit target
@@ -1123,39 +1330,46 @@ app.delete('/api/bills/:id', (req, res) => {
       });
     }
   }
-  // Always reverse/trash the matching invoice journal so GL stays consistent
+  // Always reverse/trash legacy jnl_inv_* journals via writeJSON/deleteFile so SQLite + JSON stay in sync
   const trashInvoiceJournal = (billId, permanent) => {
     try {
       const jDir = path.join(DATA_DIR, 'journals');
-      if (!fs.existsSync(jDir)) return;
-      const candidates = [
-        'jnl_inv_' + safeFileName(billId) + '.json',
-        'jnl_inv_' + String(billId).replace(/[^a-zA-Z0-9._-]/g, '_') + '.json',
-      ];
-      // Also scan for refId match
-      let files = candidates.filter(f => fs.existsSync(path.join(jDir, f)));
-      if (!files.length) {
-        try {
-          for (const f of fs.readdirSync(jDir)) {
-            if (!f.startsWith('jnl_inv_') || !f.endsWith('.json')) continue;
-            try {
-              const j = JSON.parse(fs.readFileSync(path.join(jDir, f), 'utf8'));
-              if (j.refId === billId || j.refId === req.params.id) files.push(f);
-            } catch { /* skip */ }
-          }
-        } catch { /* skip */ }
-      }
       const jTrash = path.join(DATA_DIR, 'trash', 'journals');
-      for (const f of files) {
-        const src = path.join(jDir, f);
-        if (!fs.existsSync(src)) continue;
-        if (permanent) {
-          try { fs.unlinkSync(src); } catch { /* ignore */ }
-        } else {
+      const seen = new Set();
+      const targetIds = [];
+      const addIfInvMatch = (jObj, fallbackFname) => {
+        const jid = jObj?.id || (fallbackFname ? fallbackFname.replace(/\.json$/i, '') : '');
+        if (!jid || !String(jid).startsWith('jnl_inv_') || seen.has(jid)) return;
+        const exactIds = new Set([
+          'jnl_inv_' + safeFileName(billId),
+          'jnl_inv_' + String(billId).replace(/[^a-zA-Z0-9._-]/g, '_'),
+        ]);
+        if (exactIds.has(jid) || jObj?.refId === billId || jObj?.refId === req.params.id || jObj?.sourceId === billId || jObj?.sourceId === req.params.id) {
+          seen.add(jid);
+          targetIds.push({ id: jid, obj: jObj });
+        }
+      };
+
+      for (const j of (readAllFromDir('journals') || [])) {
+        addIfInvMatch(j, null);
+      }
+      if (fs.existsSync(jDir)) {
+        for (const f of fs.readdirSync(jDir)) {
+          if (!f.startsWith('jnl_inv_') || !f.endsWith('.json')) continue;
+          try {
+            const j = JSON.parse(fs.readFileSync(path.join(jDir, f), 'utf8'));
+            addIfInvMatch(j, f);
+          } catch { /* skip */ }
+        }
+      }
+      for (const { id: jid, obj } of targetIds) {
+        const src = path.join(jDir, safeFileName(jid) + '.json');
+        if (!permanent && obj) {
           if (!fs.existsSync(jTrash)) fs.mkdirSync(jTrash, { recursive: true });
-          try { fs.renameSync(src, path.join(jTrash, f)); } catch {
-            try { fs.unlinkSync(src); } catch { /* ignore */ }
-          }
+          try { writeJSON(path.join(jTrash, safeFileName(jid) + '.json'), obj); } catch { /* ignore */ }
+        }
+        try { deleteFile(src); } catch {
+          try { if (fs.existsSync(src)) fs.unlinkSync(src); } catch { /* ignore */ }
         }
       }
     } catch (e) {
@@ -1163,25 +1377,32 @@ app.delete('/api/bills/:id', (req, res) => {
     }
   };
 
+  if (isCreditNoteBill(existingBill)) {
+    const parentRef = getCnParentRef(existingBill);
+    if (parentRef) {
+      try { syncParentCnSettlement(parentRef, null, { excludeCnId: existingBill.id || req.params.id }); } catch (pe) {
+        console.warn('[cn] delete rollback', pe.message);
+      }
+    }
+  }
+
   if (req.query.permanent === '1') {
     try { afterBillDeleted(glCtx, req.params.id, 'bill permanent delete'); } catch (e) { console.warn('[gl] delete reverse', e.message); }
-    try { deleteFile(filePath); } catch { try { fs.unlinkSync(filePath); } catch { /* ignore */ } }
+    try { deleteFile(filePath); } catch { try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch { /* ignore */ } }
     trashInvoiceJournal(req.params.id, true);
     return res.json({ success: true, permanent: true });
   }
   try {
     const trashDir = path.join(DATA_DIR, 'trash');
     if (!fs.existsSync(trashDir)) fs.mkdirSync(trashDir, { recursive: true });
-    try {
-      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      const marked = softDeleteRecord(raw, 'user');
-      writeJSON(path.join(trashDir, fname), marked);
-      try { afterBillDeleted(glCtx, req.params.id, 'bill soft delete'); } catch (e) { console.warn('[gl] soft delete reverse', e.message); }
-      try { deleteFile(filePath); } catch { try { fs.unlinkSync(filePath); } catch { /* ignore */ } }
-    } catch {
-      try { afterBillDeleted(glCtx, req.params.id, 'bill soft delete'); } catch (e) { console.warn('[gl] soft delete reverse', e.message); }
-      try { fs.renameSync(filePath, path.join(trashDir, fname)); } catch { try { deleteFile(filePath); } catch { /* */ } }
+    let raw = existingBill;
+    if (!raw && fs.existsSync(filePath)) {
+      raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     }
+    const marked = softDeleteRecord(raw || { id: req.params.id }, 'user');
+    writeJSON(path.join(trashDir, fname), marked);
+    try { afterBillDeleted(glCtx, req.params.id, 'bill soft delete'); } catch (e) { console.warn('[gl] soft delete reverse', e.message); }
+    try { deleteFile(filePath); } catch { try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch { /* ignore */ } }
     trashInvoiceJournal(req.params.id, false);
     try {
       auditChange({ entityType: 'bill', entityId: req.params.id, action: 'soft_delete', before: { id: req.params.id }, after: { is_deleted: true } });
@@ -1203,19 +1424,33 @@ const DEFAULT_PROFILE = {
 };
 
 app.get('/api/profile', (req, res) => {
-  res.json(readJSON(PROFILE_PATH, DEFAULT_PROFILE));
+  const p = getActiveCompanyProfile();
+  const out = Object.keys(p).length ? p : { ...DEFAULT_PROFILE };
+  res.json({ ...out, isPrimaryProfile: isPrimaryCompanyProfile(out) });
 });
 
 app.post('/api/profile', (req, res) => {
-  writeJSON(PROFILE_PATH, req.body);
-  res.json({ success: true });
+  const body = req.body || {};
+  // Ensure primary identity is locked to the first profile before switching.
+  getPrimaryCompanyIdentity();
+  const realId = String(body.profileId || body.activeProfileId || (body.id && body.id !== 'active_profile' ? body.id : '') || '').trim();
+  const toSave = { ...body };
+  if (realId) {
+    toSave.profileId = realId;
+    toSave.activeProfileId = realId;
+    toSave.id = realId;
+  }
+  writeJSON(PROFILE_PATH, toSave);
+  // Clear all in-memory directory caches immediately on company switch
+  Object.keys(dirCache).forEach((k) => { delete dirCache[k]; });
+  res.json({ success: true, id: realId || toSave.id || null });
 });
 
 // ========================
 // CLIENTS
 // ========================
 app.get('/api/clients', (req, res) => {
-  const clients = readAllFromDir('clients');
+  const clients = filterByActiveCompany(readAllFromDir('clients'), req);
   clients.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   res.json(clients);
 });
@@ -1242,6 +1477,28 @@ app.post('/api/clients', (req, res) => {
   const prev = readJSON(filePath, null);
   const isVendor = !!(client.isVendor || client.type === 'vendor' || client.partyType === 'vendor'
     || prev?.isVendor || prev?.type === 'vendor' || prev?.partyType === 'vendor');
+  // Prevent duplicate GSTIN among clients (allow blank/unregistered GSTINs and self-updates)
+  const normGstin = String(client.gstin || '').trim().toUpperCase();
+  if (normGstin) {
+    client.gstin = normGstin;
+  }
+  if (!isVendor && normGstin) {
+    const allClients = filterByActiveCompany(readAllFromDir('clients') || [], req);
+    const dup = allClients.find((c) => {
+      if (!c || String(c.id || '') === String(client.id || '')) return false;
+      const cIsVendor = !!(c.isVendor || c.type === 'vendor' || c.partyType === 'vendor');
+      if (cIsVendor) return false;
+      return String(c.gstin || '').trim().toUpperCase() === normGstin;
+    });
+    if (dup) {
+      return res.status(409).json({
+        error: `A client with GSTIN ${normGstin} already exists (${dup.name || dup.id}). Duplicate GSTIN is not allowed.`,
+        code: 'DUPLICATE_GSTIN',
+        existingClientId: dup.id,
+        existingClientName: dup.name || '',
+      });
+    }
+  }
   if (prev && !isVendor && clientHasTaxInvoices(prev)) {
     const norm = (x) => String(x || '').trim().toLowerCase();
     const identityChanged =
@@ -1275,6 +1532,7 @@ app.post('/api/clients', (req, res) => {
       }
     }
   }
+  stampActiveCompany(client);
   writeJSON(filePath, client);
   res.json({ success: true, id: client.id });
 });
@@ -1322,7 +1580,7 @@ app.delete('/api/templates/:id', (req, res) => {
 // PRODUCTS / INVENTORY
 // ========================
 app.get('/api/products', (req, res) => {
-  const products = readAllFromDir('products');
+  const products = filterByActiveCompany(readAllFromDir('products'), req);
   products.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   res.json(products);
 });
@@ -1332,12 +1590,13 @@ app.post('/api/products', (req, res) => {
   const nameKey = String(product.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
   if (!product.id && nameKey) {
     try {
-      const all = readAllFromDir('products') || [];
+      const all = filterByActiveCompany(readAllFromDir('products') || [], req);
       const hit = all.find(p => String(p.name || '').trim().toLowerCase().replace(/\s+/g, ' ') === nameKey);
       if (hit && hit.id) product.id = hit.id;
     } catch (e) { /* new id */ }
   }
   if (!product.id) product.id = 'prod_' + Date.now();
+  stampActiveCompany(product);
   const filePath = path.join(DATA_DIR, 'products', safeFileName(product.id) + '.json');
   writeJSON(filePath, product);
   res.json({ success: true, id: product.id });
@@ -1353,7 +1612,7 @@ app.delete('/api/products/:id', (req, res) => {
 // EXPENSES
 // ========================
 app.get('/api/expenses', (req, res) => {
-  const expenses = readAllFromDir('expenses');
+  const expenses = filterByActiveCompany(readAllFromDir('expenses'), req);
   expenses.sort((a, b) => new Date(b.date) - new Date(a.date));
   res.json(expenses);
 });
@@ -1367,10 +1626,21 @@ app.post('/api/expenses', (req, res) => {
   const expense = req.body;
   if (!assertPeriodNotLocked(expense.date || expense.expenseDate || expense.createdAt, res)) return;
   if (!expense.id) expense.id = 'exp_' + Date.now();
+  if (!expense.expenseNumber && !expense.voucherNo) {
+    try {
+      const seq = nextDocSeqNumber('EXP', expense.date || expense.expenseDate);
+      expense.expenseNumber = seq;
+      expense.voucherNo = seq;
+    } catch { /* keep optional */ }
+  } else {
+    expense.expenseNumber = expense.expenseNumber || expense.voucherNo;
+    expense.voucherNo = expense.voucherNo || expense.expenseNumber;
+  }
+  stampActiveCompany(expense);
   const filePath = path.join(DATA_DIR, 'expenses', safeFileName(expense.id) + '.json');
   writeJSON(filePath, expense);
   try { afterExpenseSaved(glCtx, expense); } catch (ge) { console.warn('[gl] afterExpenseSaved', ge.message); }
-  res.json({ success: true, id: expense.id });
+  res.json({ success: true, id: expense.id, expenseNumber: expense.expenseNumber || null });
 });
 
 app.delete('/api/expenses/:id', (req, res) => {
@@ -1383,7 +1653,7 @@ app.delete('/api/expenses/:id', (req, res) => {
 // RECURRING INVOICES
 // ========================
 app.get('/api/recurring', (req, res) => {
-  const items = readAllFromDir('recurring');
+  const items = filterByActiveCompany(readAllFromDir('recurring'), req);
   items.sort((a, b) => (a.clientName || '').localeCompare(b.clientName || ''));
   res.json(items);
 });
@@ -1391,6 +1661,7 @@ app.get('/api/recurring', (req, res) => {
 app.post('/api/recurring', (req, res) => {
   const item = req.body;
   if (!item.id) item.id = 'rec_' + Date.now();
+  stampActiveCompany(item);
   const filePath = path.join(DATA_DIR, 'recurring', safeFileName(item.id) + '.json');
   writeJSON(filePath, item);
   res.json({ success: true, id: item.id });
@@ -1406,7 +1677,7 @@ app.delete('/api/recurring/:id', (req, res) => {
 // RECEIPTS / PAYMENT VOUCHERS
 // ========================
 app.get('/api/receipts', (req, res) => {
-  const receipts = readAllFromDir('receipts');
+  const receipts = filterByActiveCompany(readAllFromDir('receipts'), req);
   receipts.sort((a, b) => new Date(b.date) - new Date(a.date));
   res.json(receipts);
 });
@@ -1418,29 +1689,46 @@ app.post('/api/receipts', (req, res) => {
   try {
     const invNo = String(receipt.againstInvoice || receipt.invoiceNumber || '').trim();
     const amt = Math.round((Number(receipt.amount) || 0) * 100) / 100;
-    if (invNo && amt > 0 && !receipt.allowAdvanceCredit) {
+    if (invNo && amt > 0) {
       const bills = readAllFromDir('bills');
       const bill = (bills || []).find(b =>
         String(b.invoiceNumber || '') === invNo || String(b.id || '') === invNo
       );
       if (bill) {
-        const total = Math.round((Number(bill.totalAmount) || 0) * 100) / 100;
-        let paid = Math.round((Number(bill.paidAmount) || 0) * 100) / 100;
-        // When editing same receipt, don't double-count
-        const rid = receipt.id;
-        if (Array.isArray(bill.payments)) {
-          paid = bill.payments.reduce((s, p) => {
-            if (p && p.id && rid && p.id === rid) return s;
-            return s + (Math.round((Number(p.amount) || 0) * 100) / 100);
-          }, 0);
-        }
-        const outstanding = Math.max(0, Math.round((total - paid) * 100) / 100);
-        if (amt > outstanding + 1) {
+        const bst = String(bill.status || '').toLowerCase();
+        if (bst === 'cancelled' || bst === 'canceled' || bill.deleted || bill.isDeleted || bill.is_deleted) {
           return res.status(400).json({
-            error: `Payment ₹${amt.toFixed(2)} exceeds outstanding ₹${outstanding.toFixed(2)} for ${invNo} (tolerance ₹1).`,
-            code: 'payment-exceeds-outstanding',
-            outstanding,
+            error: `Cannot record receipt against cancelled invoice ${invNo}.`,
+            code: 'receipt-against-cancelled',
           });
+        }
+        const btype = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
+        if (bst === 'converted' || bill.convertedToInvoiceId || /quotation|quote|estimate|delivery|challan|credit/.test(btype)) {
+          return res.status(400).json({
+            error: `Cannot record receipt against ${bst === 'converted' ? 'converted' : btype} document ${invNo}.`,
+            code: 'receipt-against-invalid-doc',
+          });
+        }
+        if (!receipt.allowAdvanceCredit) {
+          const total = Math.round((Number(bill.totalAmount) || 0) * 100) / 100;
+          let paid = Math.round((Number(bill.paidAmount) || 0) * 100) / 100;
+          // When editing same receipt, don't double-count
+          const rid = receipt.id;
+          if (Array.isArray(bill.payments)) {
+            paid = bill.payments.reduce((s, p) => {
+              if (!p || p.reversed || p.status === 'reversed') return s;
+              if (p.id && rid && p.id === rid) return s;
+              return s + (Math.round((Number(p.amount) || 0) * 100) / 100);
+            }, 0);
+          }
+          const outstanding = Math.max(0, Math.round((total - paid) * 100) / 100);
+          if (amt > outstanding + 1) {
+            return res.status(400).json({
+              error: `Payment ₹${amt.toFixed(2)} exceeds outstanding ₹${outstanding.toFixed(2)} for ${invNo} (tolerance ₹1).`,
+              code: 'payment-exceeds-outstanding',
+              outstanding,
+            });
+          }
         }
       }
     }
@@ -1461,6 +1749,7 @@ app.post('/api/receipts', (req, res) => {
   } else if (receipt.receiptNo && !receipt.receiptNumber) {
     receipt.receiptNumber = receipt.receiptNo;
   }
+  stampActiveCompany(receipt);
   const filePath = path.join(DATA_DIR, 'receipts', safeFileName(receipt.id) + '.json');
   writeJSON(filePath, receipt);
   let bill = null;
@@ -1520,17 +1809,214 @@ app.post('/api/receipts', (req, res) => {
   res.json({ success: true, id: receipt.id, receiptNumber: receipt.receiptNumber || receipt.receiptNo || null });
 });
 
+function softReverseReceipt(receiptId, reasonInput = '') {
+  const rid = String(receiptId || '').trim();
+  const dir = path.join(DATA_DIR, 'receipts');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const filePath = path.join(dir, safeFileName(rid) + '.json');
+  const existing = readJSON(filePath, null) || (isSqliteReady() ? sqliteGet('receipts', rid) : null);
+  if (!existing) {
+    return { notFound: true, id: rid };
+  }
+  if (existing.isReversal || existing.voucherType === 'reversal' || existing.type === 'receipt-reversal') {
+    return { error: 'Reversal vouchers cannot be reversed again.', status: 400 };
+  }
+  if (existing.isReversed || String(existing.status || '').toLowerCase() === 'reversed') {
+    return { success: true, alreadyReversed: true, receipt: existing, id: existing.id };
+  }
+
+  const now = new Date().toISOString();
+  const revDate = now.slice(0, 10);
+  const reason = String(reasonInput || '').trim() || 'Receipt reversed';
+  let rvNo = '';
+  try {
+    rvNo = nextDocSeqNumber('RV', revDate, 'reversalSeq_');
+  } catch {
+    rvNo = 'RV-' + Date.now().toString(36).toUpperCase();
+  }
+
+  const origNo = existing.receiptNumber || existing.receiptNo || existing.id;
+  const origAmt = Math.abs(Number(existing.amount || existing.paidAmount || 0) || 0);
+  const reversedOrig = {
+    ...existing,
+    status: 'reversed',
+    isReversed: true,
+    reversedAt: now,
+    reversalReason: reason,
+    reversalVoucherNumber: rvNo,
+    updatedAt: now,
+  };
+  writeJSON(filePath, reversedOrig);
+
+  // Create linked Reversal / Refund Voucher so Bank/Cash audit trail shows both IN and OUT
+  const rvId = 'rv_' + safeFileName(existing.id || rid).slice(0, 32) + '_' + Date.now().toString(36);
+  const reversalVoucher = {
+    id: rvId,
+    type: 'receipt-reversal',
+    voucherType: 'reversal',
+    direction: existing.direction === 'out' ? 'in' : 'out',
+    receiptNumber: rvNo,
+    receiptNo: rvNo,
+    date: revDate,
+    amount: origAmt,
+    paymentMode: existing.paymentMode || existing.mode || 'bank-transfer',
+    mode: existing.mode || existing.paymentMode || 'bank-transfer',
+    referenceNo: existing.referenceNo || existing.utr || '',
+    clientName: existing.clientName || existing.party || '',
+    party: existing.party || existing.clientName || '',
+    billId: existing.billId || '',
+    againstInvoice: existing.againstInvoice || existing.invoiceNumber || '',
+    invoiceNumber: existing.invoiceNumber || existing.againstInvoice || '',
+    workOrderNo: existing.workOrderNo || '',
+    note: `Reversal of ${origNo}${reason ? ' — ' + reason : ''}`,
+    reversalReason: reason,
+    originalReceiptId: existing.id || rid,
+    originalReceiptNumber: origNo,
+    isReversal: true,
+    status: 'posted',
+    profileId: existing.profileId || '',
+    profileGstin: existing.profileGstin || '',
+    ownerGstin: existing.ownerGstin || existing.profileGstin || '',
+    ownerName: existing.ownerName || '',
+    createdAt: now,
+    updatedAt: now,
+  };
+  writeJSON(path.join(dir, safeFileName(rvId) + '.json'), reversalVoucher);
+
+  // Reverse the GL journal (append-only)
+  let glReversed = 0;
+  try {
+    const glRev = afterReceiptDeleted(glCtx, existing, `Receipt reversed (${rvNo}): ${reason}`);
+    if (glRev && glRev.ok && glRev.reversed) {
+      glReversed = glRev.reversed;
+      console.log('[gl] receipt reversed (soft-void)', existing.id, rvNo, glRev.reversed);
+    }
+  } catch (ge) {
+    console.warn('[gl] afterReceiptDeleted (soft-void)', ge.message);
+  }
+
+  // Mark matching payment row(s) as reversed on linked bill instead of wiping history
+  let updatedBill = null;
+  try {
+    const invKey = String(existing.billId || existing.againstInvoice || existing.invoiceNumber || '').trim();
+    const billsDir = path.join(DATA_DIR, 'bills');
+    if (invKey && fs.existsSync(billsDir)) {
+      const bills = readAllFromDir('bills') || [];
+      const hit = bills.find((b) =>
+        b && (String(b.id || '') === invKey || String(b.invoiceNumber || '') === invKey)
+      );
+      if (hit && hit.id) {
+        const billPath = path.join(billsDir, safeFileName(hit.id) + '.json');
+        const currentPayments = Array.isArray(hit.payments) ? hit.payments : [];
+        let touched = false;
+        const nextPayments = currentPayments.map((p) => {
+          if (!p) return p;
+          const match =
+            (p.id && String(p.id) === String(existing.id || rid))
+            || (p.receiptNo && origNo && String(p.receiptNo) === String(origNo))
+            || (p.receiptNumber && origNo && String(p.receiptNumber) === String(origNo));
+          if (!match) return p;
+          touched = true;
+          return {
+            ...p,
+            reversed: true,
+            status: 'reversed',
+            reversedAt: now,
+            reversalReason: reason,
+            reversalVoucherNumber: rvNo,
+          };
+        });
+        if (touched) {
+          const activePaid = nextPayments.reduce((s, p) => {
+            if (!p || p.reversed || p.status === 'reversed') return s;
+            return s + (Math.round((Number(p.amount) || 0) * 100) / 100);
+          }, 0);
+          const total = Math.round((Number(hit.totalAmount) || 0) * 100) / 100;
+          const curSt = String(hit.status || '').toLowerCase();
+          const nextStatus = curSt === 'cancelled' || curSt === 'converted'
+            ? hit.status
+            : (activePaid >= total - 0.01 && total > 0 ? 'paid' : (activePaid > 0.01 ? 'partial' : 'unpaid'));
+          updatedBill = {
+            ...hit,
+            payments: nextPayments,
+            paidAmount: Math.round(activePaid * 100) / 100,
+            status: nextStatus,
+            data: hit.data && typeof hit.data === 'object'
+              ? { ...hit.data, payments: nextPayments, paidAmount: Math.round(activePaid * 100) / 100 }
+              : hit.data,
+            updatedAt: now,
+          };
+          writeJSON(billPath, updatedBill);
+        }
+      }
+    }
+  } catch (be) {
+    console.warn('[receipt-reverse] bill sync', be.message);
+  }
+
+  // Activity log
+  try {
+    const aDir = path.join(DATA_DIR, 'activity-logs');
+    fs.mkdirSync(aDir, { recursive: true });
+    const aName = now.replace(/[:.]/g, '-') + '_receipt_reverse_' + safeFileName(String(origNo)) + '.json';
+    writeJSON(path.join(aDir, aName), {
+      id: aName.replace(/\.json$/i, ''),
+      entityType: 'receipt',
+      entityId: origNo,
+      action: 'reverse',
+      user: 'server',
+      at: now,
+      profileId: existing.profileId || '',
+      profileGstin: existing.profileGstin || '',
+      diff: { amount: origAmt, reason, reversalVoucherNumber: rvNo },
+    });
+  } catch { /* ignore */ }
+
+  return {
+    success: true,
+    softVoid: true,
+    reversed: true,
+    glReversed,
+    receipt: reversedOrig,
+    reversalVoucher,
+    bill: updatedBill,
+  };
+}
+
+app.post('/api/receipts/:id/reverse', (req, res) => {
+  try {
+    const reason = req.body?.reason || req.query?.reason || '';
+    const result = softReverseReceipt(req.params.id, reason);
+    if (result.notFound) return res.status(404).json({ error: 'Receipt not found', id: req.params.id });
+    if (result.error) return res.status(result.status || 400).json({ error: result.error });
+    res.json(result);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Soft-void instead of hard-deleting receipts so Bank/Cash & audit trail stay intact.
 app.delete('/api/receipts/:id', (req, res) => {
-  const filePath = path.join(DATA_DIR, 'receipts', safeFileName(req.params.id) + '.json');
-  deleteFile(filePath);
-  res.json({ success: true });
+  try {
+    const reason = req.body?.reason || req.query?.reason || 'Reversed via receipt action';
+    const result = softReverseReceipt(req.params.id, reason);
+    if (result.notFound) {
+      // Fallback: still attempt GL reversal if an orphaned journal exists
+      try { afterReceiptDeleted(glCtx, { id: req.params.id }, reason); } catch { /* ignore */ }
+      return res.json({ success: true, softVoid: true, missingReceipt: true });
+    }
+    if (result.error) return res.status(result.status || 400).json({ error: result.error });
+    res.json(result);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 // ========================
 // PURCHASES (Purchase Bills for ITC)
 // ========================
 app.get('/api/purchases', (req, res) => {
-  const purchases = readAllFromDir('purchases');
+  const purchases = filterByActiveCompany(readAllFromDir('purchases'), req);
   purchases.sort((a, b) => new Date(b.date) - new Date(a.date));
   res.json(purchases);
 });
@@ -1544,10 +2030,19 @@ app.post('/api/purchases', (req, res) => {
   const purchase = req.body;
   if (!assertPeriodNotLocked(purchase.date || purchase.billDate || purchase.invoiceDate || purchase.createdAt, res)) return;
   if (!purchase.id) purchase.id = 'pur_' + Date.now();
+  if (!purchase.purchaseNumber && !purchase.voucherNo && !purchase.billNumber) {
+    try {
+      const seq = nextDocSeqNumber('PUR', purchase.date || purchase.billDate || purchase.invoiceDate);
+      purchase.purchaseNumber = seq;
+      purchase.voucherNo = seq;
+      purchase.billNumber = seq;
+    } catch { /* keep optional */ }
+  }
+  stampActiveCompany(purchase);
   const filePath = path.join(DATA_DIR, 'purchases', safeFileName(purchase.id) + '.json');
   writeJSON(filePath, purchase);
   try { afterPurchaseSaved(glCtx, purchase); } catch (ge) { console.warn('[gl] afterPurchaseSaved', ge.message); }
-  res.json({ success: true, id: purchase.id });
+  res.json({ success: true, id: purchase.id, purchaseNumber: purchase.purchaseNumber || purchase.voucherNo || null });
 });
 
 app.delete('/api/purchases/:id', (req, res) => {
@@ -1561,7 +2056,7 @@ app.delete('/api/purchases/:id', (req, res) => {
 // ========================
 app.get('/api/workorders', (req, res) => {
   try {
-    const list = readAllFromDir('workorders') || [];
+    const list = filterByActiveCompany(readAllFromDir('workorders') || [], req);
     list.sort((a, b) => {
       const tb = Date.parse(b.updatedAt || b.createdAt || b.date || 0) || 0;
       const ta = Date.parse(a.updatedAt || a.createdAt || a.date || 0) || 0;
@@ -1582,6 +2077,7 @@ app.post('/api/workorders', (req, res) => {
     }
     if (!wo.createdAt) wo.createdAt = new Date().toISOString();
     wo.updatedAt = new Date().toISOString();
+    stampActiveCompany(wo);
     const dir = path.join(DATA_DIR, 'workorders');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     const filePath = path.join(dir, safeFileName(wo.id) + '.json');
@@ -1615,7 +2111,7 @@ app.delete('/api/workorders/:id', (req, res) => {
 // ========================
 app.get('/api/journals', (req, res) => {
   try {
-    const list = readAllFromDir('journals');
+    const list = filterByActiveCompany(readAllFromDir('journals'), req);
     list.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
     res.json(list);
   } catch (e) {
@@ -1717,6 +2213,7 @@ app.post('/api/journals', (req, res) => {
         id: j.id,
       });
     }
+    stampActiveCompany(j);
     writeJSON(dest, j);
     res.json({ success: true, id: j.id });
   } catch (e) {
@@ -1730,7 +2227,7 @@ app.post('/api/journals', (req, res) => {
 // ========================
 app.get('/api/purchaseorders', (req, res) => {
   try {
-    const list = readAllFromDir('purchaseorders') || [];
+    const list = filterByActiveCompany(readAllFromDir('purchaseorders') || [], req);
     list.sort((a, b) => {
       const tb = Date.parse(b.updatedAt || b.date || b.createdAt || 0) || 0;
       const ta = Date.parse(a.updatedAt || a.date || a.createdAt || 0) || 0;
@@ -1760,6 +2257,7 @@ app.post('/api/purchaseorders', (req, res) => {
     if (fs.existsSync(filePath) && !req.query.overwrite) {
       return res.status(409).json({ error: 'PO already exists' });
     }
+    stampActiveCompany(po);
     writeJSON(filePath, po);
     res.json({ success: true, id: po.id });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -1775,21 +2273,22 @@ app.delete('/api/purchaseorders/:id', (req, res) => {
 // COST CENTERS
 app.get('/api/costcenters', (req, res) => {
   try {
-    const list = readAllFromDir('costcenters');
-    if (!list.length) {
-      const root = { id: 'cc_company', name: 'Company', parentId: null, active: true };
+    const allList = readAllFromDir('costcenters');
+    if (!allList.length) {
+      const root = stampActiveCompany({ id: 'cc_company', name: 'Company', parentId: null, active: true });
       const dir = path.join(DATA_DIR, 'costcenters');
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       writeJSON(path.join(dir, 'cc_company.json'), root);
       return res.json([root]);
     }
-    res.json(list);
+    res.json(filterByActiveCompany(allList, req));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.post('/api/costcenters', (req, res) => {
   try {
     const cc = req.body;
     if (!cc?.id || !cc?.name) return res.status(400).json({ error: 'id and name required' });
+    stampActiveCompany(cc);
     const dir = path.join(DATA_DIR, 'costcenters');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     writeJSON(path.join(dir, safeFileName(cc.id) + '.json'), cc);
@@ -1855,7 +2354,7 @@ app.post('/api/accounts', (req, res) => {
 // ========================
 app.get('/api/budgets', (req, res) => {
   try {
-    const budgets = readAllFromDir('budgets');
+    const budgets = filterByActiveCompany(readAllFromDir('budgets'), req);
     res.json(budgets);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -1869,6 +2368,7 @@ app.post('/api/budgets', (req, res) => {
     if (!b.id) {
       b.id = `bgt_${b.costCenterId}_${b.accountCode}_${b.fiscalYear}`.replace(/[^a-zA-Z0-9_-]/g, '_');
     }
+    stampActiveCompany(b);
     const dir = path.join(DATA_DIR, 'budgets');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     writeJSON(path.join(dir, safeFileName(b.id) + '.json'), b);
@@ -2012,7 +2512,7 @@ app.post('/api/meta/resetCounters', (req, res) => {
     const confirm = req.query.confirm === '1' || req.body?.confirm === true || req.body?.confirm === '1';
     let billCount = 0;
     try {
-      billCount = (readAllFromDir('bills') || []).filter(b => b && !b.isDeleted && !b.deleted).length;
+      billCount = (readAllFromDir('bills') || []).filter(b => b && !b.isDeleted && !b.deleted && !b.is_deleted).length;
     } catch { /* */ }
     if (billCount > 0 && !confirm) {
       return res.status(409).json({
@@ -2923,9 +3423,8 @@ app.post('/api/control-panel/open-data-folder', (req, res) => {
 });
 
 app.post('/api/control-panel/open-backups-folder', (req, res) => {
-  // In-app backups: data/backups/YYYY-MM-DD (daily) and data/backups/auto/ (scheduled).
-  // Restore-by-date uses only YYYY-MM-DD folders, not auto/.
-  const backupsHome = path.join(DATA_DIR, 'backups');
+  // Always open the active configured backups folder (custom picker path or default data/backups)
+  const backupsHome = getBackupsDir();
   try {
     if (!fs.existsSync(backupsHome)) fs.mkdirSync(backupsHome, { recursive: true });
     if (isWindows) spawn('explorer.exe', [backupsHome], { detached: true }).unref();
@@ -2934,7 +3433,7 @@ app.post('/api/control-panel/open-backups-folder', (req, res) => {
     res.json({
       ok: true,
       path: backupsHome,
-      note: 'Daily snapshots: YYYY-MM-DD. Scheduled (Settings): auto/. Restore uses dated folders only.',
+      note: 'Opened active backup folder.',
     });
   } catch (e) { res.json({ ok: false, error: e.message }); }
 });
@@ -3011,7 +3510,14 @@ app.post('/api/control-panel/launch-script', async (req, res) => {
 // flips to serving the app the moment dist/ appears.
 const distPath = path.join(__dirname, 'dist');
 const indexPath = path.join(distPath, 'index.html');
-app.use(express.static(distPath, { fallthrough: true })); // fallthrough = ok if dist doesn't exist
+app.use('/assets', express.static(path.join(distPath, 'assets'), { maxAge: '1y', immutable: true, fallthrough: true }));
+app.use(express.static(distPath, {
+  fallthrough: true,
+  etag: true,
+  setHeaders(res, filePath) {
+    if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache');
+  },
+}));
 
 // ============================================================
 // v1.9.5 — Automatic daily backup + retention (keep last 30 days).
@@ -3019,8 +3525,16 @@ app.use(express.static(distPath, { fallthrough: true })); // fallthrough = ok if
 // GET /api/backups and GET /api/trash get swallowed by the catch-all
 // and return 404. Bug discovered by smoke test after v1.9.5 shipped.
 // ============================================================
-const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
+const DEFAULT_BACKUPS_DIR = path.join(DATA_DIR, 'backups');
 const BILL_TRASH_DIR = path.join(DATA_DIR, 'trash');
+function getBackupsDir() {
+  try {
+    const meta = readJSON(path.join(DATA_DIR, 'meta.json'), {}) || {};
+    const custom = String(meta.backupFolder || '').trim();
+    if (custom && path.isAbsolute(custom)) return path.resolve(custom);
+  } catch { /* fallback default */ }
+  return DEFAULT_BACKUPS_DIR;
+}
 function ensureDir(p) { if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true }); }
 
 function copyDirRecursive(src, dst) {
@@ -3043,145 +3557,35 @@ function todayLocalIso() {
 }
 
 
-// ========================
-// SMTP mail (Gmail app password etc.) — optional
-// ========================
-app.get('/api/mail/settings', (req, res) => {
-  try {
-    const meta = readJSON(META_PATH, {}) || {};
-    const s = meta.smtp || {};
-    res.json({
-      host: s.host || 'smtp.gmail.com',
-      port: s.port || 465,
-      secure: s.secure !== false,
-      user: s.user || '',
-      from: s.from || s.user || '',
-      configured: !!(s.user && s.pass),
-      // never return pass
-    });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-app.post('/api/mail/settings', (req, res) => {
-  try {
-    const meta = readJSON(META_PATH, {}) || {};
-    const body = req.body || {};
-    const prev = meta.smtp || {};
-    meta.smtp = {
-      host: String(body.host || prev.host || 'smtp.gmail.com').trim(),
-      port: Number(body.port) || 465,
-      secure: body.secure !== false,
-      user: String(body.user || prev.user || '').trim(),
-      pass: body.pass != null && String(body.pass).length ? String(body.pass) : (prev.pass || ''),
-      from: String(body.from || body.user || prev.from || '').trim(),
-    };
-    writeJSON(META_PATH, meta);
-    res.json({ ok: true, configured: !!(meta.smtp.user && meta.smtp.pass) });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-app.post('/api/mail/send', async (req, res) => {
-  // Attachments: client sends { filename, content (base64), contentType }.
-  // NOTE: An older text-only handler was registered here first; mailRoutes.js
-  // also defines /api/mail/send later — Express uses THIS handler first, so
-  // it must support PDF or attachments never leave the server.
-  try {
-    const meta = readJSON(META_PATH, {}) || {};
-    const s = meta.smtp || {};
-    if (!s.user || !s.pass) {
-      return res.status(400).json({
-        error: 'Configure SMTP in Settings (Gmail App Password).',
-        code: 'no-smtp',
-      });
-    }
-    const to = String(req.body?.to || '').trim();
-    const subject = String(req.body?.subject || '').trim();
-    const text = String(req.body?.text || req.body?.body || '').trim();
-    const html = req.body?.html ? String(req.body.html) : undefined;
-    if (!to.includes('@')) {
-      return res.status(400).json({ error: 'Valid recipient email required' });
-    }
-    if (!subject) return res.status(400).json({ error: 'subject required' });
+// Mail routes (/api/mail/settings, /api/mail/send, /api/mail/monthly-report) are registered by registerMailRoutes(app, ...) from ./src/mailRoutes.js.
 
-    let nodemailer;
-    try {
-      nodemailer = (await import('nodemailer')).default;
-    } catch {
-      return res.status(503).json({
-        error: 'Install nodemailer: npm install nodemailer',
-        code: 'no-nodemailer',
-      });
-    }
-
-    const rawAtt = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
-    const attachments = [];
-    for (const a of rawAtt) {
-      if (!a) continue;
-      let b64 = String(a.content || a.base64 || a.data || '');
-      const marker = 'base64,';
-      const ix = b64.indexOf(marker);
-      if (ix >= 0) b64 = b64.slice(ix + marker.length);
-      b64 = b64.replace(/\s/g, '');
-      if (b64.length < 50) {
-        console.warn('[mail] attachment skipped — too short', a.filename, b64.length);
-        continue;
-      }
-      let filename = String(a.filename || 'attachment.pdf').replace(/[/\\]+/g, '-');
-      if (!/\.[a-z0-9]{2,5}$/i.test(filename)) filename += '.pdf';
-      attachments.push({
-        filename,
-        content: b64,
-        encoding: 'base64',
-        contentType: a.contentType || a.content_type || 'application/pdf',
-        contentDisposition: 'attachment',
-      });
-    }
-
-    console.log('[mail] send to=', to, 'attachments=', attachments.length);
-
-    const transporter = nodemailer.createTransport({
-      host: s.host || 'smtp.gmail.com',
-      port: Number(s.port) || 465,
-      secure: s.secure !== false,
-      auth: { user: s.user, pass: s.pass },
-    });
-    const info = await transporter.sendMail({
-      from: s.from || s.user,
-      to,
-      subject,
-      text: text || subject,
-      html,
-      attachments: attachments.length ? attachments : undefined,
-    });
-    res.json({
-      ok: true,
-      messageId: info.messageId,
-      attached: attachments.length,
-      attachedNames: attachments.map((x) => x.filename),
-    });
-  } catch (e) {
-    console.warn('[mail] send failed', e.message);
-    res.status(500).json({ error: e.message || 'Send failed' });
+async function copyDataSnapshotSafe(targetDir) {
+  ensureDir(targetDir);
+  const sqliteSkip = new Set(['sd-dynamics.sqlite', 'sd-dynamics.sqlite-wal', 'sd-dynamics.sqlite-shm']);
+  const entries = fs.readdirSync(DATA_DIR, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === 'backups' || entry.name === 'errors.log' || entry.name === 'port.txt' || sqliteSkip.has(entry.name)) continue;
+    const src = path.join(DATA_DIR, entry.name);
+    const dst = path.join(targetDir, entry.name);
+    if (entry.isDirectory()) copyDirRecursive(src, dst);
+    else fs.copyFileSync(src, dst);
   }
-});
+  if (isSqliteReady()) {
+    await sqliteBackupTo(path.join(targetDir, 'sd-dynamics.sqlite'));
+  } else {
+    const liveDb = path.join(DATA_DIR, 'sd-dynamics.sqlite');
+    if (fs.existsSync(liveDb)) fs.copyFileSync(liveDb, path.join(targetDir, 'sd-dynamics.sqlite'));
+  }
+}
 
-function runDailyBackup() {
+async function runDailyBackup() {
   try {
-    ensureDir(BACKUPS_DIR);
+    const backupsDir = getBackupsDir();
+    ensureDir(backupsDir);
     const today = todayLocalIso();
-    const target = path.join(BACKUPS_DIR, today);
+    const target = path.join(backupsDir, today);
     if (fs.existsSync(target)) return;
-    ensureDir(target);
-    const entries = fs.readdirSync(DATA_DIR, { withFileTypes: true });
-    for (const entry of entries) {
-      // v1.10.31 — Data-F7.1: `trash` is now INCLUDED in daily backups.
-      // Previously excluded → users restoring last week's backup lost every
-      // bill they'd trashed since, breaking the 30-day soft-delete promise.
-      // We still skip `backups` (no recursion) and log files.
-      if (entry.name === 'backups' || entry.name === 'errors.log' || entry.name === 'port.txt') continue;
-      const src = path.join(DATA_DIR, entry.name);
-      const dst = path.join(target, entry.name);
-      if (entry.isDirectory()) copyDirRecursive(src, dst);
-      else fs.copyFileSync(src, dst);
-    }
+    await copyDataSnapshotSafe(target);
     // Never put PIN hash/salt in backups
     try {
       const metaBak = path.join(target, 'meta.json');
@@ -3198,11 +3602,10 @@ function runDailyBackup() {
       metaLive.lastBackupDate = today;
       writeJSON(META_PATH, metaLive);
     } catch (e) { console.warn('[backup] lastBackupAt:', e.message); }
-    // Folder copy includes sd-dynamics.sqlite when present under data/
-    const all = fs.readdirSync(BACKUPS_DIR).filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n)).sort();
+    const all = fs.readdirSync(backupsDir).filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n)).sort();
     while (all.length > 30) {
       const oldest = all.shift();
-      const oldestPath = path.join(BACKUPS_DIR, oldest);
+      const oldestPath = path.join(backupsDir, oldest);
       try { fs.rmSync(oldestPath, { recursive: true, force: true }); } catch { /* ignore */ }
     }
   } catch (err) {
@@ -3210,8 +3613,8 @@ function runDailyBackup() {
   }
 }
 
-setTimeout(runDailyBackup, 5000);
-setInterval(runDailyBackup, 24 * 60 * 60 * 1000);
+setTimeout(() => { runDailyBackup().catch((e) => console.warn('[backup]', e.message)); }, 5000);
+setInterval(() => { runDailyBackup().catch((e) => console.warn('[backup]', e.message)); }, 24 * 60 * 60 * 1000);
 
 // ========================
 // Auto backup (Settings → meta.autoBackup) — non-breaking; separate folder
@@ -3234,7 +3637,7 @@ function getAutoBackupConfig() {
   }
 }
 
-function runAutoBackup(force = false) {
+async function runAutoBackup(force = false) {
   const cfg = getAutoBackupConfig();
   if (!cfg.enabled && !force) return { ok: false, skipped: true, reason: 'disabled' };
   const now = Date.now();
@@ -3249,15 +3652,7 @@ function runAutoBackup(force = false) {
     ensureDir(autoRoot);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const target = path.join(autoRoot, stamp);
-    ensureDir(target);
-    const entries = fs.readdirSync(DATA_DIR, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.name === 'backups' || entry.name === 'errors.log' || entry.name === 'port.txt') continue;
-      const src = path.join(DATA_DIR, entry.name);
-      const dst = path.join(target, entry.name);
-      if (entry.isDirectory()) copyDirRecursive(src, dst);
-      else fs.copyFileSync(src, dst);
-    }
+    await copyDataSnapshotSafe(target);
     try {
       const metaBak = path.join(target, 'meta.json');
       if (fs.existsSync(metaBak)) {
@@ -3294,8 +3689,8 @@ function runAutoBackup(force = false) {
   }
 }
 
-setTimeout(() => { try { runAutoBackup(false); } catch (e) { console.warn(e.message); } }, 15000);
-setInterval(() => { try { runAutoBackup(false); } catch (e) { console.warn(e.message); } }, 30 * 60 * 1000);
+setTimeout(() => { runAutoBackup(false).catch((e) => console.warn(e.message)); }, 15000);
+setInterval(() => { runAutoBackup(false).catch((e) => console.warn(e.message)); }, 30 * 60 * 1000);
 
 app.get('/api/auto-backup/status', (req, res) => {
   try {
@@ -3305,9 +3700,9 @@ app.get('/api/auto-backup/status', (req, res) => {
   }
 });
 
-app.post('/api/auto-backup/run', (req, res) => {
+app.post('/api/auto-backup/run', async (req, res) => {
   try {
-    const r = runAutoBackup(true);
+    const r = await runAutoBackup(true);
     res.json(r);
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -3359,15 +3754,80 @@ setInterval(runScheduledReminders, 60 * 60 * 1000);
 
 
 
+// Backup folder location picker (custom absolute path or native Windows folder browser)
+app.get('/api/backup-folder', (req, res) => {
+  const current = getBackupsDir();
+  res.json({
+    path: current,
+    defaultPath: DEFAULT_BACKUPS_DIR,
+    isCustom: path.resolve(current) !== path.resolve(DEFAULT_BACKUPS_DIR),
+  });
+});
+
+app.post('/api/backup-folder', (req, res) => {
+  try {
+    const raw = String(req.body?.path || '').trim();
+    const meta = readJSON(META_PATH, {}) || {};
+    if (!raw) {
+      delete meta.backupFolder;
+      writeJSON(META_PATH, meta);
+      ensureDir(DEFAULT_BACKUPS_DIR);
+      return res.json({ success: true, path: DEFAULT_BACKUPS_DIR, defaultPath: DEFAULT_BACKUPS_DIR, isCustom: false });
+    }
+    if (!path.isAbsolute(raw)) return res.status(400).json({ error: 'Please enter a full folder path (e.g. D:\\SD Backups)' });
+    const resolved = path.resolve(raw);
+    ensureDir(resolved);
+    meta.backupFolder = resolved;
+    writeJSON(META_PATH, meta);
+    res.json({ success: true, path: resolved, defaultPath: DEFAULT_BACKUPS_DIR, isCustom: path.resolve(resolved) !== path.resolve(DEFAULT_BACKUPS_DIR) });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Cannot use that folder' });
+  }
+});
+
+app.post('/api/backup-folder/browse', (req, res) => {
+  if (process.platform !== 'win32') {
+    return res.status(501).json({ error: 'Native folder browser is supported on Windows. Please paste the folder path.' });
+  }
+  const psScript = [
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
+    '$dlg.Description = "Choose SD Dynamics Backup Folder"',
+    '$dlg.ShowNewFolderButton = $true',
+    'if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dlg.SelectedPath) }',
+  ].join('; ');
+  const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript], { windowsHide: false });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => { stdout += d.toString(); });
+  child.stderr.on('data', (d) => { stderr += d.toString(); });
+  child.on('error', (e) => res.status(500).json({ error: e.message }));
+  child.on('close', () => {
+    const picked = stdout.trim();
+    if (!picked) return res.json({ cancelled: true, path: getBackupsDir() });
+    try {
+      const resolved = path.resolve(picked);
+      ensureDir(resolved);
+      const meta = readJSON(META_PATH, {}) || {};
+      meta.backupFolder = resolved;
+      writeJSON(META_PATH, meta);
+      res.json({ success: true, path: resolved, defaultPath: DEFAULT_BACKUPS_DIR, isCustom: true });
+    } catch (e) {
+      res.status(400).json({ error: e?.message || stderr || 'Could not save selected folder' });
+    }
+  });
+});
+
 // Backup management endpoints
 app.get('/api/backups', (req, res) => {
   try {
-    ensureDir(BACKUPS_DIR);
-    const list = fs.readdirSync(BACKUPS_DIR)
+    const backupsDir = getBackupsDir();
+    ensureDir(backupsDir);
+    const list = fs.readdirSync(backupsDir)
       .filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n))
       .sort().reverse()
       .map(name => {
-        const stat = fs.statSync(path.join(BACKUPS_DIR, name));
+        const stat = fs.statSync(path.join(backupsDir, name));
         return { date: name, createdAt: stat.mtime.toISOString() };
       });
     res.json(list);
@@ -3386,8 +3846,9 @@ app.delete('/api/backups/:date', (req, res) => {
     if (m < 1 || m > 12 || d < 1 || d > 31 || y < 2000 || y > 2100) {
       return errRes(res, 400, 'bad-request');
     }
-    const backupDir = path.join(BACKUPS_DIR, date);
-    if (!isPathInside(backupDir, BACKUPS_DIR)) return errRes(res, 400, 'invalid-path');
+    const backupsDir = getBackupsDir();
+    const backupDir = path.join(backupsDir, date);
+    if (!isPathInside(backupDir, backupsDir)) return errRes(res, 400, 'invalid-path');
     if (!fs.existsSync(backupDir)) return errRes(res, 404, 'not-found');
     fs.rmSync(backupDir, { recursive: true, force: true });
     res.json({ success: true, date });
@@ -3408,8 +3869,9 @@ app.post('/api/backups/:date/restore', (req, res) => {
   try {
     const date = req.params.date;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return errRes(res, 400, 'bad-request');
-    const backupDir = path.join(BACKUPS_DIR, date);
-    if (!isPathInside(backupDir, BACKUPS_DIR)) return errRes(res, 400, 'invalid-path');
+    const backupsDir = getBackupsDir();
+    const backupDir = path.join(backupsDir, date);
+    if (!isPathInside(backupDir, backupsDir)) return errRes(res, 400, 'invalid-path');
     if (!fs.existsSync(backupDir)) return errRes(res, 404, 'not-found');
 
     // Additional date sanity — a directory can exist with an unrealistic
@@ -3420,7 +3882,7 @@ app.post('/api/backups/:date/restore', (req, res) => {
     }
 
     // Make a snapshot of live data before touching anything.
-    snapshotDir = path.join(BACKUPS_DIR, `pre-restore-${Date.now()}`);
+    snapshotDir = path.join(getBackupsDir(), `pre-restore-${Date.now()}`);
     ensureDir(snapshotDir);
     const liveEntries = fs.readdirSync(DATA_DIR, { withFileTypes: true });
     for (const entry of liveEntries) {
@@ -3431,10 +3893,20 @@ app.post('/api/backups/:date/restore', (req, res) => {
       else fs.copyFileSync(src, dst);
     }
 
+    // Close live SQLite handle cleanly before overwriting database files on disk
+    closeSqliteStore();
+    for (const walExt of ['-wal', '-shm']) {
+      try {
+        const w = path.join(DATA_DIR, 'sd-dynamics.sqlite' + walExt);
+        if (fs.existsSync(w)) fs.unlinkSync(w);
+      } catch { /* ignore */ }
+    }
+
     // Now do the restore. Track what we replaced so rollback knows
     // which dirs to nuke first.
     const backupEntries = fs.readdirSync(backupDir, { withFileTypes: true });
     for (const entry of backupEntries) {
+      if (entry.name === 'sd-dynamics.sqlite-wal' || entry.name === 'sd-dynamics.sqlite-shm') continue;
       const src = path.join(backupDir, entry.name);
       const dst = path.join(DATA_DIR, entry.name);
       if (!isPathInside(dst, DATA_DIR)) continue;
@@ -3497,6 +3969,7 @@ app.post('/api/backups/:date/restore', (req, res) => {
     // partial restore (which was probably corrupt anyway).
     if (snapshotDir && fs.existsSync(snapshotDir)) {
       try {
+        closeSqliteStore();
         for (const name of restoredDirs) {
           const dst = path.join(DATA_DIR, name);
           if (!isPathInside(dst, DATA_DIR)) continue;
@@ -3507,6 +3980,7 @@ app.post('/api/backups/:date/restore', (req, res) => {
             else fs.copyFileSync(snap, dst);
           }
         }
+        try { initSqliteStore(DATA_DIR); } catch { /* */ }
       } catch { /* if rollback fails, snapshot stays on disk for manual recovery */ }
     }
     errRes(res, 500, 'server-error', err);
@@ -3535,7 +4009,7 @@ app.post('/api/backups/now', (req, res) => {
   // If folder already existed, still touch lastBackupAt
   try {
     const today = todayLocalIso();
-    const target = path.join(BACKUPS_DIR, today);
+    const target = path.join(getBackupsDir(), today);
     if (!fs.existsSync(target)) runDailyBackup();
     else {
       const metaLive = readJSON(META_PATH, {}) || {};
@@ -3557,7 +4031,8 @@ app.get('/api/trash', (req, res) => {
     if (isSqliteReady()) {
       try {
         for (const o of (sqliteList('trash', { includeDeleted: true }) || [])) {
-          if (o && (o.id != null || o.invoiceNumber)) {
+          if (!o || String(o.id || '').startsWith('journals__') || o.refType) continue;
+          if (o.id != null || o.invoiceNumber) {
             byId.set(String(o.id || o.invoiceNumber), { ...o, _trashedAt: o.deleted_at || o.updatedAt || null });
           }
         }
@@ -3566,11 +4041,13 @@ app.get('/api/trash', (req, res) => {
     for (const name of fs.readdirSync(BILL_TRASH_DIR).filter(n => n.endsWith('.json'))) {
       try {
         const p = path.join(BILL_TRASH_DIR, name);
-        const bill = readJSON(p, null);
+        const bill = JSON.parse(fs.readFileSync(p, 'utf8'));
         const stat = fs.statSync(p);
         if (bill) {
           const id = String(bill.id || name.replace(/\.json$/i, ''));
-          byId.set(id, { ...bill, _trashedAt: stat.mtime.toISOString() });
+          if (!byId.has(id)) {
+            byId.set(id, { ...bill, _trashedAt: bill.deleted_at || stat.mtime.toISOString() });
+          }
         }
       } catch { /* */ }
     }
@@ -3580,20 +4057,89 @@ app.get('/api/trash', (req, res) => {
 
 app.post('/api/trash/:id/restore', (req, res) => {
   try {
-    const fname = safeFileName(req.params.id) + '.json';
+    const rawId = String(req.params.id || '');
+    const safeId = safeFileName(rawId);
+    const fname = safeId + '.json';
     const trashPath = path.join(BILL_TRASH_DIR, fname);
     const billsPath = path.join(DATA_DIR, 'bills', fname);
-    if (!fs.existsSync(trashPath)) return res.status(404).json({ error: 'Not in trash' });
-    fs.renameSync(trashPath, billsPath);
+
+    let trashed = null;
+    if (isSqliteReady()) {
+      trashed = sqliteGet('trash', safeId) || (rawId !== safeId ? sqliteGet('trash', rawId) : null);
+    }
+    if (!trashed && fs.existsSync(trashPath)) {
+      try { trashed = JSON.parse(fs.readFileSync(trashPath, 'utf8')); } catch { /* */ }
+    }
+    if (!trashed) return res.status(404).json({ error: 'Not in trash' });
+
+    const restored = restoreSoftDeletedRecord(trashed);
+    restored.deleted = false;
+    restored.isDeleted = false;
+    restored._deleted = false;
+    if (trashed.docstatus === 2) {
+      restored.docstatus = (restored.status && String(restored.status).toLowerCase() !== 'draft') ? 1 : 0;
+    }
+    restored.updatedAt = new Date().toISOString();
+
+    writeJSON(billsPath, restored);
+    try { deleteFile(trashPath); } catch { /* */ }
+    try {
+      if (isSqliteReady()) {
+        sqliteRemove('trash', safeId);
+        if (rawId !== safeId) sqliteRemove('trash', rawId);
+      }
+      if (fs.existsSync(trashPath)) fs.unlinkSync(trashPath);
+    } catch { /* ignore */ }
+    invalidateCache('trash');
+
+    // Restore legacy jnl_inv_* if it was trashed alongside the bill
+    try {
+      const jTrashDir = path.join(BILL_TRASH_DIR, 'journals');
+      const jDir = path.join(DATA_DIR, 'journals');
+      const jCandidates = [
+        'jnl_inv_' + safeFileName(rawId) + '.json',
+        'jnl_inv_' + rawId.replace(/[^a-zA-Z0-9._-]/g, '_') + '.json',
+      ];
+      for (const jf of jCandidates) {
+        const jTrashPath = path.join(jTrashDir, jf);
+        if (fs.existsSync(jTrashPath)) {
+          try {
+            const jObj = JSON.parse(fs.readFileSync(jTrashPath, 'utf8'));
+            writeJSON(path.join(jDir, jf), jObj);
+            deleteFile(jTrashPath);
+          } catch { /* ignore */ }
+        }
+      }
+    } catch { /* ignore */ }
+
+    if (String(restored.status || '').toLowerCase() !== 'cancelled') {
+      try { afterTaxInvoiceSaved(glCtx, restored); } catch (ge) { console.warn('[gl] restore repost', ge.message); }
+      if (isCreditNoteBill(restored)) {
+        const parentRef = getCnParentRef(restored);
+        if (parentRef) {
+          try { syncParentCnSettlement(parentRef, restored); } catch (pe) { console.warn('[cn] restore settlement', pe.message); }
+        }
+      }
+    }
     res.json({ success: true });
   } catch (err) { errRes(res, 500, 'server-error', err); }
 });
 
 app.delete('/api/trash/:id', (req, res) => {
   try {
-    const fname = safeFileName(req.params.id) + '.json';
+    const rawId = String(req.params.id || '');
+    const safeId = safeFileName(rawId);
+    const fname = safeId + '.json';
     const trashPath = path.join(BILL_TRASH_DIR, fname);
-    if (fs.existsSync(trashPath)) fs.unlinkSync(trashPath);
+    try { deleteFile(trashPath); } catch { /* ignore */ }
+    try {
+      if (isSqliteReady()) {
+        sqliteRemove('trash', safeId);
+        if (rawId !== safeId) sqliteRemove('trash', rawId);
+      }
+      if (fs.existsSync(trashPath)) fs.unlinkSync(trashPath);
+    } catch { /* ignore */ }
+    invalidateCache('trash');
     res.json({ success: true });
   } catch (err) { errRes(res, 500, 'server-error', err); }
 });
@@ -3712,7 +4258,7 @@ app.get('/api/activity-logs', (req, res) => {
         } catch { byId.set(f, { file: f }); }
       }
     }
-    const rows = [...byId.values()].sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 500);
+    const rows = filterByActiveCompany([...byId.values()], req).sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 500);
     res.json(rows);
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -3730,14 +4276,14 @@ app.post('/api/activity-logs', (req, res) => {
     const dir = path.join(DATA_DIR, 'activity-logs');
     fs.mkdirSync(dir, { recursive: true });
     const body = req.body || {};
-    const entry = {
+    const entry = stampActiveCompany({
       entityType: body.entityType || 'app',
       entityId: body.entityId || 'n/a',
       action: body.action || 'event',
       user: body.user || 'local',
       at: body.at || new Date().toISOString(),
       diff: body.diff || body.note || {},
-    };
+    });
     const ts = String(entry.at).replace(/[:.]/g, '-');
     const safe = (s) => String(s || 'x').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40);
     const base = ts + '_' + safe(entry.entityType) + '_' + safe(entry.entityId);
@@ -3898,8 +4444,19 @@ app.post('/api/hrm/config', (req, res) => {
   res.json(next);
 });
 
+function hrmPeriodKey(year, month, req) {
+  const base = `${Number(year)}_${Number(month)}`;
+  try {
+    const prof = getActiveCompanyProfile(req);
+    if (prof && !isPrimaryCompanyProfile(prof) && prof.id) {
+      return `${safeFileName(prof.id)}_${base}`;
+    }
+  } catch { /* fallback primary */ }
+  return base;
+}
+
 app.get('/api/hrm/employees', (req, res) => {
-  const list = hrmReadAll('employees').filter(e => !e.deleted);
+  const list = filterByActiveCompany(hrmReadAll('employees'), req).filter(e => !e.deleted);
   res.json(list);
 });
 app.post('/api/hrm/employees', (req, res) => {
@@ -3914,8 +4471,8 @@ app.post('/api/hrm/employees', (req, res) => {
     emp.createdAt = new Date().toISOString();
     hrmSaveConfig(cfg);
   }
-  // Duplicate UAN/ESIC/code check on active
-  const all = hrmReadAll('employees').filter(e => !e.deleted && e.isActive !== false);
+  // Duplicate UAN/ESIC/code check on active (scoped to active company)
+  const all = filterByActiveCompany(hrmReadAll('employees'), req).filter(e => !e.deleted && e.isActive !== false);
   for (const o of all) {
     if (o.id === emp.id) continue;
     if (emp.employeeCode && o.employeeCode && String(o.employeeCode).trim().toLowerCase() === String(emp.employeeCode).trim().toLowerCase()) {
@@ -3936,6 +4493,7 @@ app.post('/api/hrm/employees', (req, res) => {
   ['basic', 'hra', 'da', 'allowances'].forEach((k) => {
     if (emp[k] != null && emp[k] !== '') emp[k] = Number(emp[k]) || 0;
   });
+  stampActiveCompany(emp);
   writeJSON(path.join(HRM_DIR, 'employees', safeFileName(emp.id) + '.json'), emp);
   hrmInvalidate('employees');
   res.json(emp);
@@ -3971,7 +4529,7 @@ app.delete('/api/hrm/minwages/:id', (req, res) => {
 app.get('/api/hrm/attendance', (req, res) => {
   const m = String(req.query.month || '');
   const y = String(req.query.year || '');
-  const key = `${y}_${m}`;
+  const key = hrmPeriodKey(y, m, req);
   const file = path.join(HRM_DIR, 'attendance', safeFileName(key) + '.json');
   if (fs.existsSync(file)) return res.json(JSON.parse(fs.readFileSync(file, 'utf8')));
   res.json({ month: m, year: y, rows: [] });
@@ -3980,8 +4538,9 @@ app.post('/api/hrm/attendance', (req, res) => {
   hrmEnsure();
   const { month, year, rows } = req.body || {};
   if (!month || !year) return res.status(400).json({ error: 'month and year required' });
-  const key = `${year}_${month}`;
+  const key = hrmPeriodKey(year, month, req);
   const payload = { month, year, rows: rows || [], updatedAt: new Date().toISOString() };
+  stampActiveCompany(payload);
   writeJSON(path.join(HRM_DIR, 'attendance', safeFileName(key) + '.json'), payload);
   hrmInvalidate('attendance');
   res.json(payload);
@@ -3990,7 +4549,7 @@ app.post('/api/hrm/attendance', (req, res) => {
 app.get('/api/hrm/payroll', (req, res) => {
   const m = String(req.query.month || '');
   const y = String(req.query.year || '');
-  const key = `${y}_${m}`;
+  const key = hrmPeriodKey(y, m, req);
   const file = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
   if (fs.existsSync(file)) return res.json(JSON.parse(fs.readFileSync(file, 'utf8')));
   res.json({ month: m, year: y, locked: false, rows: [] });
@@ -4001,14 +4560,14 @@ app.post('/api/hrm/payroll/process', (req, res) => {
   const month = Number(req.body.month);
   const year = Number(req.body.year);
   if (!month || !year) return res.status(400).json({ error: 'month and year required' });
-  const key = `${year}_${month}`;
+  const key = hrmPeriodKey(year, month, req);
   const existingFile = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
   if (fs.existsSync(existingFile)) {
     const ex = JSON.parse(fs.readFileSync(existingFile, 'utf8'));
     if (ex.locked) return res.status(400).json({ error: 'Payroll locked for this month' });
   }
   const cfg = hrmGetConfig();
-  const employees = hrmReadAll('employees').filter(e => !e.deleted && e.isActive !== false);
+  const employees = filterByActiveCompany(hrmReadAll('employees'), req).filter(e => !e.deleted && e.isActive !== false);
   const attFile = path.join(HRM_DIR, 'attendance', safeFileName(key) + '.json');
   let attRows = [];
   if (fs.existsSync(attFile)) attRows = (JSON.parse(fs.readFileSync(attFile, 'utf8')).rows) || [];
@@ -4073,6 +4632,7 @@ app.post('/api/hrm/payroll/process', (req, res) => {
     month, year, locked: false, rows, warnings,
     processedAt: new Date().toISOString(),
   };
+  stampActiveCompany(payload);
   writeJSON(existingFile, payload);
   hrmInvalidate('payroll');
   res.json(payload);
@@ -4081,12 +4641,62 @@ app.post('/api/hrm/payroll/process', (req, res) => {
 app.post('/api/hrm/payroll/lock', (req, res) => {
   const month = Number(req.body.month);
   const year = Number(req.body.year);
-  const key = `${year}_${month}`;
+  const key = hrmPeriodKey(year, month, req);
   const file = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
   if (!fs.existsSync(file)) return res.status(404).json({ error: 'No payroll for this month' });
   const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const wasLocked = !!data.locked;
   data.locked = true;
-  data.lockedAt = new Date().toISOString();
+  data.lockedAt = data.lockedAt || new Date().toISOString();
+
+  // Auto-post balanced Payroll GL Journal on lock (idempotent per company+period)
+  if (!wasLocked && Array.isArray(data.rows) && data.rows.length > 0) {
+    try {
+      const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+      const grossTotal = r2(data.rows.reduce((s, r) => s + (Number(r.grossEarnings) || 0), 0));
+      const pfEE = r2(data.rows.reduce((s, r) => s + (Number(r.pfEE) || 0), 0));
+      const pfER = r2(data.rows.reduce((s, r) => s + (Number(r.pfER) || 0) + (Number(r.eps) || 0), 0));
+      const esiEE = r2(data.rows.reduce((s, r) => s + (Number(r.esiEE) || 0), 0));
+      const esiER = r2(data.rows.reduce((s, r) => s + (Number(r.esiER) || 0), 0));
+      const netPayable = r2(data.rows.reduce((s, r) => s + (Number(r.netSalary) || 0), 0));
+      const otherDed = r2(grossTotal - pfEE - esiEE - netPayable);
+      const pfTotal = r2(pfEE + pfER);
+      const esiTotal = r2(esiEE + esiER);
+      const erContrib = r2(pfER + esiER);
+      if (grossTotal > 0.01) {
+        const lastDay = new Date(year, month, 0).getDate();
+        const postDate = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+        const jnlId = 'jnl_payroll_' + safeFileName(key);
+        const entries = [
+          { account: 'Salaries & Wages', debit: grossTotal, credit: 0 },
+          ...(erContrib > 0.01 ? [{ account: 'Employer PF & ESI Contribution', debit: erContrib, credit: 0 }] : []),
+          { account: 'Salary Payable', debit: 0, credit: netPayable },
+          ...(pfTotal > 0.01 ? [{ account: 'PF Payable', debit: 0, credit: pfTotal }] : []),
+          ...(esiTotal > 0.01 ? [{ account: 'ESI Payable', debit: 0, credit: esiTotal }] : []),
+          ...(otherDed > 0.01 ? [{ account: 'TDS / Payroll Advances Recovered', debit: 0, credit: otherDed }] : []),
+        ];
+        const jnl = {
+          id: jnlId,
+          sourceType: 'payroll',
+          sourceId: key,
+          type: 'journal',
+          date: postDate,
+          narration: `Payroll accrual ${String(month).padStart(2, '0')}/${year} (${data.rows.length} employees)`,
+          lines: entries,
+          entries,
+          createdAt: new Date().toISOString(),
+        };
+        stampActiveCompany(jnl);
+        writeJSON(path.join(DATA_DIR, 'journals', safeFileName(jnlId) + '.json'), jnl);
+        invalidateCache('journals');
+        data.glJournalId = jnlId;
+        data.glPostedAt = jnl.createdAt;
+      }
+    } catch (ge) {
+      console.warn('[hrm payroll GL]', ge.message);
+    }
+  }
+  stampActiveCompany(data);
   writeJSON(file, data);
   hrmInvalidate('payroll');
   res.json(data);
@@ -4095,8 +4705,8 @@ app.post('/api/hrm/payroll/lock', (req, res) => {
 app.get('/api/hrm/dashboard', (req, res) => {
   const month = Number(req.query.month) || (new Date().getMonth() + 1);
   const year = Number(req.query.year) || new Date().getFullYear();
-  const emps = hrmReadAll('employees').filter(e => !e.deleted && e.isActive !== false);
-  const key = `${year}_${month}`;
+  const emps = filterByActiveCompany(hrmReadAll('employees'), req).filter(e => !e.deleted && e.isActive !== false);
+  const key = hrmPeriodKey(year, month, req);
   const payFile = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
   let monthlyCost = 0, pfLiab = 0, esiLiab = 0, missingSal = 0;
   let payRows = [];
@@ -4130,7 +4740,7 @@ app.get('/api/hrm/dashboard', (req, res) => {
 
 // Leave register (simple CL/SL/EL — approve adjusts employee balance)
 app.get('/api/hrm/leave', (req, res) => {
-  const list = hrmReadAll('leave').filter(x => !x.deleted);
+  const list = filterByActiveCompany(hrmReadAll('leave'), req).filter(x => !x.deleted);
   list.sort((a, b) => String(b.from || b.createdAt || '').localeCompare(String(a.from || a.createdAt || '')));
   res.json(list);
 });
@@ -4157,6 +4767,7 @@ app.post('/api/hrm/leave', (req, res) => {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
+  stampActiveCompany(row);
   writeJSON(path.join(HRM_DIR, 'leave', safeFileName(row.id) + '.json'), row);
   hrmInvalidate('leave');
   res.json(row);
@@ -5021,16 +5632,19 @@ function indianFinYearLabel(d = new Date()) {
 }
 
 /** Sequential receipt numbers: REC/2026-27/001 — meta.receiptSeq_{FY} */
-function nextReceiptNumber(dateStr) {
+function nextDocSeqNumber(prefix, dateStr, seqKeyPrefix = 'docSeq_') {
   const fy = indianFinYearLabel(dateStr ? new Date(String(dateStr).slice(0, 10)) : new Date());
   const metaPath = typeof META_PATH !== 'undefined' ? META_PATH : path.join(DATA_DIR, 'meta.json');
   const meta = readJSON(metaPath, {}) || {};
-  const key = 'receiptSeq_' + fy;
+  const key = seqKeyPrefix + (prefix === 'REC' ? '' : `${prefix}_`) + fy;
   const next = (Number(meta[key]) || 0) + 1;
   meta[key] = next;
   writeJSON(metaPath, meta);
-  const padded = String(next).padStart(3, '0');
-  return 'REC/' + fy + '/' + padded;
+  return `${prefix}/${fy}/${String(next).padStart(3, '0')}`;
+}
+
+function nextReceiptNumber(dateStr) {
+  return nextDocSeqNumber('REC', dateStr, 'receiptSeq_');
 }
 
 function nextInvoiceNumber(prefix, settings = {}) {

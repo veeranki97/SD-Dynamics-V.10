@@ -11,7 +11,7 @@ import { getHsnMaster, addHsnCode, getUnitMaster } from '../utils/masterData';
 import { journalFromTaxInvoice, journalApplyCustomerAdvance } from '../utils/ledger';
 import { saveJournalIfLegacy } from '../utils/glClient';
 import { getPrintSettings, savePrintSettings, buildVectorInvoicePdf } from '../utils/printSettings';
-import { openWhatsAppShare } from '../utils/share';
+import { sharePdfOnWhatsApp } from '../utils/whatsappPdfShare';
 import { confirmAction, promptAction } from './ConfirmModal';
 import PrintPreviewModal from './PrintPreviewModal';
 import { ensureToken, findOrCreateFolder, uploadPDF } from '../services/googleDrive';
@@ -635,6 +635,12 @@ function normalizeSitesList(sites, extra) {
   (Array.isArray(sites) ? sites : []).forEach(push);
   if (extra != null) push(extra);
   return out;
+}
+
+let _noteItemSeq = 0;
+function nextPrefillItemId(idx) {
+  _noteItemSeq += 1;
+  return `note-item-${_noteItemSeq}-${idx}`;
 }
 
 export default function InvoiceGenerator({ onBack, profile: profileProp, editingBill }) {
@@ -1607,7 +1613,7 @@ const validateForSave = useCallback(() => {
         let bankOn = type === 'tax-invoice' || type === 'proforma' || type === 'proforma-invoice';
         try {
           const ps = getPrintSettings();
-          if (bankOn && ps && ps.showBankDetails === false) bankOn = false;
+          if (ps && typeof ps.showBankDetails === 'boolean') bankOn = bankOn && ps.showBankDetails;
         } catch (_) {}
         return {
           ...prev,
@@ -2028,6 +2034,124 @@ const validateForSave = useCallback(() => {
     toast(`Loaded client: ${cli.name}`, 'info');
   };
 
+  // Active tax/export invoices in this profile eligible as Original Invoice for Credit/Debit Notes
+  const linkableParentInvoices = useMemo(() => {
+    const pId = profile?.id;
+    return (allBillsForCredit || [])
+      .filter((b) => {
+        if (!b || b.isDeleted || b.deletedAt) return false;
+        if (pId && b.profileId && b.profileId !== pId) return false;
+        const st = String(b.status || '').toLowerCase();
+        if (st === 'cancelled' || st === 'canceled') return false;
+        const t = String(b.invoiceType || 'tax-invoice').toLowerCase();
+        return t === 'tax-invoice' || t === 'export-invoice';
+      })
+      .sort((a, b) => {
+        const da = String(b.invoiceDate || b.createdAt || '');
+        const db = String(a.invoiceDate || a.createdAt || '');
+        return da.localeCompare(db);
+      });
+  }, [allBillsForCredit, profile?.id]);
+
+  const findParentInvoiceByRef = (refValue) => {
+    const needle = String(refValue || '').trim().toLowerCase();
+    if (!needle) return null;
+    return linkableParentInvoices.find(
+      (b) => String(b.invoiceNumber || '').trim().toLowerCase() === needle
+        || String(b.id || '').trim().toLowerCase() === needle,
+    ) || null;
+  };
+
+  const applyParentInvoiceForNote = (srcBill, { forceItems = false } = {}) => {
+    if (!srcBill) return;
+    const srcData = srcBill.data || {};
+    const srcClient = srcData.client || {};
+    const srcDetails = srcData.details || {};
+    const srcOpts = srcData.invoiceOptions || {};
+    const refNo = srcBill.invoiceNumber || srcDetails.invoiceNumber || srcBill.id || '';
+    const refDate = srcBill.invoiceDate || srcDetails.invoiceDate || '';
+    const pos = srcDetails.placeOfSupply || srcClient.state || '';
+
+    setClient({
+      name: srcClient.name || srcBill.clientName || '',
+      address: srcClient.address || '',
+      city: srcClient.city || '',
+      pin: srcClient.pin || '',
+      state: srcClient.state || '',
+      gstin: srcClient.gstin || '',
+      country: srcClient.country || '',
+      email: srcClient.email || '',
+      phone: srcClient.phone || '',
+      isSEZ: !!srcClient.isSEZ,
+      site: siteToLabel(srcClient.site || srcDetails.site) || '',
+      sites: Array.isArray(srcClient.sites) ? srcClient.sites : undefined,
+    });
+    const matchedClient = (savedClients || []).find(
+      (c) => (c.name || '').trim().toLowerCase() === (srcClient.name || srcBill.clientName || '').trim().toLowerCase(),
+    );
+    setSelectedClientId(matchedClient ? matchedClient.id : null);
+    setShowClientSuggestions(false);
+
+    setDetails((prev) => ({
+      ...prev,
+      originalInvoiceRef: refNo,
+      originalInvoiceNumber: refNo,
+      originalInvoiceDate: refDate || prev.originalInvoiceDate || '',
+      againstInvoice: refNo,
+      placeOfSupply: pos || prev.placeOfSupply || '',
+      workOrderNo: srcDetails.workOrderNo || prev.workOrderNo || '',
+      workDetails: srcDetails.workDetails || prev.workDetails || '',
+      site: srcDetails.site || srcClient.site || prev.site || '',
+      shipToSameAsBilling: srcDetails.shipToSameAsBilling !== undefined ? srcDetails.shipToSameAsBilling : prev.shipToSameAsBilling,
+      shippingAddress: srcDetails.shippingAddress || prev.shippingAddress || '',
+      shippingCity: srcDetails.shippingCity || prev.shippingCity || '',
+      shippingPin: srcDetails.shippingPin || prev.shippingPin || '',
+      shippingState: srcDetails.shippingState || prev.shippingState || '',
+    }));
+    if (pos) setFilterState(pos);
+
+    if (srcBill.workOrderId) {
+      setSelectedWorkOrderId(srcBill.workOrderId);
+    } else if (srcDetails.workOrderNo) {
+      const woMatch = workOrderList.find(
+        (w) => String(w.woNumber || '').trim().toLowerCase() === String(srcDetails.workOrderNo).trim().toLowerCase(),
+      );
+      if (woMatch) setSelectedWorkOrderId(woMatch.id);
+    }
+
+    if (srcData.taxInclusive !== undefined) setTaxInclusive(!!srcData.taxInclusive);
+    setInvoiceOptions((prev) => ({
+      ...prev,
+      currency: srcOpts.currency || prev.currency || 'INR',
+      exchangeRate: srcOpts.exchangeRate !== undefined ? srcOpts.exchangeRate : prev.exchangeRate,
+      reverseCharge: srcOpts.reverseCharge !== undefined ? !!srcOpts.reverseCharge : prev.reverseCharge,
+      showGST: srcOpts.showGST !== undefined ? !!srcOpts.showGST : prev.showGST,
+    }));
+
+    const srcItems = Array.isArray(srcData.items) ? srcData.items : [];
+    const isDraftItemsEmpty = items.length === 1 && !String(items[0]?.name || '').trim() && !(Number(items[0]?.rate) > 0);
+    let copiedItems = false;
+    if (srcItems.length > 0 && (isDraftItemsEmpty || forceItems)) {
+      setItems(srcItems.map((it, idx) => ({
+        ...it,
+        id: nextPrefillItemId(idx),
+        quantity: Number(it.quantity ?? 1),
+        rate: Number(it.rate ?? 0),
+        discount: Number(it.discount ?? 0),
+        taxPercent: Number(it.taxPercent ?? 18),
+        cessPercent: Number(it.cessPercent ?? 0),
+      })));
+      copiedItems = true;
+    }
+
+    toast(
+      copiedItems
+        ? `Prefilled client, tax & ${srcItems.length} item${srcItems.length > 1 ? 's' : ''} from ${refNo}`
+        : `Prefilled client & details from ${refNo} — click "Reload Items" to overwrite rows`,
+      'success',
+    );
+  };
+
   // Open modal to add new client (pre-fill from current invoice fields)
   const openAddClientModal = () => {
     setModalClient({ name: client.name || '', address: client.address || '', city: client.city || '', pin: client.pin || '', state: client.state || '', gstin: client.gstin || '' });
@@ -2047,7 +2171,12 @@ const validateForSave = useCallback(() => {
   const handleClientModalSave = async (formData) => {
     const data = { ...formData };
     if (isEditingClient && modalClient?.id) data.id = modalClient.id;
-    await saveClient(data);
+    try {
+      await saveClient(data);
+    } catch (err) {
+      toast(err?.message || 'Failed to save client', 'error');
+      return;
+    }
     const updated = (await getAllClients() || []).filter(c => !c.isVendor && c.type !== 'vendor');
     setSavedClients(updated);
     // Sync the invoice form with the FULL saved record — dropping
@@ -2280,7 +2409,12 @@ const validateForSave = useCallback(() => {
         ).reduce((s, b) => s + Math.max(0, (Number(b.totalAmount)||0) - (Number(b.paidAmount)||0)), 0);
         const next = open + (Number(totals?.total) || 0);
         if (next > lim + 0.01) {
-          const ok = confirm(`Credit limit ₹${lim.toLocaleString('en-IN')} exceeded (open+this ≈ ₹${next.toLocaleString('en-IN')}). Continue?`);
+          const ok = await confirmAction({
+            title: 'Credit limit exceeded',
+            message: `Credit limit ₹${lim.toLocaleString('en-IN')} will be exceeded (open + this ≈ ₹${next.toLocaleString('en-IN')}). Continue saving?`,
+            confirmLabel: 'Continue',
+            tone: 'warning',
+          });
           if (!ok) return;
         }
       }
@@ -2389,8 +2523,7 @@ const validateForSave = useCallback(() => {
         return;
       }
       try {
-        const pool = (typeof bills !== 'undefined' && Array.isArray(bills) ? bills : [])
-          .concat(typeof allBills !== 'undefined' && Array.isArray(allBills) ? allBills : []);
+        const pool = Array.isArray(allBillsForCredit) ? allBillsForCredit : [];
         const parent = pool.find(b => b && (String(b.invoiceNumber || '') === against || String(b.id || '') === against));
         if (parent) {
           const pst = String(parent.status || '').toLowerCase();
@@ -2435,172 +2568,11 @@ const validateForSave = useCallback(() => {
     }
     // ===== END CEILING CHECK =====
 
+    let savedBillRef = bill;
     try {
       await saveBill(bill, { overwrite: shouldOverwrite, force: !formLocked && shouldOverwrite });
-      // Simple double-entry journal (custom) — tax invoices only; non-blocking
-      try {
-        const t = String(invoiceType || bill.invoiceType || '').toLowerCase();
-        const postsJournal = t.includes('tax') || t === 'tax-invoice' || t === 'invoice' || t.includes('debit');
-        if (postsJournal) {
-          const jnl = journalFromTaxInvoice(bill);
-          if (jnl) await saveJournalIfLegacy(saveJournal, jnl, { overwrite: true });
-          // PI/Quotation → Tax Invoice: apply transferred advances to Debtors
-          // (do NOT post Bank again — cash already hit on original advance receipt)
-          const srcNo = bill.data?.details?.convertedFrom
-            || editingBill?._sourceDocNumber
-            || editingBill?._sourceProformaNumber
-            || '';
-          const isConvert = !!(editingBill?._convertToType || srcNo);
-          const advancePaid = Number(bill.paidAmount) || 0;
-          if (isConvert && advancePaid > 0.009) {
-            const applyAmt = Math.min(advancePaid, Number(bill.totalAmount) || 0);
-            const adj = journalApplyCustomerAdvance(bill, applyAmt, {
-              sourceDocNumber: srcNo,
-              id: 'conv',
-              date: bill.invoiceDate,
-            });
-            if (adj) {
-              adj.againstInvoice = bill.invoiceNumber || bill.id;
-              adj.invoiceNumber = bill.invoiceNumber || bill.id;
-              adj.refId = bill.invoiceNumber || bill.id;
-              await saveJournalIfLegacy(saveJournal, adj, { overwrite: true });
-            }
-            // P0: transferred PI cash already hit Bank on the original advance.
-            // Do NOT create receipt/Bank journals for the transferred amount.
-            // Debtors cleared by advance-apply JE above; residual unpaid stays on Debtors.
-          }
-        }
-      } catch (jErr) {
-        console.warn('Journal post skipped:', jErr);
-        const msg = jErr?.body?.error || jErr?.message || 'unknown';
-        try { toast(`Invoice saved, but ledger journal failed (${msg}). Re-save is safe — journal id is stable (no double-post).`, 'warning'); } catch { /* */ }
-      }
-      // Lock source PI/DC/Quotation after Tax Invoice is saved (convert discard-safe).
-      // Server also locks via convertedFrom; this is a second client-side guarantee.
-      try {
-        const srcId = editingBill?._sourceDocId || editingBill?._sourceProformaId;
-        const srcNo = editingBill?._sourceDocNumber || editingBill?._sourceProformaNumber
-          || bill?.data?.details?.convertedFrom
-          || bill?.convertedFrom;
-        const isConvert = !!(editingBill?._convertToType || srcNo || srcId);
-        if (isConvert && (srcId || srcNo)) {
-          const allSrc = await getAllBills();
-          const source = allSrc.find(b =>
-            (srcId && (b.id === srcId || b.invoiceNumber === srcId))
-            || (srcNo && (b.invoiceNumber === srcNo || b.id === srcNo))
-          );
-          if (source) {
-            const alreadyLocked =
-              String(source.status || '').toLowerCase() === 'converted'
-              && (source.convertedToInvoiceId || source.data?.convertedToInvoiceId);
-            if (!alreadyLocked) {
-              await saveBill({
-                ...source,
-                status: 'converted',
-                convertedAt: new Date().toISOString(),
-                convertedToInvoiceId: bill.invoiceNumber || bill.id,
-                data: {
-                  ...(source.data || {}),
-                  convertedLocked: true,
-                  convertedToInvoiceId: bill.invoiceNumber || bill.id,
-                },
-              }, { overwrite: true, force: true });
-            }
-          } else {
-            console.warn('[convert] source not found for lock', srcId, srcNo);
-            try { toast('Tax Invoice saved. Source document was not found to lock — check list status.', 'warning'); } catch { /* */ }
-          }
-        }
-      } catch (lockErr) {
-        console.warn('Could not lock source after convert', lockErr);
-        try { toast('Tax Invoice saved, but source could not be locked as Converted.', 'warning'); } catch { /* */ }
-      }
-      // v1.10.24 — Follow-up: write the `credit-transferred-out` entries
-      // to each source overpaid bill. Sequential so a failure on any one
-      // stops the chain (rare — same origin, same server, right after we
-      // just succeeded on the primary save). If any patch does fail, the
-      // primary bill still has the credit-applied entry; the source
-      // bill's overpayment display just remains stale until it's edited.
-      // Toast lets the user know.
-      if (creditPlan?.sourcePatches?.length) {
-        try {
-          for (const { updatedBill } of creditPlan.sourcePatches) {
-            await saveBill(updatedBill, { overwrite: true });
-          }
-          const applied = creditPlan.amountApplied;
-          const from = creditPlan.consumedFrom.map(c => c.invoiceNumber).join(', ');
-          toast(`${formatCurrency(applied, invoiceOptions.currency || 'INR')} credit applied from ${from}`, 'success');
-          // Refresh local bills list so the credit banner drops for next time.
-          getAllBills().then(setAllBillsForCredit).catch(() => {});
-          setCreditToApply(0);
-        } catch (creditErr) {
-          console.error('Source-bill credit patch failed:', creditErr);
-          toast('Credit applied on this bill, but source bill update failed. Please review Client ledger.', 'warning');
-        }
-      }
-      // v1.10.35 — Reported: "if user has selected thermal or any paper
-      // size according to client it should always show that same auto or
-      // else if user create new invoice and select thermal and if again
-      // create new invoice with a4 pdf it should remember the choice and
-      // next time show same so that if user change in new it won't
-      // change that in older one".
-      //
-      // Behaviour:
-      //  - Client selected: persist paperSize + currency + auto-print
-      //    onto the client record so next invoice for that client
-      //    defaults to the same choice.
-      //  - No client selected: fall through to global default (already
-      //    persisted via localStorage 'freegstbill_invoiceOptions' on
-      //    every options change — see the useEffect around line 594).
-      //  - Prior client-select code (~line 1131) reads cli.preferred*
-      //    already, so this write-side fix closes the loop.
-      // Fire-and-forget: don't block the save UX on a preference update.
-      if (selectedClientId) {
-        const cli = savedClients.find(c => c.id === selectedClientId);
-        if (cli) {
-          const nextPaperSize = invoiceOptions.paperSize || 'a4';
-          const nextCurrency = invoiceOptions.currency || 'INR';
-          // v1.10.48 — Persist the custom dimensions too. Saving only the
-          // paper-size KEY meant 'custom' round-tripped without its width,
-          // and getPaperSize() reads a missing custom width as 80mm, i.e.
-          // thermal. See the restore side in handleSelectClient.
-          const nextCustomW = invoiceOptions.customPaperWidth || 80;
-          const nextCustomH = invoiceOptions.customPaperHeight || 297;
-          const changed = cli.preferredPaperSize !== nextPaperSize
-            || cli.preferredCurrency !== nextCurrency
-            || cli.preferredCustomPaperWidth !== nextCustomW
-            || cli.preferredCustomPaperHeight !== nextCustomH;
-          if (changed) {
-            const updatedClient = {
-              ...cli,
-              preferredPaperSize: nextPaperSize,
-              preferredCurrency: nextCurrency,
-              preferredCustomPaperWidth: nextCustomW,
-              preferredCustomPaperHeight: nextCustomH,
-            };
-            saveClient(updatedClient).then(() => {
-              // Refresh the in-memory clients list so subsequent
-              // handleSelectClient calls see the new preference.
-              setSavedClients(prev => prev.map(c => c.id === cli.id ? updatedClient : c));
-            }).catch(() => { /* non-blocking */ });
-          }
-        }
-      }
-      // Mark that the invoice has been persisted at least once — subsequent
-      // saves (auto-save, Save & Leave, Save & Download) can safely overwrite.
-      hasBeenSaved.current = true;
-      isDirty.current = false; // v1.10.22 — successful save clears dirty flag
     } catch (err) {
       if (err?.status === 409) {
-        // v1.10.23 — reported (GH #16): "A bill with this invoice number
-        // already exists" on create/update/status-change/add-payment. Root
-        // cause: the atomic counter can lag behind the actual bills on
-        // disk (backup restore, cross-tab save, hand-crafted bill numbers)
-        // so `peek` returns an id that already exists → 409. Prior code
-        // forced the user to hand-fix the number. Now: for a NEW bill,
-        // retry with a fresh reservation, incrementing the counter until
-        // we land on a truly unused number (capped at 20 tries so a
-        // pathological data state can't spin forever).
         if (!editingBill && !shouldOverwrite) {
           const _psForPrefix = getPrintSettings();
           const rawOverride = _psForPrefix.customPrefixes?.[invoiceType];
@@ -2614,19 +2586,15 @@ const validateForSave = useCallback(() => {
               const retryBill = { ...bill, id: nextNum, invoiceNumber: nextNum };
               retryBill.data = { ...retryBill.data, details: { ...retryBill.data.details, invoiceNumber: nextNum } };
               await saveBill(retryBill, { overwrite: false });
+              savedBillRef = retryBill;
               success = true;
-              // Push the new number back into the form so the preview + any
-              // subsequent save operate on the resolved id.
               setDetails(prev => ({ ...prev, invoiceNumber: nextNum }));
-              hasBeenSaved.current = true;
-              isDirty.current = false;
               if (nextNum !== bill.id) {
                 toast(`Invoice number ${bill.id} was already used — saved as ${nextNum} instead.`, 'info');
               }
               break;
             } catch (retryErr) {
               if (retryErr?.status !== 409) throw retryErr;
-              // else: number still taken, loop and try again with next counter.
             }
           }
           if (!success) {
@@ -2641,6 +2609,124 @@ const validateForSave = useCallback(() => {
         throw err;
       }
     }
+
+    // Shared post-save follow-ups run identically after initial save OR 409 retry
+    try {
+      const t = String(invoiceType || savedBillRef.invoiceType || '').toLowerCase();
+      const postsJournal = t.includes('tax') || t === 'tax-invoice' || t === 'invoice' || t.includes('debit');
+      if (postsJournal) {
+        const jnl = journalFromTaxInvoice(savedBillRef);
+        if (jnl) await saveJournalIfLegacy(saveJournal, jnl, { overwrite: true });
+        const srcNo = savedBillRef.data?.details?.convertedFrom
+          || editingBill?._sourceDocNumber
+          || editingBill?._sourceProformaNumber
+          || '';
+        const isConvert = !!(editingBill?._convertToType || srcNo);
+        const advancePaid = Number(savedBillRef.paidAmount) || 0;
+        if (isConvert && advancePaid > 0.009) {
+          const applyAmt = Math.min(advancePaid, Number(savedBillRef.totalAmount) || 0);
+          const adj = journalApplyCustomerAdvance(savedBillRef, applyAmt, {
+            sourceDocNumber: srcNo,
+            id: 'conv',
+            date: savedBillRef.invoiceDate,
+          });
+          if (adj) {
+            adj.againstInvoice = savedBillRef.invoiceNumber || savedBillRef.id;
+            adj.invoiceNumber = savedBillRef.invoiceNumber || savedBillRef.id;
+            adj.refId = savedBillRef.invoiceNumber || savedBillRef.id;
+            await saveJournalIfLegacy(saveJournal, adj, { overwrite: true });
+          }
+        }
+      }
+    } catch (jErr) {
+      console.warn('Journal post skipped:', jErr);
+      const msg = jErr?.body?.error || jErr?.message || 'unknown';
+      try { toast(`Invoice saved, but ledger journal failed (${msg}). Re-save is safe — journal id is stable (no double-post).`, 'warning'); } catch { /* */ }
+    }
+
+    try {
+      const srcId = editingBill?._sourceDocId || editingBill?._sourceProformaId;
+      const srcNo = editingBill?._sourceDocNumber || editingBill?._sourceProformaNumber
+        || savedBillRef?.data?.details?.convertedFrom
+        || savedBillRef?.convertedFrom;
+      const isConvert = !!(editingBill?._convertToType || srcNo || srcId);
+      if (isConvert && (srcId || srcNo)) {
+        const allSrc = await getAllBills();
+        const source = allSrc.find(b =>
+          (srcId && (b.id === srcId || b.invoiceNumber === srcId))
+          || (srcNo && (b.invoiceNumber === srcNo || b.id === srcNo))
+        );
+        if (source) {
+          const alreadyLocked =
+            String(source.status || '').toLowerCase() === 'converted'
+            && (source.convertedToInvoiceId || source.data?.convertedToInvoiceId);
+          if (!alreadyLocked) {
+            await saveBill({
+              ...source,
+              status: 'converted',
+              convertedAt: new Date().toISOString(),
+              convertedToInvoiceId: savedBillRef.invoiceNumber || savedBillRef.id,
+              data: {
+                ...(source.data || {}),
+                convertedLocked: true,
+                convertedToInvoiceId: savedBillRef.invoiceNumber || savedBillRef.id,
+              },
+            }, { overwrite: true, force: true });
+          }
+        } else {
+          console.warn('[convert] source not found for lock', srcId, srcNo);
+          try { toast('Tax Invoice saved. Source document was not found to lock — check list status.', 'warning'); } catch { /* */ }
+        }
+      }
+    } catch (lockErr) {
+      console.warn('Could not lock source after convert', lockErr);
+      try { toast('Tax Invoice saved, but source could not be locked as Converted.', 'warning'); } catch { /* */ }
+    }
+
+    if (creditPlan?.sourcePatches?.length) {
+      try {
+        for (const { updatedBill } of creditPlan.sourcePatches) {
+          await saveBill(updatedBill, { overwrite: true });
+        }
+        const applied = creditPlan.amountApplied;
+        const from = creditPlan.consumedFrom.map(c => c.invoiceNumber).join(', ');
+        toast(`${formatCurrency(applied, invoiceOptions.currency || 'INR')} credit applied from ${from}`, 'success');
+        getAllBills().then(setAllBillsForCredit).catch(() => {});
+        setCreditToApply(0);
+      } catch (creditErr) {
+        console.error('Source-bill credit patch failed:', creditErr);
+        toast('Credit applied on this bill, but source bill update failed. Please review Client ledger.', 'warning');
+      }
+    }
+
+    if (selectedClientId) {
+      const cli = savedClients.find(c => c.id === selectedClientId);
+      if (cli) {
+        const nextPaperSize = invoiceOptions.paperSize || 'a4';
+        const nextCurrency = invoiceOptions.currency || 'INR';
+        const nextCustomW = invoiceOptions.customPaperWidth || 80;
+        const nextCustomH = invoiceOptions.customPaperHeight || 297;
+        const changed = cli.preferredPaperSize !== nextPaperSize
+          || cli.preferredCurrency !== nextCurrency
+          || cli.preferredCustomPaperWidth !== nextCustomW
+          || cli.preferredCustomPaperHeight !== nextCustomH;
+        if (changed) {
+          const updatedClient = {
+            ...cli,
+            preferredPaperSize: nextPaperSize,
+            preferredCurrency: nextCurrency,
+            preferredCustomPaperWidth: nextCustomW,
+            preferredCustomPaperHeight: nextCustomH,
+          };
+          saveClient(updatedClient).then(() => {
+            setSavedClients(prev => prev.map(c => c.id === cli.id ? updatedClient : c));
+          }).catch(() => { /* non-blocking */ });
+        }
+      }
+    }
+
+    hasBeenSaved.current = true;
+    isDirty.current = false;
 
     // If the user ticked "Make this recurring", create/update the recurring
     // template alongside the invoice. We store enough on the template to
@@ -3866,13 +3952,7 @@ const printInvoiceViaIframe = async () => {
     }
   };
 
-  const shareWhatsApp = () => {
-    // v1.10.29 — reported: "when i use whatsapp button it is sending
-    // subtotal amount". Cause: this used `items.reduce((s, i) => s +
-    // (i.quantity * i.rate), 0)` — that's the pre-tax subtotal, not the
-    // invoice total. Now uses totals.total (post-tax, post-discount, with
-    // round-off + TCS + invoice-level discount all applied) — the same
-    // number that appears on the PDF and gets saved as bill.totalAmount.
+  const shareWhatsApp = async () => {
     const cur = invoiceOptions.currency || 'INR';
     const total = formatCurrency(Number(totals.total) || 0, cur);
     const subtotal = formatCurrency(Number(totals.subtotal) || 0, cur);
@@ -3886,7 +3966,30 @@ const printInvoiceViaIframe = async () => {
       `*Total: ${total}*`,
     ];
     if (businessName) lines.push('', `— ${businessName}`);
-    openWhatsAppShare(client?.phone, lines.join('\n'));
+    await sharePdfOnWhatsApp({
+      phone: client?.phone || '',
+      message: lines.join('\n'),
+      title: `Invoice ${details.invoiceNumber}`,
+      filename: `${details.invoiceNumber || 'Invoice'}.pdf`,
+      getPdfBlob: async () => {
+        const ps = getPrintSettings();
+        const doc = await buildVectorInvoicePdf({
+          profile,
+          client,
+          details,
+          items,
+          totals,
+          invoiceType,
+          customTerms,
+          customNotes,
+          extraSections,
+          invoiceOptions: { pdfStyle: ps.pdfTemplate || 'classic', accentColor: ps.accentColor, ...invoiceOptions },
+          printSettings: ps,
+        });
+        return doc.output('blob');
+      },
+      toast,
+    });
   };
 
   const exportEWayBill = () => {
@@ -4036,7 +4139,12 @@ const printInvoiceViaIframe = async () => {
                   toast('Cannot cancel: this invoice has payments recorded (₹' + paid.toLocaleString('en-IN') + '). Reverse/unpay receipts first, then cancel.', 'error');
                   return;
                 }
-                const ok = window.confirm('Cancel this invoice? It will be marked Cancelled and kept for GST audit. Invoice number is retained.');
+                const ok = await confirmAction({
+                  title: 'Cancel this invoice?',
+                  message: 'It will be marked Cancelled and kept for GST audit. The invoice number is retained.',
+                  confirmLabel: 'Cancel Invoice',
+                  tone: 'warning',
+                });
                 if (!ok) return;
                 try {
                   const updated = {
@@ -4682,7 +4790,7 @@ const printInvoiceViaIframe = async () => {
           </div>
 
           {/* Client Modal */}
-          <ClientModal show={showClientModal} onClose={() => setShowClientModal(false)} onSave={handleClientModalSave} client={modalClient} isEditing={isEditingClient} defaultCountry={profile?.country} />
+          <ClientModal show={showClientModal} onClose={() => setShowClientModal(false)} onSave={handleClientModalSave} client={modalClient} isEditing={isEditingClient} defaultCountry={profile?.country} existingClients={savedClients} />
 
           {/* Client Details */}
           <div className="glass-panel ig-panel">
@@ -5180,7 +5288,7 @@ const printInvoiceViaIframe = async () => {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.75rem' }}>
               <div className="form-group">
                 <label className="form-label">Invoice Number</label>
-                <input maxLength={16} title="GST allows max 16 characters for tax invoice / credit note"
+                <input maxLength={16}
                   type="text"
                   className="form-input"
                   value={details.invoiceNumber}
@@ -5262,19 +5370,89 @@ const printInvoiceViaIframe = async () => {
                   </div>
                 );
               })()}
-              {(invoiceType === 'credit-note' || String(invoiceType||'').includes('credit')) && (
-                <div className="form-group" style={{ gridColumn: '1 / -1' }}>
-                  <label className="form-label">Original Invoice # (Credit Note)</label>
-                  <input type="text" className="form-input"
-                    value={details.originalInvoiceRef || details.originalInvoiceNumber || ''}
-                    onChange={(e) => setDetails({
-                      ...details,
-                      originalInvoiceRef: e.target.value,
-                      originalInvoiceNumber: e.target.value,
-                    })}
-                    placeholder="e.g. SD/2026-27/001 — required for Credit Note" />
-                </div>
-              )}
+              {(invoiceType === 'credit-note' || invoiceType === 'debit-note' || String(invoiceType || '').includes('credit')) && (() => {
+                const isDebitNote = invoiceType === 'debit-note';
+                const noteLabel = isDebitNote ? 'Debit Note' : 'Credit Note';
+                const currentRef = details.originalInvoiceRef || details.originalInvoiceNumber || '';
+                const matchedParent = findParentInvoiceByRef(currentRef);
+                return (
+                  <div className="form-group" style={{ gridColumn: '1 / -1', background: 'var(--bg-subtle, rgba(15,23,42,0.03))', padding: '0.75rem', borderRadius: 10, border: '1px solid var(--border-light, rgba(148,163,184,0.22))' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.4rem' }}>
+                      <label className="form-label" style={{ margin: 0 }}>
+                        Original Invoice # ({noteLabel}) — auto-fills client, POS & items
+                      </label>
+                      {matchedParent && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ fontSize: '0.72rem', padding: '0.2rem 0.55rem' }}
+                          onClick={() => applyParentInvoiceForNote(matchedParent, { forceItems: true })}
+                          title="Replace current line items with items from the original invoice"
+                        >
+                          Reload Items from {matchedParent.invoiceNumber}
+                        </button>
+                      )}
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.5rem' }}>
+                      <select
+                        className="form-input"
+                        value={matchedParent?.invoiceNumber || ''}
+                        onChange={(e) => {
+                          const picked = findParentInvoiceByRef(e.target.value);
+                          if (picked) {
+                            applyParentInvoiceForNote(picked, { forceItems: false });
+                          }
+                        }}
+                      >
+                        <option value="">-- Select Tax Invoice to Prefill ({linkableParentInvoices.length}) --</option>
+                        {linkableParentInvoices.map((b) => (
+                          <option key={b.id || b.invoiceNumber} value={b.invoiceNumber}>
+                            {b.invoiceNumber} · {b.clientName || b.data?.client?.name || 'Client'} · {formatCurrency(b.totalAmount || b.data?.totals?.total || 0)}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        className="form-input"
+                        list="parent-tax-invoices"
+                        value={currentRef}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const hit = findParentInvoiceByRef(val);
+                          if (hit) {
+                            applyParentInvoiceForNote(hit, { forceItems: false });
+                          } else {
+                            setDetails((prev) => ({
+                              ...prev,
+                              originalInvoiceRef: val,
+                              originalInvoiceNumber: val,
+                              againstInvoice: val,
+                            }));
+                          }
+                        }}
+                        placeholder={`e.g. SD/2026-27/001 — required for ${noteLabel}`}
+                      />
+                    </div>
+                    <datalist id="parent-tax-invoices">
+                      {linkableParentInvoices.map((b) => (
+                        <option key={b.id || b.invoiceNumber} value={b.invoiceNumber}>
+                          {(b.clientName || b.data?.client?.name || '') + ' — ' + formatCurrency(b.totalAmount || 0)}
+                        </option>
+                      ))}
+                    </datalist>
+                    {matchedParent && (
+                      <div style={{ marginTop: '0.35rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                        Linked: <strong>{matchedParent.invoiceNumber}</strong>
+                        {matchedParent.invoiceDate ? ` (${matchedParent.invoiceDate})` : ''}
+                        {' · '}
+                        {matchedParent.clientName || matchedParent.data?.client?.name}
+                        {' · '}
+                        {formatCurrency(matchedParent.totalAmount || matchedParent.data?.totals?.total || 0)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
 
             </div>

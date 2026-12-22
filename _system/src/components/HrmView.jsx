@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { toast } from './Toast';
 import { confirmAction, promptAction } from './ConfirmModal';
 import { INDIAN_STATES, numberToWords } from '../utils';
+import { apiFetch } from '../store';
 
 const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -50,15 +51,40 @@ const emptyEmp = () => ({
 });
 
 async function api(path, opts) {
-  const res = await fetch(`/api${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(opts?.headers || {}) },
-    ...opts,
-  });
-  const text = await res.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-  if (!res.ok) throw new Error((data && data.error) || text || res.statusText);
-  return data;
+  return apiFetch(`/api${path}`, opts);
+}
+
+async function downloadHrmReport(url, fallbackName) {
+  let token = '';
+  try { token = sessionStorage.getItem('sd_session_token') || ''; } catch (_) {}
+  const headers = token ? { Authorization: 'Bearer ' + token, 'X-SD-Session': token } : {};
+  const res = await fetch(url, { credentials: 'same-origin', headers });
+  if (res.status === 401) {
+    try {
+      sessionStorage.removeItem('sd_app_unlocked');
+      sessionStorage.removeItem('sd_session_token');
+      window.dispatchEvent(new CustomEvent('sd-app-lock-required'));
+    } catch (_) {}
+    toast('Session locked — unlock PIN and retry download', 'warning');
+    return;
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    toast(errText || 'Download failed', 'error');
+    return;
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get('content-disposition') || '';
+  const m = disp.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+  const filename = (m && m[1]) || fallbackName || 'hrm-report';
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
 }
 
 export default function HrmView() {
@@ -630,7 +656,7 @@ export default function HrmView() {
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => fillAll('P')}>Fill P</button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => fillAll('A')}>Fill A</button>
             <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={saveAtt}>Save attendance</button>
-            <a className="btn btn-secondary btn-sm" href={`/api/hrm/reports/attendance?month=${month}&year=${year}`} target="_blank" rel="noreferrer">Download attendance CSV</a>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => downloadHrmReport(`/api/hrm/reports/attendance?month=${month}&year=${year}`, `attendance-${year}-${month}.csv`)}>Download attendance CSV</button>
             <span className="text-muted" style={{ fontSize: 12 }}>Codes: P present · A absent · H half · W weekly off · PL paid leave</span>
           </div>
           <div className="glass-panel" style={{ overflow: 'auto', maxHeight: 'calc(100vh - 205px)', minHeight: 'min(520px, calc(100vh - 260px))', borderRadius: 12, width: '100%', maxWidth: '100%' }}>
@@ -693,8 +719,42 @@ export default function HrmView() {
           <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={processPayroll}>Process payroll</button>
             <button type="button" className="btn btn-secondary" onClick={lockPayroll}>Lock month</button>
-            <a className="btn btn-secondary" href={`/api/hrm/reports/wages?month=${month}&year=${year}`} target="_blank" rel="noreferrer">Wages register CSV</a>
+            <button type="button" className="btn btn-secondary" onClick={() => downloadHrmReport(`/api/hrm/reports/wages?month=${month}&year=${year}`, `wages-${year}-${month}.csv`)}>Wages register CSV</button>
+            <button type="button" className="btn btn-secondary" onClick={() => {
+              const pRows = payroll?.rows || [];
+              if (!pRows.length) { toast('Process payroll first', 'warning'); return; }
+              const empMap = Object.fromEntries((employees || []).map(e => [String(e.id), e]));
+              const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+              const hdr = ['Beneficiary Name', 'Employee Code', 'Bank Name', 'Account Number', 'IFSC Code', 'Amount (INR)', 'Mode', 'Narration'];
+              const lines = [hdr.map(esc).join(',')];
+              let missingBank = 0;
+              pRows.forEach(r => {
+                const emp = empMap[String(r.empId)] || {};
+                const acc = String(emp.accountNumber || '').trim();
+                const ifsc = String(emp.ifsc || '').trim();
+                if (!acc || !ifsc) missingBank++;
+                lines.push([
+                  emp.name || r.name || '',
+                  r.employeeCode || emp.employeeCode || '',
+                  emp.bankName || '',
+                  acc ? "'" + acc : '',
+                  ifsc.toUpperCase(),
+                  Number(r.netSalary || 0).toFixed(2),
+                  'NEFT',
+                  `Salary ${MONTH_NAMES[month - 1]} ${year} - ${r.employeeCode || emp.name || ''}`,
+                ].map(esc).join(','));
+              });
+              const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+              const u = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = u;
+              a.download = `salary-neft-${year}-${String(month).padStart(2, '0')}.csv`;
+              document.body.appendChild(a); a.click(); a.remove();
+              setTimeout(() => URL.revokeObjectURL(u), 3000);
+              toast(missingBank ? `Exported NEFT CSV (${missingBank} employee(s) missing bank/IFSC)` : 'Exported bank NEFT payout CSV', missingBank ? 'warning' : 'success');
+            }}>Bank NEFT CSV</button>
             {payroll?.locked && <span style={{ color: '#dc2626', fontWeight: 600, alignSelf: 'center' }}>LOCKED</span>}
+            {payroll?.glJournalId && <span style={{ color: '#059669', fontSize: 12, fontWeight: 600, alignSelf: 'center' }}>· GL Posted ✓</span>}
             <span style={{ width: 1, height: 24, background: 'var(--border, #e2e8f0)', margin: '0 4px' }} />
             <select id="sd-payslip-emp" className="form-input" style={{ maxWidth: 240, height: 36 }}>
               <option value="">Payslip — select employee…</option>
@@ -717,7 +777,7 @@ export default function HrmView() {
                 <tr>
                   <th>Code</th><th>Name</th><th className="text-end">Days</th>
                   <th className="text-end">Gross</th><th className="text-end">PF EE</th>
-                  <th className="text-end">ESI EE</th><th className="text-end">OT</th><th className="text-end">Net</th>
+                  <th className="text-end">ESI EE</th><th className="text-end">OT</th><th className="text-end">Net</th><th></th>
                 </tr>
               </thead>
               <tbody>
@@ -731,10 +791,16 @@ export default function HrmView() {
                     <td className="text-end">{Number(r.esiEE || 0).toLocaleString('en-IN')}</td>
                     <td className="text-end">{Number(r.otPay || 0).toLocaleString('en-IN')}</td>
                     <td className="text-end" style={{ fontWeight: 600 }}>{Number(r.netSalary || 0).toLocaleString('en-IN')}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+                        const emp = (employees || []).find(e => String(e.id) === String(r.empId));
+                        if (emp) generatePayslip(emp, r);
+                      }}>Payslip</button>
+                    </td>
                   </tr>
                 ))}
                 {!payroll?.rows?.length && (
-                  <tr><td colSpan={8} className="text-muted">No payroll — save attendance then Process</td></tr>
+                  <tr><td colSpan={9} className="text-muted">No payroll — save attendance then Process</td></tr>
                 )}
               </tbody>
             </table>
@@ -798,9 +864,9 @@ export default function HrmView() {
                 Text file for the EPFO portal (UAN-wise PF / EPS / EDLI). Use establishment code from HR Settings.
               </p>
               {hrmPipeline.canEcr ? (
-                <a className="btn btn-primary" href={`/api/hrm/reports/ecr?month=${month}&year=${year}`} target="_blank" rel="noreferrer">
+                <button type="button" className="btn btn-primary" onClick={() => downloadHrmReport(`/api/hrm/reports/ecr?month=${month}&year=${year}`, `epfo-ecr-${year}-${month}.txt`)}>
                   Download EPFO ECR (.txt)
-                </a>
+                </button>
               ) : (
                 <button type="button" className="btn btn-secondary" disabled title={hrmPipeline.reasonsEcr.join('; ')}>Download EPFO ECR (.txt)</button>
               )}
@@ -814,9 +880,9 @@ export default function HrmView() {
                 CSV of IP-wise ESI for eligible employees (gross within ESI ceiling). Employer code from HR Settings.
               </p>
               {hrmPipeline.canEsic ? (
-                <a className="btn btn-secondary" href={`/api/hrm/reports/esic?month=${month}&year=${year}`} target="_blank" rel="noreferrer">
+                <button type="button" className="btn btn-secondary" onClick={() => downloadHrmReport(`/api/hrm/reports/esic?month=${month}&year=${year}`, `esic-${year}-${month}.csv`)}>
                   Download ESIC CSV
-                </a>
+                </button>
               ) : (
                 <button type="button" className="btn btn-secondary" disabled title={hrmPipeline.reasonsEsic.join('; ')}>Download ESIC CSV</button>
               )}
@@ -833,18 +899,18 @@ export default function HrmView() {
               <p className="text-muted" style={{ fontSize: 12, margin: '0 0 12px', lineHeight: 1.4 }}>
                 Day-wise attendance (P / A / H / W / PL) for the selected month. Current download is CSV; the attached statutory workbook requires a formatted XLSX export route.
               </p>
-              <a className="btn btn-secondary" href={`/api/hrm/reports/attendance?month=${month}&year=${year}`} target="_blank" rel="noreferrer">
+              <button type="button" className="btn btn-secondary" onClick={() => downloadHrmReport(`/api/hrm/reports/attendance?month=${month}&year=${year}`, `attendance-${year}-${month}.csv`)}>
                 Download attendance register CSV
-              </a>
+              </button>
             </div>
             <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 14, background: 'var(--surface, #fff)' }}>
               <div style={{ fontWeight: 700, fontSize: '0.9rem', marginBottom: 6 }}>Wages register</div>
               <p className="text-muted" style={{ fontSize: 12, margin: '0 0 12px', lineHeight: 1.4 }}>
                 Earnings, deductions and net pay from processed payroll. Current download is CSV; Form XVII layout needs a formatted XLSX export route.
               </p>
-              <a className="btn btn-secondary" href={`/api/hrm/reports/wages?month=${month}&year=${year}`} target="_blank" rel="noreferrer">
+              <button type="button" className="btn btn-secondary" onClick={() => downloadHrmReport(`/api/hrm/reports/wages?month=${month}&year=${year}`, `wages-${year}-${month}.csv`)}>
                 Download wages register CSV
-              </a>
+              </button>
             </div>
             <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 14, background: 'var(--surface, #fff)', gridColumn: '1 / -1' }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', marginBottom: 12, justifyContent: 'space-between' }}>
@@ -876,7 +942,7 @@ export default function HrmView() {
                   <div key={r.path} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
                     <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>{r.title}</div>
                     <p className="text-muted" style={{ fontSize: 11, margin: '0 0 10px' }}>{r.tip}</p>
-                    <a className="btn btn-secondary btn-sm" href={statUrl(r.path)} target="_blank" rel="noreferrer">Download Excel</a>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => downloadHrmReport(statUrl(r.path), `${r.path}-${year}-${month}.xls`)}>Download Excel</button>
                   </div>
                 ))}
               </div>

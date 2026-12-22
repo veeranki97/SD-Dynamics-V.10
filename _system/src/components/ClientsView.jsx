@@ -5,7 +5,7 @@ import HelpButton from './HelpButton';
 import { getAllClients, getAllBills, deleteClient, saveClient, deleteBill, saveBill, getProfile } from '../store';
 import { formatCurrency, INVOICE_TYPES } from '../utils';
 import { getPrintSettings, resolveSignatureImage, resolveStampImage, fitPdfImage } from '../utils/printSettings';
-import { openWhatsAppShare } from '../utils/share';
+import { sharePdfOnWhatsApp, buildBillPdfBlob } from '../utils/whatsappPdfShare';
 import { confirmAction } from './ConfirmModal';
 import { toast } from './Toast';
 import { downloadCsv } from '../utils/exportData';
@@ -646,9 +646,44 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
     ...bills.map(b => b.clientName).filter(Boolean)
   ])];
 
-  const filteredClients = search.trim()
-    ? allClientNames.filter(name => name.toLowerCase().includes(search.toLowerCase()))
-    : allClientNames;
+  const clientByName = useMemo(() => {
+    const map = new Map();
+    for (const c of (clients || [])) {
+      if (c?.name) map.set(c.name.toLowerCase(), c);
+    }
+    return map;
+  }, [clients]);
+
+  const filteredClients = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return allClientNames;
+    return allClientNames.filter(name => {
+      if (String(name || '').toLowerCase().includes(q)) return true;
+      const saved = clientByName.get(String(name || '').toLowerCase());
+      if (saved) {
+        const haystack = [
+          saved.gstin,
+          saved.pan,
+          saved.partyCode,
+          saved.clientCode,
+          saved.city,
+          saved.state,
+          saved.phone,
+          saved.mobile,
+          saved.email,
+          saved.address,
+          ...(Array.isArray(saved.sites) ? saved.sites.flatMap(s => [s?.name, s?.gstin, s?.address]) : []),
+        ].filter(Boolean).join(' ').toLowerCase();
+        if (haystack.includes(q)) return true;
+      }
+      // Also match GSTIN / phone stored on bills (for unsaved clients)
+      const cBills = billsByClient.get(String(name || '').toLowerCase()) || [];
+      return cBills.some(b =>
+        String(b.clientGstin || b.data?.client?.gstin || '').toLowerCase().includes(q)
+        || String(b.clientPhone || b.data?.client?.phone || '').toLowerCase().includes(q)
+      );
+    });
+  }, [search, allClientNames, clientByName, billsByClient]);
 
   // Sort by outstanding amount
   const sortedClients = [...filteredClients].sort((a, b) => {
@@ -729,6 +764,12 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
       if (lines.length < 2) { toast('CSV file is empty or has no data rows', 'warning'); return; }
       const headers = lines[0].split(',').map(h => h.trim().toLowerCase().replace(/['"]/g, ''));
       let imported = 0;
+      let skippedDuplicates = 0;
+      const seenGstins = new Set(
+        (clients || [])
+          .map(c => String(c.gstin || '').trim().toUpperCase())
+          .filter(Boolean)
+      );
       for (let i = 1; i < lines.length; i++) {
         const values = parseCSVLine(lines[i]);
         if (values.length === 0) continue;
@@ -736,17 +777,32 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
         headers.forEach((h, idx) => { row[h] = (values[idx] || '').trim(); });
         const name = row.name || row.client || row['client name'] || '';
         if (!name) continue;
-        await saveClient({
-          name,
-          address: row.address || '',
-          state: row.state || '',
-          gstin: row.gstin || '',
-          email: row.email || '',
-          phone: row.phone || '',
-        });
-        imported++;
+        const gstin = String(row.gstin || '').trim().toUpperCase();
+        if (gstin && seenGstins.has(gstin)) {
+          skippedDuplicates++;
+          continue;
+        }
+        try {
+          await saveClient({
+            name,
+            address: row.address || '',
+            state: row.state || '',
+            gstin,
+            email: row.email || '',
+            phone: row.phone || '',
+          });
+          if (gstin) seenGstins.add(gstin);
+          imported++;
+        } catch (err) {
+          if (err?.status === 409 || err?.body?.code === 'DUPLICATE_GSTIN') {
+            skippedDuplicates++;
+          } else {
+            throw err;
+          }
+        }
       }
-      toast(`Imported ${imported} client${imported !== 1 ? 's' : ''}`, 'success');
+      const skipMsg = skippedDuplicates ? ` (${skippedDuplicates} duplicate GSTIN skipped)` : '';
+      toast(`Imported ${imported} client${imported !== 1 ? 's' : ''}${skipMsg}`, skippedDuplicates && !imported ? 'warning' : 'success');
       loadData();
     } catch {
       toast('Failed to parse CSV file', 'error');
@@ -788,14 +844,21 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
       toast(editingClientId ? 'Client updated' : ('Client added' + (data.partyCode ? ' · ' + data.partyCode : '')), 'success');
       closeForm();
       loadData();
-    } catch {
-      toast('Failed to save client', 'error');
+    } catch (err) {
+      toast(err?.message || 'Failed to save client', 'error');
     }
   };
 
-  const shareWhatsApp = (bill) => {
+  const shareWhatsApp = async (bill) => {
     const msg = `*Invoice ${bill.invoiceNumber}*\nAmount: ${formatCurrency(bill.totalAmount)}\nDate: ${new Date(bill.invoiceDate).toLocaleDateString('en-IN')}\nStatus: ${(bill.status || 'unpaid').toUpperCase()}`;
-    openWhatsAppShare(bill.clientPhone, msg);
+    await sharePdfOnWhatsApp({
+      phone: bill.clientPhone || bill.data?.client?.phone || '',
+      message: msg,
+      title: `Invoice ${bill.invoiceNumber}`,
+      filename: `${bill.invoiceNumber || 'Invoice'}.pdf`,
+      getPdfBlob: () => buildBillPdfBlob(bill, profile),
+      toast,
+    });
   };
 
   const shareEmail = async (bill) => {
@@ -855,7 +918,7 @@ Regards`;
       </div>
 
       {/* Add/Edit Client Modal */}
-      <ClientModal show={showForm} onClose={closeForm} onSave={handleModalSave} client={modalClient} isEditing={!!editingClientId} defaultCountry={profileCountry} lockedFields={!!modalClient?._locked} />
+      <ClientModal show={showForm} onClose={closeForm} onSave={handleModalSave} client={modalClient} isEditing={!!editingClientId} defaultCountry={profileCountry} lockedFields={!!modalClient?._locked} existingClients={clients} />
 
       {/* Dense sticky search — no extra nested glass padding */}
       <div className="list-module-toolbar glass-panel clients-search-sticky" style={{

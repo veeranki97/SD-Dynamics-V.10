@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { X } from 'lucide-react';
 import { getCountryConfig, isValidIndianGSTIN, getStateCode, getStatesForCountry, validateTaxId, detectCountryFromBrowser, getCountriesForRegion, PAPER_SIZES } from '../utils';
 import { getRegionMode } from '../store';
+import { toast } from './Toast';
 
 /** Site line: "Name" or "Name | GSTIN" or "Name | GSTIN | address" */
 function parseSiteLine(line) {
@@ -34,11 +35,11 @@ function normalizeSites(arr) {
   })).filter(s => s && s.name);
 }
 
-export default function ClientModal({ lockedFields = false, show, onClose, onSave, client, isEditing, defaultCountry }) {
+export default function ClientModal({ lockedFields = false, show, onClose, onSave, client, isEditing, defaultCountry, existingClients = [] }) {
   // Country defaults: explicit prop (active business profile) → browser locale → 'India'.
   const fallbackCountry = defaultCountry || detectCountryFromBrowser();
   const emptyForm = {
-    name: '', address: '', city: '', pin: '', state: '', gstin: '', email: '', phone: '', sites: [{ name: 'Main Site', gstin: '', address: '' }], site: 'Main Site', serviceType: '', creditLimit: '', paymentTerms: 'Net 30', tdsSection: '194C', pan: '', msme: '',
+    name: '', parentGroup: '', address: '', city: '', pin: '', state: '', gstin: '', email: '', phone: '', sites: [{ name: 'Main Site', gstin: '', address: '' }], site: 'Main Site', serviceType: '', creditLimit: '', paymentTerms: 'Net 30', tdsSection: '194C', pan: '', msme: '',
     country: fallbackCountry, isSEZ: false,
     preferredPaperSize: '',
     preferredCurrency: '',
@@ -50,7 +51,7 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
   useEffect(() => {
     if (show && client) {
       setForm({
-        name: client.name || '', address: client.address || '', city: client.city || '',
+        name: client.name || '', parentGroup: client.parentGroup || '', address: client.address || '', city: client.city || '',
         pin: client.pin || '', state: client.state || '', gstin: client.gstin || '', sites: normalizeSites(client.sites || (client.site ? [client.site] : ['Main Site'])), site: client.site || (normalizeSites(client.sites || [])[0]?.name) || 'Main Site', serviceType: client.serviceType || '', creditLimit: client.creditLimit || '', paymentTerms: client.paymentTerms || 'Net 30', tdsSection: client.tdsSection || '194C', pan: client.pan || '', msme: client.msme || '',
         email: client.email || '', phone: client.phone || '', country: client.country || fallbackCountry,
         isSEZ: !!client.isSEZ,
@@ -70,6 +71,16 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
   const cc = getCountryConfig(form.country);
   const stateOptions = getStatesForCountry(form.country);
 
+  const normalizedFormGstin = String(form.gstin || '').trim().toUpperCase();
+  const duplicateGstinClient = normalizedFormGstin
+    ? (existingClients || []).find((c) => {
+        if (!c) return false;
+        if (isEditing && client?.id && String(c.id || '') === String(client.id)) return false;
+        if (c.isVendor || c.type === 'vendor' || c.partyType === 'vendor') return false;
+        return String(c.gstin || '').trim().toUpperCase() === normalizedFormGstin;
+      })
+    : null;
+
   const handleTaxIdBlur = () => {
     const result = validateTaxId(form.country, form.gstin);
     setTaxIdWarning(result.ok ? '' : result.message);
@@ -85,16 +96,30 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
       payload.gstin = client.gstin != null && client.gstin !== '' ? client.gstin : payload.gstin;
       payload.state = client.state != null && client.state !== '' ? client.state : payload.state;
     }
+    const cleanGstin = String(payload.gstin || '').trim().toUpperCase();
+    if (cleanGstin) {
+      payload.gstin = cleanGstin;
+      const dup = (existingClients || []).find((c) => {
+        if (!c) return false;
+        if (isEditing && client?.id && String(c.id || '') === String(client.id)) return false;
+        if (c.isVendor || c.type === 'vendor' || c.partyType === 'vendor') return false;
+        return String(c.gstin || '').trim().toUpperCase() === cleanGstin;
+      });
+      if (dup) {
+        toast(`Client with GSTIN ${cleanGstin} already exists (${dup.name || 'existing client'}). Duplicate GSTIN is not allowed.`, 'error', 5500);
+        return;
+      }
+    }
     if ((payload.country === 'India' || !payload.country) && payload.gstin && String(payload.gstin).trim()) {
       const v = isValidIndianGSTIN(payload.gstin);
       if (!v.valid) {
-        alert(v.message || 'Invalid GSTIN');
+        toast(v.message || 'Invalid GSTIN', 'error', 4500);
         return;
       }
       const codeFromGstin = String(payload.gstin).trim().toUpperCase().slice(0, 2);
       const codeFromState = getStateCode(payload.state);
       if (codeFromState && codeFromGstin && String(codeFromState).padStart(2, '0') !== String(codeFromGstin).padStart(2, '0')) {
-        alert(`GSTIN state code ${codeFromGstin} does not match state "${payload.state}" (expected ${codeFromState}).`);
+        toast(`GSTIN state code ${codeFromGstin} does not match state "${payload.state}" (expected ${codeFromState}).`, 'error', 5500);
         return;
       }
     }
@@ -126,7 +151,12 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
           <div className="form-group" style={cell}>
             <label className="form-label">Client / Business Name *</label>
             <input type="text" className="form-input" value={form.name} readOnly={!!lockedFields} disabled={!!lockedFields}
-              onChange={e => setForm(prev => ({ ...prev, name: e.target.value }))} placeholder="e.g. Acme Corp" />
+              onChange={e => setForm(prev => ({ ...prev, name: e.target.value }))} placeholder="e.g. Adani Power Ltd — AP" />
+            <div style={{ marginTop: '0.5rem' }}>
+              <label className="form-label" style={{ fontSize: '0.75rem' }}>Parent Group (optional — roll up multiple state GSTINs)</label>
+              <input type="text" className="form-input" value={form.parentGroup || ''}
+                onChange={e => setForm(prev => ({ ...prev, parentGroup: e.target.value }))} placeholder="e.g. Adani Group" />
+            </div>
           </div>
           <div className="form-group" style={cell}>
             <label className="form-label">Sites (one per line; optional GSTIN after | )</label>
@@ -198,7 +228,7 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
           <div className="form-group" style={cell}>
             <label className="form-label">{cc.taxIdLabel}</label>
             <input type="text" className="form-input"
-              style={taxIdWarning ? { borderColor: '#f59e0b' } : undefined}
+              style={duplicateGstinClient ? { borderColor: '#dc2626' } : (taxIdWarning ? { borderColor: '#f59e0b' } : undefined)}
               value={form.gstin} disabled={!!lockedFields} readOnly={!!lockedFields}
               onChange={e => {
                 const g = e.target.value.toUpperCase();
@@ -218,7 +248,12 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
               }}
               onBlur={handleTaxIdBlur}
               placeholder={cc.taxIdPlaceholder} maxLength={20} />
-            {taxIdWarning && <small style={{ color: '#d97706', fontSize: '0.7rem', display: 'block', marginTop: '0.2rem' }}>⚠ {taxIdWarning}</small>}
+            {duplicateGstinClient && (
+              <small style={{ color: '#dc2626', fontSize: '0.72rem', fontWeight: 600, display: 'block', marginTop: '0.2rem' }}>
+                ⛔ Client already exists with this GSTIN: {duplicateGstinClient.name}
+              </small>
+            )}
+            {!duplicateGstinClient && taxIdWarning && <small style={{ color: '#d97706', fontSize: '0.7rem', display: 'block', marginTop: '0.2rem' }}>⚠ {taxIdWarning}</small>}
           </div>
           <div className="form-group" style={cell}>
             <label className="form-label">Credit Limit (₹)</label>
@@ -338,7 +373,7 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
 
         <div className="flex gap-2 justify-end mt-4">
           <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
-          <button type="button" className="btn btn-primary" onClick={handleSave}>{isEditing ? 'Update Client' : 'Save Client'}</button>
+          <button type="button" className="btn btn-primary" onClick={handleSave} disabled={!!duplicateGstinClient}>{isEditing ? 'Update Client' : 'Save Client'}</button>
         </div>
       </div>
     </div>

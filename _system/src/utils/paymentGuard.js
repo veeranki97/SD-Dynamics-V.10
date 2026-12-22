@@ -12,11 +12,14 @@ export function invoiceOutstanding(bill, opts = {}) {
   const total = money2(bill.totalAmount ?? bill.data?.totals?.grandTotal ?? bill.data?.totals?.total);
   let paid = money2(bill.paidAmount);
   if (Array.isArray(bill.payments) && bill.payments.length) {
-    const sum = bill.payments.reduce((s, p) => s + money2(p.amount), 0);
-    if (sum > paid) paid = money2(sum);
+    const sum = bill.payments.reduce((s, p) => {
+      if (!p || p.reversed || p.status === 'reversed') return s;
+      return s + money2(p.amount);
+    }, 0);
+    if (sum > paid || bill.payments.some(p => p && (p.reversed || p.status === 'reversed'))) paid = money2(sum);
   }
   if (opts.excludePaymentId && Array.isArray(bill.payments)) {
-    const excl = bill.payments.find(p => p.id === opts.excludePaymentId);
+    const excl = bill.payments.find(p => p && p.id === opts.excludePaymentId && !p.reversed && p.status !== 'reversed');
     if (excl) paid = money2(paid - money2(excl.amount));
   }
   return money2(Math.max(0, total - paid));

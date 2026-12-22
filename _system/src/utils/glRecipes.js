@@ -128,7 +128,15 @@ export function linesCreditNote(bill, meta) {
 
 /** Customer receipt / invoice payment: Dr Bank|Cash · Cr Debtors (no second bank on advance-apply) */
 export function linesReceipt(payment, meta) {
-  if (payment?.noBank || payment?.settlement === 'advance-apply' || payment?.mode === 'advance-apply') {
+  const rawMode = String(payment?.mode || payment?.paymentMode || '').toLowerCase();
+  if (
+    payment?.noBank ||
+    payment?.settlement === 'advance-apply' ||
+    rawMode === 'advance-apply' ||
+    rawMode === 'adjustment' ||
+    rawMode === 'recon' ||
+    rawMode === 'credit-note'
+  ) {
     return null;
   }
   const amt = n(payment.amount || payment.paidAmount);

@@ -1316,8 +1316,8 @@ export const belongsToProfile = (record, profile) => {
   if (seller.gstin && activeGstin) return seller.gstin === activeGstin;
   // Fall back to the business name when either side has no GSTIN.
   if (seller.name && activeName) return seller.name === activeName;
-  // Not attributable — show it.
-  return true;
+  // Not attributable — show only for primary/legacy company profile.
+  return profile.isPrimaryProfile !== false;
 };
 
 export const getFinancialYearStart = (date = new Date()) => (

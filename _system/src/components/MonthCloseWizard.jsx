@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Lock, CheckCircle2, FileText, Shield } from 'lucide-react';
+import { apiFetch } from '../store';
 import { toast } from './Toast';
 import { confirmAction } from './ConfirmModal';
 import { markBackupDone } from '../utils/backupNag';
@@ -19,11 +20,10 @@ export default function MonthCloseWizard({ compact = false }) {
 
   const load = async () => {
     try {
-      const r = await fetch('/api/period-lock');
-      if (r.ok) {
-        const j = await r.json();
-        setLocked(j.lockedMonths || []);
-      }
+      const j = await apiFetch('/api/period-lock');
+      const list = j?.lockedMonths || [];
+      setLocked(list);
+      try { localStorage.setItem('fgsb_locked_months', JSON.stringify(list)); } catch { /* */ }
     } catch { /* */ }
   };
 
@@ -45,17 +45,13 @@ export default function MonthCloseWizard({ compact = false }) {
     if (!ok) return;
     setBusy(true);
     try {
-      const r = await fetch('/api/period-lock', {
+      const j = await apiFetch('/api/period-lock', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ month, action: 'lock' }),
       });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) {
-        toast(j.error || 'Could not lock month', 'error');
-        return;
-      }
-      setLocked(j.lockedMonths || [...locked, month]);
+      const list = j?.lockedMonths || [...locked, month];
+      setLocked(list);
+      try { localStorage.setItem('fgsb_locked_months', JSON.stringify(list)); } catch { /* */ }
       try { markBackupDone(); } catch { /* */ }
       toast(`Month ${month} locked. Take a backup from Settings if you have not already.`, 'success');
     } catch (e) {
@@ -74,17 +70,13 @@ export default function MonthCloseWizard({ compact = false }) {
     if (!ok) return;
     setBusy(true);
     try {
-      const r = await fetch('/api/period-lock', {
+      const j = await apiFetch('/api/period-lock', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ month, action: 'unlock' }),
       });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) {
-        toast(j.error || 'Unlock failed', 'error');
-        return;
-      }
-      setLocked(j.lockedMonths || locked.filter(m => m !== month));
+      const list = j?.lockedMonths || locked.filter(m => m !== month);
+      setLocked(list);
+      try { localStorage.setItem('fgsb_locked_months', JSON.stringify(list)); } catch { /* */ }
       toast(`Month ${month} unlocked`, 'success');
     } catch (e) {
       toast(e.message || 'Unlock failed', 'error');

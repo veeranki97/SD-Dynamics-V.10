@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Activity, RefreshCw, Server, Database } from 'lucide-react';
 import { toast } from './Toast';
+import { confirmAction } from './ConfirmModal';
 
 export default function SystemHealthView() {
   const [data, setData] = useState(null);
@@ -32,17 +33,22 @@ export default function SystemHealthView() {
   };
 
   const reimport = async () => {
-    if (!window.confirm('Re-import all JSON files from data/ into SQLite?\n\nExisting SQLite rows for the same ids will be overwritten. JSON files are not deleted.')) return;
+    const ok = await confirmAction({
+      title: 'Re-import JSON into SQLite?',
+      message: 'Existing SQLite rows for the same IDs will be overwritten. Your JSON files are not deleted.',
+      confirmLabel: 'Re-import',
+      tone: 'warning',
+    });
+    if (!ok) return;
     setReimporting(true);
     try {
       const res = await fetch('/api/sqlite-reimport', { method: 'POST' });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-      toast?.success?.(`SQLite re-import done${body.migrated != null ? ` (${body.migrated} records)` : ''}`)
-        || alert(`Re-import OK${body.migrated != null ? `: ${body.migrated} records` : ''}`);
+      toast.success(`SQLite re-import done${body.migrated != null ? ` (${body.migrated} records)` : ''}`);
       await load();
     } catch (e) {
-      toast?.error?.(e.message) || alert(e.message);
+      toast.error(e.message || 'Re-import failed');
     } finally {
       setReimporting(false);
     }

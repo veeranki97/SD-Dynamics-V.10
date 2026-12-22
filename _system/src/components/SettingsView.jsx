@@ -1,4 +1,6 @@
 import ChartSettingsPanel from './ChartSettingsPanel';
+import AppearancePanel from './AppearancePanel';
+import ActionProgressModal from './ActionProgressModal';
 import EinvoiceSettingsPanel from './EinvoiceSettingsPanel';
 import GlMappingPanel from './GlMappingPanel';
 import { useState, useEffect, useRef } from 'react';
@@ -78,7 +80,7 @@ const SETTINGS_TABS = [
   { id: 'gst', label: 'GST & e-Invoice', sections: ['section-einvoice'] },
   { id: 'print', label: 'Invoice & print', sections: ['section-print', 'section-terms'] },
   { id: 'mail', label: 'Mail & templates', sections: ['section-email-tpl'] },
-  { id: 'charts', label: 'Dashboard charts', sections: ['section-charts'] },
+  { id: 'charts', label: 'Appearance & charts', sections: ['section-appearance', 'section-charts'] },
   { id: 'glmap', label: 'GL mapping', sections: ['section-gl-map'] },
   { id: 'backup', label: 'Backup & trash', sections: ['section-backups', 'section-cloud', 'section-data'] },
   { id: 'security', label: 'Security', sections: ['section-applock', 'section-updates'] },
@@ -125,20 +127,18 @@ function GlEngineToggle() {
   const [on, setOn] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    fetch('/api/meta/useGlEngine').then(r => r.json()).then(d => setOn(!!d.value)).catch(() => {});
+    storeApi.apiFetch('/api/meta/useGlEngine').then(d => setOn(!!d.value)).catch(() => {});
   }, []);
   const save = async (v) => {
     setBusy(true);
     try {
-      const r = await fetch('/api/meta/useGlEngine', {
+      await storeApi.apiFetch('/api/meta/useGlEngine', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ value: !!v }),
       });
-      if (!r.ok) throw new Error('save failed');
       setOn(!!v);
       try { toast(v ? 'GL engine ON' : 'GL engine OFF', 'success'); } catch (_) {}
-    } catch (e) {
+    } catch {
       try { toast('Could not save GL engine setting', 'error'); } catch (_) {}
     }
     setBusy(false);
@@ -162,31 +162,15 @@ function SmtpSettingsPanel() {
   const [configured, setConfigured] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const parseJsonSafe = async (r) => {
-    const ct = (r.headers.get('content-type') || '');
-    const text = await r.text();
-    if (!ct.includes('application/json') && text.trim().startsWith('<')) {
-      throw new Error(
-        'Server returned a web page instead of JSON. Restart node server.js from the _system folder (not only Vite). ' +
-        'If you just added SMTP, copy the latest server.js and restart.'
-      );
-    }
-    try { return text ? JSON.parse(text) : {}; } catch {
-      throw new Error('Invalid server response (not JSON). Is the API server running on this port?');
-    }
-  };
-
   useEffect(() => {
     (async () => {
       try {
         let j = null;
         try {
-          const r = await fetch('/api/mail/settings', { credentials: 'same-origin' });
-          if (r.ok) j = await parseJsonSafe(r);
+          j = await storeApi.apiFetch('/api/mail/settings');
         } catch (_) { /* fall through */ }
         if (!j) {
-          const r2 = await fetch('/api/meta/smtp', { credentials: 'same-origin' });
-          const meta = await parseJsonSafe(r2);
+          const meta = await storeApi.apiFetch('/api/meta/smtp');
           const s = meta?.value || {};
           j = {
             host: s.host || 'smtp.gmail.com',
@@ -226,34 +210,19 @@ function SmtpSettingsPanel() {
 
       let saved = false;
       try {
-        const r = await fetch('/api/mail/settings', {
+        const j = await storeApi.apiFetch('/api/mail/settings', {
           method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-        if (r.ok) {
-          const j = await parseJsonSafe(r);
-          setConfigured(!!j.configured);
-          saved = true;
-        } else if (r.status !== 404) {
-          const j = await parseJsonSafe(r).catch(() => ({}));
-          throw new Error(j.error || `Save failed (${r.status})`);
-        }
+        setConfigured(!!j?.configured);
+        saved = true;
       } catch (e) {
-        if (e.message && e.message.includes('web page')) {
-          // fall through
-        } else if (!String(e.message || '').includes('Save failed')) {
-          /* try meta */
-        } else {
-          throw e;
-        }
+        if (e.status && e.status !== 404) throw e;
       }
 
       let prevPass = '';
       try {
-        const pr = await fetch('/api/meta/smtp', { credentials: 'same-origin' });
-        const pj = await parseJsonSafe(pr);
+        const pj = await storeApi.apiFetch('/api/meta/smtp');
         prevPass = pj?.value?.pass || '';
       } catch (_) {}
 
@@ -265,14 +234,10 @@ function SmtpSettingsPanel() {
         pass: payload.pass && String(payload.pass).length ? payload.pass : prevPass,
         from: payload.from,
       };
-      const r2 = await fetch('/api/meta/smtp', {
+      await storeApi.apiFetch('/api/meta/smtp', {
         method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ value }),
       });
-      const j2 = await parseJsonSafe(r2);
-      if (!r2.ok) throw new Error(j2.error || 'Meta save failed');
       setConfigured(!!(value.user && value.pass));
       toast('SMTP settings saved locally (meta). PIN is a screen lock only — not encryption.', 'success');
       saved = true;
@@ -326,8 +291,7 @@ function AppLockSettingsPanel() {
 
   const refresh = async () => {
     try {
-      const r = await fetch('/api/app-lock/status');
-      const j = await r.json();
+      const j = await storeApi.apiFetch('/api/app-lock/status');
       setStatus(j);
     } catch { /* ignore */ }
   };
@@ -344,17 +308,15 @@ function AppLockSettingsPanel() {
     }
     setBusy(true);
     try {
-      const r = await fetch('/api/app-lock/set', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+      const j = await storeApi.apiFetch('/api/app-lock/set', {
+        method: 'POST',
         body: JSON.stringify({ pin, currentPin: status.configured ? currentPin : undefined, autoLockEnabled: status.autoLockEnabled !== false, autoLockMinutes: status.autoLockMinutes || 15 }),
       });
-      const j = await r.json();
-      if (!r.ok) { toast(j.error || 'Could not set PIN', 'error'); setBusy(false); return; }
       toast('App lock enabled', 'success');
       setPin(''); setPin2(''); setCurrentPin('');
       window.dispatchEvent(new CustomEvent('sd-app-lock-prefs', { detail: { enabled: true, autoLockEnabled: j.autoLockEnabled, autoLockMinutes: j.autoLockMinutes } }));
       await refresh();
-    } catch { toast('Could not set PIN', 'error'); }
+    } catch (e) { toast(e.message || 'Could not set PIN', 'error'); }
     setBusy(false);
   };
 
@@ -362,17 +324,15 @@ function AppLockSettingsPanel() {
     if (!pin) { toast('Enter current PIN to disable', 'warning'); return; }
     setBusy(true);
     try {
-      const r = await fetch('/api/app-lock/disable', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+      await storeApi.apiFetch('/api/app-lock/disable', {
+        method: 'POST',
         body: JSON.stringify({ pin }),
       });
-      const j = await r.json();
-      if (!r.ok) { toast(j.error || 'Incorrect PIN', 'error'); setBusy(false); return; }
       toast('App lock turned off', 'success');
       setPin(''); setPin2('');
       window.dispatchEvent(new CustomEvent('sd-app-lock-prefs', { detail: { enabled: false } }));
       await refresh();
-    } catch { toast('Could not disable', 'error'); }
+    } catch (e) { toast(e.message || 'Incorrect PIN', 'error'); }
     setBusy(false);
   };
 
@@ -380,8 +340,8 @@ function AppLockSettingsPanel() {
     const next = { ...status, ...patch };
     setStatus(next);
     try {
-      await fetch('/api/app-lock/prefs', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+      await storeApi.apiFetch('/api/app-lock/prefs', {
+        method: 'POST',
         body: JSON.stringify({ autoLockEnabled: next.autoLockEnabled, autoLockMinutes: next.autoLockMinutes }),
       });
       window.dispatchEvent(new CustomEvent('sd-app-lock-prefs', { detail: { autoLockEnabled: next.autoLockEnabled, autoLockMinutes: next.autoLockMinutes } }));
@@ -850,8 +810,7 @@ export default function SettingsView({ onSaved }) {
         toast(result?.ok ? 'Update finished. Reload the page.' : `Update failed — ${result?.error || 'unknown'}`,
           result?.ok ? 'success' : 'error', 10000);
       } else {
-        const res = await fetch('/api/check-update');
-        const data = await res.json();
+        const data = await storeApi.apiFetch('/api/check-update');
         if (data.updateAvailable) {
           toast(`v${data.latest} available — use launcher Update, or extract release ZIP over _system.`, 'info', 10000);
         } else {
@@ -1025,25 +984,41 @@ export default function SettingsView({ onSaved }) {
     })) { await deleteTermsTemplate(id); toast('Deleted', 'success'); loadTemplates(); }
   };
 
+  const findMatchingProfile = (target) => {
+    const tGstin = String(target?.gstin || '').trim().toUpperCase();
+    const tName = String(target?.businessName || '').trim().toLowerCase();
+    if (tGstin) {
+      const byGstin = businessProfiles.find(bp => String(bp.gstin || '').trim().toUpperCase() === tGstin);
+      if (byGstin) return byGstin;
+    }
+    return businessProfiles.find(bp => String(bp.businessName || '').trim().toLowerCase() === tName);
+  };
+
   const handleSaveAsProfile = async () => {
     if (!profile.businessName.trim()) { toast('Business name required', 'warning'); return; }
-    const existing = businessProfiles.find(bp => bp.businessName.trim().toLowerCase() === profile.businessName.trim().toLowerCase());
-    await saveBusinessProfile({ ...profile, id: existing?.id || undefined });
+    const existing = findMatchingProfile(profile);
+    const saved = await saveBusinessProfile({ ...profile, id: existing?.id || ('biz_' + Date.now()) });
+    if (saved?.id) {
+      const next = { ...profile, id: saved.id };
+      setProfile(next);
+      await saveProfile(next);
+      if (onSaved) onSaved(next);
+    }
     toast(existing ? 'Profile updated!' : 'Profile saved!', 'success');
     loadBusinessProfiles();
   };
 
   const handleLoadProfile = async (bp) => {
     if (profile.businessName?.trim()) {
-      const existing = businessProfiles.find(p => p.businessName.trim().toLowerCase() === profile.businessName.trim().toLowerCase());
-      await saveBusinessProfile({ ...profile, id: existing?.id || undefined });
+      const existing = findMatchingProfile(profile);
+      await saveBusinessProfile({ ...profile, id: existing?.id || ('biz_' + Date.now()) });
     }
     const loaded = { ...bp };
-    delete loaded.id;
     setProfile(loaded);
     await saveProfile(loaded);
     markProfileSaved(loaded);
     if (onSaved) onSaved(loaded);
+    loadBusinessProfiles();
     toast(`Switched to ${bp.businessName}`, 'success');
   };
 
@@ -1843,8 +1818,13 @@ export default function SettingsView({ onSaved }) {
         </div>
 
         {/* ── Charts ── */}
-        <div id="section-charts" data-settings-section="section-charts" style={{ order: 4.5, marginBottom: '0.85rem' }}>
-          <ChartSettingsPanel />
+        <div id="section-appearance" data-settings-section="section-appearance" style={{ order: 4.4, marginBottom: '0.85rem' }}>
+          <div className="sd-appearance-grid">
+            <AppearancePanel />
+            <div id="section-charts" data-settings-section="section-charts">
+              <ChartSettingsPanel />
+            </div>
+          </div>
         </div>
 
         {/* ── Modules ── */}
@@ -2137,8 +2117,7 @@ export default function SettingsView({ onSaved }) {
             <button type="button" className="btn btn-secondary btn-sm" disabled={checkingUpdate} onClick={async () => {
               setCheckingUpdate(true);
               try {
-                const res = await fetch('/api/check-update');
-                const data = await res.json();
+                const data = await storeApi.apiFetch('/api/check-update');
                 setUpdateInfo(data);
                 if (data.updateAvailable) toast(`Update available: v${data.latest}`, 'info');
                 else if (data.error) toast('Could not check for updates. Check internet connection.', 'warning');
@@ -2310,8 +2289,7 @@ function EmailTemplatesPanel() {
     let cancelled = false;
     (async () => {
       try {
-        const r = await fetch('/api/meta/email-templates', { credentials: 'same-origin' });
-        const j = await r.json().catch(() => ({}));
+        const j = await storeApi.apiFetch('/api/meta/email-templates');
         let raw = null;
         if (j && j.value != null && typeof j.value === 'object' && !Array.isArray(j.value)) raw = j.value;
         else if (j && (j.invoice || j.wo || j.po)) raw = j;
@@ -2332,14 +2310,10 @@ function EmailTemplatesPanel() {
   const save = async () => {
     try {
       const payload = normalizeTpl(tpl);
-      const r = await fetch('/api/meta/email-templates', {
+      const j = await storeApi.apiFetch('/api/meta/email-templates', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
         body: JSON.stringify({ value: payload }),
       });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || 'Save failed');
       const saved = j.value != null ? j.value : payload;
       setTpl(normalizeTpl(saved));
       setLoadState('loaded');
@@ -2377,8 +2351,7 @@ function AutoBackupPanel() {
   const [cfg, setCfg] = useState({ enabled: false, intervalHours: 24, keepCount: 14, googleDrive: false, lastRunAt: null, lastError: null });
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    fetch('/api/auto-backup/status', { credentials: 'same-origin' })
-      .then((r) => r.json())
+    storeApi.apiFetch('/api/auto-backup/status')
       .then(setCfg)
       .catch(() => {});
   }, []);
@@ -2386,13 +2359,10 @@ function AutoBackupPanel() {
     const next = { ...cfg, ...patch };
     setCfg(next);
     try {
-      const r = await fetch('/api/auto-backup/config', {
+      const j = await storeApi.apiFetch('/api/auto-backup/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
         body: JSON.stringify(next),
       });
-      const j = await r.json();
       if (j.autoBackup) setCfg(j.autoBackup);
       toast('Auto-backup settings saved', 'success');
     } catch (e) {
@@ -2402,11 +2372,10 @@ function AutoBackupPanel() {
   const runNow = async () => {
     setBusy(true);
     try {
-      const r = await fetch('/api/auto-backup/run', { method: 'POST', credentials: 'same-origin' });
-      const j = await r.json();
+      const j = await storeApi.apiFetch('/api/auto-backup/run', { method: 'POST' });
       if (j.ok) toast('Auto backup completed', 'success');
       else toast(j.error || j.reason || 'Backup skipped', 'warning');
-      const st = await fetch('/api/auto-backup/status', { credentials: 'same-origin' }).then((x) => x.json());
+      const st = await storeApi.apiFetch('/api/auto-backup/status');
       setCfg(st);
     } catch (e) {
       toast(e.message || 'Run failed', 'error');
@@ -2480,6 +2449,30 @@ function BackupAndTrashPanel() {
   const [backups, setBackups] = useState([]);
   const [trash, setTrash] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [backupFolder, setBackupFolder] = useState('');
+  const [defaultFolder, setDefaultFolder] = useState('');
+  const [isCustomFolder, setIsCustomFolder] = useState(false);
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [prog, setProg] = useState({ open: false, title: '', message: '', progress: 0, state: 'running' });
+
+  const openActiveBackupFolder = async () => {
+    try {
+      const r = await storeApi.apiFetch('/api/control-panel/open-backups-folder', { method: 'POST', body: '{}' });
+      if (r?.ok) toast.success(`Opened ${r.path || 'backup folder'}`);
+      else toast.error(r?.error || 'Could not open backup folder');
+    } catch (e) {
+      toast.error(e?.message || 'Could not open backup folder');
+    }
+  };
+
+  const loadFolder = async () => {
+    try {
+      const f = await storeApi.apiFetch('/api/backup-folder');
+      setBackupFolder(f.path || '');
+      setDefaultFolder(f.defaultPath || '');
+      setIsCustomFolder(!!f.isCustom);
+    } catch { /* ignore */ }
+  };
 
   const loadAll = async () => {
     setLoading(true);
@@ -2491,7 +2484,40 @@ function BackupAndTrashPanel() {
       setBackups(b);
       setTrash(t);
     } catch { /* ignore */ }
+    loadFolder();
     setLoading(false);
+  };
+
+  const browseFolder = async () => {
+    setFolderBusy(true);
+    try {
+      const r = await storeApi.apiFetch('/api/backup-folder/browse', { method: 'POST', body: '{}' });
+      if (r.cancelled) { setFolderBusy(false); return; }
+      setBackupFolder(r.path || '');
+      setIsCustomFolder(!!r.isCustom);
+      toast.success(`Backup folder set to ${r.path}`);
+      loadAll();
+    } catch (e) {
+      toast.error(e?.message || 'Could not open folder picker');
+    }
+    setFolderBusy(false);
+  };
+
+  const saveFolder = async (nextPath) => {
+    setFolderBusy(true);
+    try {
+      const r = await storeApi.apiFetch('/api/backup-folder', {
+        method: 'POST',
+        body: JSON.stringify({ path: nextPath }),
+      });
+      setBackupFolder(r.path || '');
+      setIsCustomFolder(!!r.isCustom);
+      toast.success(nextPath ? 'Backup folder updated' : 'Reset to default backup folder');
+      loadAll();
+    } catch (e) {
+      toast.error(e?.message || 'Invalid backup folder');
+    }
+    setFolderBusy(false);
   };
 
   useEffect(() => { loadAll(); }, []);
@@ -2504,10 +2530,14 @@ function BackupAndTrashPanel() {
       tone: 'warning',
     })) return;
     try {
+      setProg({ open: true, title: `Restoring backup ${date}…`, message: 'Creating safety snapshot before restoring…', progress: 28, state: 'running' });
       await triggerBackup();
+      setProg({ open: true, title: `Restoring backup ${date}…`, message: 'Applying selected backup snapshot…', progress: 72, state: 'running' });
       await restoreBackup(date);
+      setProg({ open: true, title: 'Backup restored', message: 'Please reload the page to load the restored books.', progress: 100, state: 'done' });
       toast('Backup restored — please reload the page to see the data', 'success');
     } catch (err) {
+      setProg({ open: true, title: 'Restore failed', message: err.message || 'Could not restore backup', progress: 100, state: 'error' });
       toast('Restore failed: ' + err.message, 'error');
     }
   };
@@ -2558,6 +2588,41 @@ function BackupAndTrashPanel() {
     <div style={S.section}>
       <AutoBackupPanel />
 
+      <div style={{ padding: '0.75rem 0.85rem', background: 'var(--bg-secondary)', borderRadius: 10, border: '1px solid var(--border)', marginBottom: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
+          <strong style={{ fontSize: '0.84rem' }}>📁 Backup Folder Location</strong>
+          {isCustomFolder && (
+            <button type="button" className="btn btn-secondary btn-sm" disabled={folderBusy}
+              style={{ fontSize: '0.72rem', padding: '0.2rem 0.55rem' }}
+              onClick={() => saveFolder('')}>
+              Reset Default
+            </button>
+          )}
+        </div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            type="text"
+            className="form-input"
+            style={{ flex: 1, minWidth: 220, fontSize: '0.78rem', fontFamily: 'monospace' }}
+            value={backupFolder}
+            onChange={(e) => setBackupFolder(e.target.value)}
+            placeholder={defaultFolder || 'D:\\SD Dynamics Backups'}
+          />
+          <button type="button" className="btn btn-secondary btn-sm" disabled={folderBusy} onClick={browseFolder}>
+            {folderBusy ? 'Opening…' : 'Browse Folder…'}
+          </button>
+          <button type="button" className="btn btn-primary btn-sm" disabled={folderBusy} onClick={() => saveFolder(backupFolder)}>
+            Save Path
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={folderBusy} onClick={openActiveBackupFolder}>
+            Open Folder
+          </button>
+        </div>
+        <p style={{ ...S.muted, margin: '6px 0 0' }}>
+          Pick any local or cloud-synced folder (e.g. <code>D:\SD Backups</code> or OneDrive/Google Drive folder). Daily auto-backups save here.
+        </p>
+      </div>
+
       <div style={{ ...S.between, marginBottom: 8 }}>
         <div>
           <h3 style={{ ...S.sectionTitle, marginBottom: 2 }}>Backup Management + Trash Bin</h3>
@@ -2567,13 +2632,20 @@ function BackupAndTrashPanel() {
         </div>
         <button className="btn btn-secondary btn-sm"
           onClick={async () => {
-            await triggerBackup();
-            toast('Manual backup triggered', 'success');
-            loadAll();
+            try {
+              setProg({ open: true, title: 'Creating backup…', message: 'Snapshotting SQLite & data files to your backup folder…', progress: 45, state: 'running' });
+              await triggerBackup();
+              setProg({ open: true, title: 'Backup complete', message: `Snapshot saved to ${backupFolder || 'default backups folder'}.`, progress: 100, state: 'done' });
+              toast('Manual backup triggered', 'success');
+              loadAll();
+            } catch (e) {
+              setProg({ open: true, title: 'Backup failed', message: e?.message || 'Could not create backup', progress: 100, state: 'error' });
+            }
           }}>
           <SaveIcon size={13} /> Backup now
         </button>
       </div>
+      <ActionProgressModal {...prog} onClose={() => setProg(p => ({ ...p, open: false }))} />
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10, marginTop: 8 }}>
         <div style={{ padding: '0.65rem', background: 'var(--bg-secondary)', borderRadius: 8 }}>

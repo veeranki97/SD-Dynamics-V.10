@@ -165,10 +165,10 @@ export default function ExpenseTracker() {
     setForm({ ...emptyForm });
     setShowForm(true);
     try {
-      const num = await getNextInvoiceNumber('EXP', { explicitPrefix: true });
-      setForm(prev => ({ ...prev, expenseNumber: num || prev.expenseNumber || '' }));
+      const num = await getNextInvoiceNumber('EXP', { peek: true, explicitPrefix: true });
+      setForm(prev => ({ ...prev, expenseNumber: num || prev.expenseNumber || '', _peekedNo: num || '' }));
     } catch (e) {
-      console.warn('[expense] next EXP number', e);
+      console.warn('[expense] peek EXP number', e);
     }
   };
 
@@ -248,6 +248,15 @@ export default function ExpenseTracker() {
       if (!(expense.workOrderId || expense.againstInvoice || expense.receiptData)) {
         toast('Link a Work Order / Invoice OR attach a receipt image/PDF', 'error');
         return;
+      }
+      if (!editingId && (!voucherNo || voucherNo === form._peekedNo)) {
+        try {
+          const seqNo = await getNextInvoiceNumber('EXP', { explicitPrefix: true });
+          if (seqNo) {
+            expense.expenseNumber = seqNo;
+            expense.voucherNo = seqNo;
+          }
+        } catch (ne) { console.warn('[expense] allocate EXP number', ne); }
       }
       const saved = await saveExpense(expense);
       const expId = (saved && saved.id) || expense.id || editingId;

@@ -91,7 +91,7 @@ export function registerMailRoutes(app, ctx) {
           continue;
         }
         let filename = String(a.filename || 'attachment.pdf').replace(/[/\\]+/g, '-');
-        if (!filename.toLowerCase().endsWith('.pdf')) filename += '.pdf';
+        if (!/\.[a-z0-9]{2,5}$/i.test(filename)) filename += '.pdf';
         attachments.push({
           filename,
           content: b64,

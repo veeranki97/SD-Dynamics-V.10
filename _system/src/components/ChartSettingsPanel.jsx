@@ -41,6 +41,22 @@ const APP_THEMES = {
     light: { primary: '#B91C1C', hover: '#991B1B', light: '#FEF2F2', rgb: '185, 28, 28', darker: '#7F1D1D' },
     dark:  { primary: '#EF4444', hover: '#F87171', light: '#3D1919', rgb: '239, 68, 68', darker: '#B91C1C' },
   },
+  indigo: {
+    light: { primary: '#4338CA', hover: '#3730A3', light: '#EEF2FF', rgb: '67, 56, 202', darker: '#312E81' },
+    dark:  { primary: '#818CF8', hover: '#A5B4FC', light: '#23234A', rgb: '129, 140, 248', darker: '#4338CA' },
+  },
+  emerald: {
+    light: { primary: '#047857', hover: '#065F46', light: '#ECFDF5', rgb: '4, 120, 87', darker: '#064E3B' },
+    dark:  { primary: '#10B981', hover: '#34D399', light: '#12382B', rgb: '16, 185, 129', darker: '#047857' },
+  },
+  violet: {
+    light: { primary: '#7C3AED', hover: '#6D28D9', light: '#F5F3FF', rgb: '124, 58, 237', darker: '#4C1D95' },
+    dark:  { primary: '#A78BFA', hover: '#C4B5FD', light: '#2A1F4A', rgb: '167, 139, 250', darker: '#6D28D9' },
+  },
+  rose: {
+    light: { primary: '#BE123C', hover: '#9F1239', light: '#FFF1F2', rgb: '190, 18, 60', darker: '#881337' },
+    dark:  { primary: '#FB7185', hover: '#FDA4AF', light: '#401824', rgb: '251, 113, 133', darker: '#BE123C' },
+  },
 };
 
 export function applyAppAccentTheme(themeKey) {

@@ -399,8 +399,15 @@ export function createGlEngine(deps) {
         if (headerWo && headerSite && headerCc) break;
       }
     }
+    const existingAll = (deps.listJournals && deps.listJournals()) || [];
+    const hasCollisionOrHistory = reversedIds.length > 0
+      || existingAll.some((j) => j && (j.id === id || j.reversesId === id));
+    let finalId = hasCollisionOrHistory ? (id + '_' + Date.now().toString(36)) : id;
+    if (existingAll.some((j) => j && j.id === finalId)) {
+      finalId = finalId + '_' + Math.random().toString(36).slice(2, 5);
+    }
     const journal = {
-      id: id + (reversedIds.length ? '_' + Date.now().toString(36) : ''),
+      id: finalId,
       date,
       narration: payload.narration || (payload.sourceType + ' ' + payload.sourceId),
       sourceType: payload.sourceType,
@@ -482,13 +489,51 @@ export function activeGlJournals(journals) {
 }
 
 /**
+ * Single authoritative active-books journal filter used across Trial Balance,
+ * Cash Book, General Ledger, and Account Ledger so every report sees identical numbers.
+ * Deduplicates legacy auto-journals whenever GL engine owns the same document.
+ */
+export function effectiveGlJournals(journals) {
+  const list = journals || [];
+  const active = activeGlJournals(list);
+  const engineRefs = new Set();
+  for (const j of list) {
+    if (!j || j.glEngine !== true) continue;
+    for (const k of [j.sourceId, j.refId, j.refLabel, j.againstInvoice, j.invoiceNumber, j.receiptNumber, j.receiptNo]) {
+      const s = String(k || '').trim();
+      if (s) engineRefs.add(s);
+    }
+  }
+  const hasEngine = engineRefs.size > 0 || list.some((j) => j && j.glEngine === true);
+  if (!hasEngine) return active;
+
+  return active.filter((j) => {
+    if (j.glEngine === true) return true;
+    const rt = String(j.refType || j.sourceType || j.type || '').toLowerCase();
+    const isManual = rt === 'manual_journal' || rt === 'opening_balance' || rt === 'period_close' || rt === 'period-close' || rt === 'contra' || (!rt && !/^jnl_(inv|pay|exp|rec|rcp)/i.test(String(j.id || '')));
+    if (isManual) return true;
+    // Drop legacy auto-journals that are already covered by an engine journal
+    const keys = [j.sourceId, j.refId, j.refLabel, j.againstInvoice, j.invoiceNumber, j.receiptNumber, j.receiptNo]
+      .map((x) => String(x || '').trim())
+      .filter(Boolean);
+    if (keys.some((k) => engineRefs.has(k))) return false;
+    // Also drop direct legacy payment-reversal rows when no matching non-engine payment exists
+    if (rt === 'payment-reversal' && j.reversesId == null) {
+      const idMatch = keys.some((k) => engineRefs.has(k));
+      if (idMatch) return false;
+    }
+    return true;
+  });
+}
+
+/**
  * Trial balance from journals (accountId preferred, else name).
  * Returns rows: { accountId, account, debit, credit }
  */
 export function trialBalanceFromJournals(journals, untilDate) {
   const map = Object.create(null);
   const until = untilDate ? String(untilDate).slice(0, 10) : null;
-  for (const j of activeGlJournals(journals)) {
+  for (const j of effectiveGlJournals(journals)) {
     if (until && j.date && String(j.date).slice(0, 10) > until) continue;
     for (const e of j.entries || []) {
       const key = e.accountId || e.account || 'UNKNOWN';

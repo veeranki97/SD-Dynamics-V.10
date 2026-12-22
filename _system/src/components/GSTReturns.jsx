@@ -1,9 +1,10 @@
 import GstFilingAssistPanel from './GstFilingAssistPanel';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { FileText, Download, Upload, ExternalLink, CheckCircle, ChevronDown, ChevronRight, AlertTriangle, BookOpen, BarChart3 } from 'lucide-react';
-import { getAllBills, getAllExpenses, getAllPurchases, getProfile } from '../store';
+import { getAllBills, getAllExpenses, getAllPurchases, savePurchase, getProfile } from '../store';
 import { parseGstr2bCsv, csvRowsTo2bData } from '../utils/gstr2bCsv';
-import { formatCurrency, INVOICE_TYPES, calculateLineItemTax, getStateCode, formatDateGST, getFilingPeriod, getUnitUQC, getFYOptions, belongsToProfile, toCsvLine, splitIntraStateTax, isValidGstDocumentNumber, GST_DOC_NUMBER } from '../utils';
+import { parseGstPortalSpreadsheet } from '../utils/excelImport';
+import { formatCurrency, INVOICE_TYPES, calculateLineItemTax, getStateCode, formatDateGST, getUnitUQC, getFYOptions, belongsToProfile, toCsvLine, splitIntraStateTax, isValidGstDocumentNumber, GST_DOC_NUMBER } from '../utils';
 import { toast } from './Toast';
 import HelpButton from './HelpButton';
 import PageHeader from './PageHeader';
@@ -549,19 +550,18 @@ export default function GSTReturns() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const text = await file.text();
       const name = String(file.name || '').toLowerCase();
-      const looksCsv = name.endsWith('.csv') || (!text.trim().startsWith('{') && text.includes(','));
-      if (looksCsv) {
-        const rows = parseGstr2bCsv(text);
+      if (/\.(xlsx|xls|csv)$/i.test(name)) {
+        const rows = await parseGstPortalSpreadsheet(file);
         if (!rows.length) {
-          toast('No rows found in CSV. Need GSTIN and Invoice columns.', 'error');
+          toast('No invoice rows found in spreadsheet. Check portal GSTR-2B/2A/IMS export format.', 'error');
           return;
         }
         const root = csvRowsTo2bData(rows);
         setGstr2bData(root);
-        toast('Imported GSTR-2B CSV — ' + rows.length + ' invoice row(s), ' + (root.b2b || []).length + ' supplier(s)', 'success');
+        toast(`Imported ${file.name} — ${rows.length} invoice row(s), ${(root.b2b || []).length} supplier(s)`, 'success');
       } else {
+        const text = await file.text();
         const json = JSON.parse(text);
         const root = json?.data || json;
         if (!root?.docdata && !root?.b2b) {
@@ -574,7 +574,7 @@ export default function GSTReturns() {
       }
     } catch (err) {
       console.error(err);
-      toast('Failed to parse GSTR-2B file (JSON or CSV)', 'error');
+      toast('Failed to parse GSTR-2B file (JSON, CSV, XLS, or XLSX)', 'error');
     }
     if (gstr2bInputRef.current) gstr2bInputRef.current.value = '';
   };
@@ -587,59 +587,15 @@ export default function GSTReturns() {
   const cleanInv = (inv) => String(inv || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().trim();
 
   const parseGSTR2ACSV = (text) => {
-    const lines = text.trim().split(/\r?\n/).filter(l => l.trim());
-    if (lines.length < 2) return [];
-    // Simple CSV split respecting quotes
-    const splitCsv = (line) => {
-      const cols = [];
-      let cur = '', inQ = false;
-      for (let i = 0; i < line.length; i++) {
-        const c = line[i];
-        if (c === '"') { inQ = !inQ; continue; }
-        if (c === ',' && !inQ) { cols.push(cur.trim()); cur = ''; continue; }
-        cur += c;
-      }
-      cols.push(cur.trim());
-      return cols;
-    };
-    const headers = splitCsv(lines[0]).map(h => h.replace(/"/g, '').toLowerCase());
-    const findCol = (...names) => {
-      for (const n of names) {
-        const i = headers.findIndex(h => h.includes(n));
-        if (i >= 0) return i;
-      }
-      return -1;
-    };
-    const iGstin = findCol('gstin', 'ctin');
-    const iName = findCol('trade name', 'legal name', 'supplier', 'name');
-    const iInv = findCol('invoice number', 'invoice no', 'inum', 'inv');
-    const iDate = findCol('invoice date', 'idt', 'date');
-    const iTaxable = findCol('taxable', 'txval', 'taxable value');
-    const iIgst = findCol('igst');
-    const iCgst = findCol('cgst');
-    const iSgst = findCol('sgst');
-    const iTax = findCol('total tax', 'tax amount', 'itc');
-    const rows = [];
-    for (let i = 1; i < lines.length; i++) {
-      const cols = splitCsv(lines[i]);
-      const gstin = (iGstin >= 0 ? cols[iGstin] : '').toUpperCase().trim();
-      const invNo = iInv >= 0 ? cols[iInv] : '';
-      if (!gstin && !invNo) continue;
-      const igst = parseFloat(String(iIgst >= 0 ? cols[iIgst] : 0).replace(/,/g, '')) || 0;
-      const cgst = parseFloat(String(iCgst >= 0 ? cols[iCgst] : 0).replace(/,/g, '')) || 0;
-      const sgst = parseFloat(String(iSgst >= 0 ? cols[iSgst] : 0).replace(/,/g, '')) || 0;
-      let tax = parseFloat(String(iTax >= 0 ? cols[iTax] : 0).replace(/,/g, '')) || 0;
-      if (!tax) tax = igst + cgst + sgst;
-      rows.push({
-        gstin,
-        name: iName >= 0 ? cols[iName] : '',
-        invNo,
-        date: iDate >= 0 ? cols[iDate] : '',
-        taxable: parseFloat(String(iTaxable >= 0 ? cols[iTaxable] : 0).replace(/,/g, '')) || 0,
-        tax,
-      });
-    }
-    return rows;
+    const parsed = parseGstr2bCsv(text);
+    return parsed.map(r => ({
+      gstin: r.gstin,
+      name: r.name,
+      invNo: r.invNo,
+      date: r.date,
+      taxable: r.taxable,
+      tax: Math.round(((r.igst || 0) + (r.cgst || 0) + (r.sgst || 0) + (r.cess || 0)) * 100) / 100,
+    }));
   };
 
   const build2AReconciliation = (portalRows, bookPurchases) => {
@@ -690,19 +646,66 @@ export default function GSTReturns() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const text = await file.text();
-      const rows = parseGSTR2ACSV(text);
+      const rows = await parseGstPortalSpreadsheet(file);
       if (!rows.length) {
-        toast('No invoice rows found in CSV. Check portal GSTR-2A export format.', 'error');
+        toast('No invoice rows found. Upload portal GSTR-2A (.xlsx/.xls/.csv) or IMS B2B CSV.', 'error');
         return;
       }
       setGstr2aRows(rows);
-      toast(`Imported ${rows.length} GSTR-2A row(s)`, 'success');
+      const cnCount = rows.filter(r => r.isCreditNote).length;
+      toast(`Imported ${rows.length} row(s) from ${file.name}${cnCount ? ` (incl. ${cnCount} credit note)` : ''}`, 'success');
     } catch (err) {
       console.error(err);
-      toast('Failed to parse GSTR-2A CSV', 'error');
+      toast('Failed to parse GSTR-2A / IMS file', 'error');
     }
     if (gstr2aInputRef.current) gstr2aInputRef.current.value = '';
+  };
+
+  const createDraftPurchaseFromPortal = async (row) => {
+    if (!row || row.isCreditNote) return;
+    try {
+      const taxAmt = Math.round(((Number(row.igst) || 0) + (Number(row.cgst) || 0) + (Number(row.sgst) || 0) + (Number(row.cess) || 0) || Number(row.tax) || 0) * 100) / 100;
+      const taxable = Math.round((Number(row.taxable) || 0) * 100) / 100;
+      const total = Math.round((Number(row.val) || (taxable + taxAmt)) * 100) / 100;
+      const draft = {
+        id: 'pur_ims_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5),
+        vendorName: row.name || row.gstin || 'Supplier',
+        vendorGstin: row.gstin || '',
+        supplierName: row.name || row.gstin || 'Supplier',
+        supplierGstin: row.gstin || '',
+        invoiceNumber: row.invNo || '',
+        date: row.date || new Date().toISOString().slice(0, 10),
+        billDate: row.date || new Date().toISOString().slice(0, 10),
+        taxable,
+        igst: Number(row.igst) || 0,
+        cgst: Number(row.cgst) || 0,
+        sgst: Number(row.sgst) || 0,
+        cess: Number(row.cess) || 0,
+        taxAmount: taxAmt,
+        gstAmount: taxAmt,
+        totalAmount: total,
+        total,
+        reverseCharge: !!row.reverseCharge,
+        placeOfSupply: row.placeOfSupply || '',
+        status: 'draft',
+        itcStatus: 'pending-review',
+        source: 'gstr2a-ims-import',
+        sourceFilingStatus: row.filingStatus || '',
+        imsStatus: row.imsStatus || '',
+        notes: `Draft imported from GST Portal${row.sheet ? ' (' + row.sheet + ')' : ''}${row.filingStatus ? ' · Filing: ' + row.filingStatus : ''} — review HSN, Cost Center & ITC eligibility before posting.`,
+        items: [{
+          name: 'Imported supply (review HSN & category)',
+          quantity: 1,
+          rate: taxable,
+          taxPercent: taxable > 0 ? Math.round((taxAmt / taxable) * 100) : 0,
+        }],
+      };
+      await savePurchase(draft);
+      toast(`Draft Purchase Bill created for ${row.invNo} — review in Purchase Bills`, 'success');
+      await loadData();
+    } catch (e) {
+      toast(e?.message || 'Could not create draft purchase bill', 'error');
+    }
   };
 
   const [guideTab, setGuideTab] = useState('regular');
@@ -861,22 +864,36 @@ export default function GSTReturns() {
 
   // ========== B2C by Rate ==========
   const b2cByRate = {};
-  const b2cBills = filteredBills.filter(b => !b.data?.client?.gstin);
+  const b2cBills = b2cRegular;
   b2cBills.forEach(bill => {
-    const { items } = bill.data;
+    const { items, totals } = bill.data || {};
     const isInterState = billIsInterstate(bill);
     const isIntraUT = billIsIntraUT(bill);
-    (items || []).forEach(item => {
+    const rawSplits = (items || []).map(item => ({
+      item,
+      split: computeItemTaxSplit(item, isInterState, !!bill.data?.taxInclusive, isIntraUT),
+    }));
+    const rawTaxableSum = rawSplits.reduce((s, x) => s + x.split.taxable, 0);
+    const savedTaxable = getTaxableAmount(totals);
+    const scale = (rawTaxableSum > 0.01 && savedTaxable > 0 && Math.abs(rawTaxableSum - savedTaxable) > 0.05)
+      ? (savedTaxable / rawTaxableSum)
+      : 1;
+    const isRcm = !!totals?.reverseCharge;
+    rawSplits.forEach(({ item, split }) => {
       const rate = item.taxPercent || 0;
       if (!b2cByRate[rate]) b2cByRate[rate] = { taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0, total: 0 };
-      const split = computeItemTaxSplit(item, isInterState, !!bill.data?.taxInclusive, isIntraUT);
-      b2cByRate[rate].taxable += split.taxable;
-      b2cByRate[rate].cgst += split.cgst;
+      const tx = split.taxable * scale;
+      const cg = isRcm ? 0 : split.cgst * scale;
+      const sg = isRcm ? 0 : (split.sgst + split.utgst) * scale;
+      const ig = isRcm ? 0 : split.igst * scale;
+      const cs = isRcm ? 0 : split.cess * scale;
+      b2cByRate[rate].taxable += tx;
+      b2cByRate[rate].cgst += cg;
       // GST-C2: UTGST folded into SGST bucket for GSTR-1 payload compatibility.
-      b2cByRate[rate].sgst += split.sgst + split.utgst;
-      b2cByRate[rate].igst += split.igst;
-      b2cByRate[rate].cess += split.cess;
-      b2cByRate[rate].total += split.taxable + split.cgst + split.sgst + split.utgst + split.igst + split.cess;
+      b2cByRate[rate].sgst += sg;
+      b2cByRate[rate].igst += ig;
+      b2cByRate[rate].cess += cs;
+      b2cByRate[rate].total += tx + cg + sg + ig + cs;
     });
   });
   const b2cRates = Object.keys(b2cByRate).map(Number).sort((a, b) => a - b);
@@ -888,10 +905,21 @@ export default function GSTReturns() {
   const hsnMap = {};
   filteredBills.forEach(bill => {
     if (isCancelledBill(bill)) return; // cancelled only in doc_issue cancel count
-    const { items } = bill.data;
+    const { items, totals } = bill.data || {};
     const isInterState = billIsInterstate(bill);
     const isIntraUT = billIsIntraUT(bill);
-    (items || []).forEach(item => {
+    const sign = hsnSign(bill); // credit-note → subtract taxable + tax (+ goods qty)
+    const rawSplits = (items || []).map(item => ({
+      item,
+      split: computeItemTaxSplit(item, isInterState, !!bill.data?.taxInclusive, isIntraUT),
+    }));
+    const rawTaxableSum = rawSplits.reduce((s, x) => s + x.split.taxable, 0);
+    const savedTaxable = getTaxableAmount(totals);
+    const scale = (rawTaxableSum > 0.01 && savedTaxable > 0 && Math.abs(rawTaxableSum - savedTaxable) > 0.05)
+      ? (savedTaxable / rawTaxableSum)
+      : 1;
+    const isRcm = !!totals?.reverseCharge;
+    rawSplits.forEach(({ item, split }) => {
       const hsn = item.hsn || 'N/A';
       const rate = item.taxPercent || 0;
       // SAC/services (HSN/SAC starting with 99): UQC = NA, quantity = 0 per GSTR-1 Table 12
@@ -899,8 +927,11 @@ export default function GSTReturns() {
       const uqc = isServiceSac ? 'NA' : (getUnitUQC(item.unit) || 'NOS');
       const key = `${hsn}|${rate}|${uqc}`;
       if (!hsnMap[key]) hsnMap[key] = { hsn, rate, uqc, description: item.name || '', quantity: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0, totalTax: 0 };
-      const split = computeItemTaxSplit(item, isInterState, !!bill.data?.taxInclusive, isIntraUT);
-      const sign = hsnSign(bill); // credit-note → subtract taxable + tax (+ goods qty)
+      const tx = split.taxable * scale;
+      const cg = isRcm ? 0 : split.cgst * scale;
+      const sg = isRcm ? 0 : (split.sgst + split.utgst) * scale;
+      const ig = isRcm ? 0 : split.igst * scale;
+      const cs = isRcm ? 0 : split.cess * scale;
       {
         let q = 0;
         if (!isServiceSac) {
@@ -908,18 +939,18 @@ export default function GSTReturns() {
           if (q < 0) q = 0;
           if (q > 100000) {
             const rateN = Number(item.rate) || 0;
-            const taxAmt = Number(split.taxable) || 0;
+            const taxAmt = Number(tx) || 0;
             q = rateN > 0 ? Math.round((taxAmt / rateN) * 1000) / 1000 : 0;
           }
         }
         hsnMap[key].quantity += sign * q;
       }
-      hsnMap[key].taxable += sign * split.taxable;
-      hsnMap[key].cgst += sign * split.cgst;
-      hsnMap[key].sgst += sign * (split.sgst + split.utgst);
-      hsnMap[key].igst += sign * split.igst;
-      hsnMap[key].cess += sign * split.cess;
-      hsnMap[key].totalTax += sign * (split.cgst + split.sgst + split.utgst + split.igst + split.cess);
+      hsnMap[key].taxable += sign * tx;
+      hsnMap[key].cgst += sign * cg;
+      hsnMap[key].sgst += sign * sg;
+      hsnMap[key].igst += sign * ig;
+      hsnMap[key].cess += sign * cs;
+      hsnMap[key].totalTax += sign * (cg + sg + ig + cs);
     });
   });
   const hsnRows = Object.values(hsnMap).sort((a, b) => (a.hsn || '').localeCompare(b.hsn || ''));
@@ -940,8 +971,7 @@ export default function GSTReturns() {
       igst: acc.igst + d.igst, cess: acc.cess + (d.cess || 0), total: acc.total + d.total,
     };
   }, { taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0, total: 0 });
-  // v1.10.31 — GST-H2: subtract credit note totals from outward supply.
-  const cnTotals = (creditNotes || []).reduce((acc, b) => {
+  const sumNoteTotals = (list) => (list || []).reduce((acc, b) => {
     const t = b.data?.totals || {};
     const isInter = billIsInterstate(b);
     return {
@@ -953,14 +983,17 @@ export default function GSTReturns() {
       total: acc.total + (t.total || 0),
     };
   }, { taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0, total: 0 });
+  const cnTotals = sumNoteTotals(creditNotes);
+  const dnTotals = sumNoteTotals(debitNotes);
   const grandTotals = {
-    taxable: Math.max(0, b2bTotals.taxable + b2cTotals.taxable - cnTotals.taxable),
-    cgst: Math.max(0, b2bTotals.cgst + b2cTotals.cgst - cnTotals.cgst),
-    sgst: Math.max(0, b2bTotals.sgst + b2cTotals.sgst - cnTotals.sgst),
-    igst: Math.max(0, b2bTotals.igst + b2cTotals.igst - cnTotals.igst),
-    cess: Math.max(0, b2bTotals.cess + b2cTotals.cess - cnTotals.cess),
-    total: b2bTotals.total + b2cTotals.total - cnTotals.total, // signed — CN nets down
+    taxable: Math.max(0, b2bTotals.taxable + b2cTotals.taxable + dnTotals.taxable - cnTotals.taxable),
+    cgst: Math.max(0, b2bTotals.cgst + b2cTotals.cgst + dnTotals.cgst - cnTotals.cgst),
+    sgst: Math.max(0, b2bTotals.sgst + b2cTotals.sgst + dnTotals.sgst - cnTotals.sgst),
+    igst: Math.max(0, b2bTotals.igst + b2cTotals.igst + dnTotals.igst - cnTotals.igst),
+    cess: Math.max(0, b2bTotals.cess + b2cTotals.cess + dnTotals.cess - cnTotals.cess),
+    total: b2bTotals.total + b2cTotals.total + dnTotals.total - cnTotals.total, // signed — DN adds, CN nets down
     cnTotals, // exposed for UI reconciliation display
+    dnTotals,
   };
 
   // ========== GSTR-3B ==========
@@ -1143,83 +1176,47 @@ export default function GSTReturns() {
 
   const exportHSN = () => {
     if (hsnRows.length === 0) { toast('No HSN data', 'warning'); return; }
-    // v1.10.31 — GST-H3: key by hsn+rate+uqc so mixed-UQC items don't
-    // aggregate nonsensically. GST-C3: cess included. GST-C2: UTGST folded.
-    const hsnDetailed = {};
-    filteredBills.forEach(bill => {
-      const { items } = bill.data;
-      const isInter = billIsInterstate(bill);
-      const isIntraUT = billIsIntraUT(bill);
-      (items || []).forEach(item => {
-        const hsn = item.hsn || 'N/A';
-        const rate = item.taxPercent || 0;
-        const isServiceSac = /^99/.test(String(hsn).trim());
-        const uqc = isServiceSac ? 'NA' : (getUnitUQC(item.unit) || 'NOS');
-        const key = `${hsn}|${rate}|${uqc}`;
-        if (!hsnDetailed[key]) hsnDetailed[key] = { hsn, desc: item.name || '', uqc, qty: 0, rate, taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0, totalValue: 0 };
-        const split = computeItemTaxSplit(item, isInter, !!bill.data?.taxInclusive, isIntraUT);
-        const sign = ((bill.invoiceType || 'tax-invoice') === 'credit-note') ? -1 : 1;
-        {
-          let q = 0;
-          if (!isServiceSac) {
-            q = Number(item.quantity ?? item.qty) || 0;
-            if (q < 0) q = 0;
-            if (q > 100000) {
-              const rateN = Number(item.rate) || 0;
-              const taxAmt = Number(split.taxable) || 0;
-              q = rateN > 0 ? Math.round((taxAmt / rateN) * 1000) / 1000 : 0;
-            }
-          }
-          hsnDetailed[key].qty += sign * q;
-        }
-        hsnDetailed[key].taxable += sign * split.taxable;
-        hsnDetailed[key].cgst += sign * split.cgst;
-        hsnDetailed[key].sgst += sign * (split.sgst + split.utgst);
-        hsnDetailed[key].igst += sign * split.igst;
-        hsnDetailed[key].cess += sign * split.cess;
-        hsnDetailed[key].totalValue += sign * (split.taxable + split.cgst + split.sgst + split.utgst + split.igst + split.cess);
-      });
-    });
-    // v1.10.31 — Column order + header labels now match the GSTR-1
-    // offline utility's Table 12 CSV template (v3.1.6+). The prior order
-    // put "Total Value" LAST and used "Rate %" — the portal importer
-    // rejects those with "Invalid file format". Correct order (portal):
-    //   HSN, Description, UQC, Total Quantity, Total Value, Rate,
-    //   Taxable Value, Integrated Tax Amount, Central Tax Amount,
-    //   State/UT Tax Amount, Cess Amount
+    // Uses the reconciled hsnRows (cancelled invoices excluded, CN netted, discount & RCM scaled)
     downloadCSV(
       'GSTR1_HSN_Summary.csv',
       ['HSN', 'Description', 'UQC', 'Total Quantity', 'Total Value', 'Rate', 'Taxable Value', 'Integrated Tax Amount', 'Central Tax Amount', 'State/UT Tax Amount', 'Cess Amount'],
-      Object.values(hsnDetailed).map(r => [
-        r.hsn,
-        r.desc,
-        r.uqc,
-        r.qty,
-        r.totalValue.toFixed(2),
-        r.rate,
-        r.taxable.toFixed(2),
-        r.igst.toFixed(2),
-        r.cgst.toFixed(2),
-        r.sgst.toFixed(2),
-        r.cess.toFixed(2),
-      ])
+      hsnRows.map(r => {
+        const totalValue = r.taxable + r.cgst + r.sgst + r.igst + r.cess;
+        return [
+          r.hsn,
+          r.description || '',
+          r.uqc,
+          r.quantity,
+          totalValue.toFixed(2),
+          r.rate,
+          r.taxable.toFixed(2),
+          r.igst.toFixed(2),
+          r.cgst.toFixed(2),
+          r.sgst.toFixed(2),
+          r.cess.toFixed(2),
+        ];
+      })
     );
     toast('HSN CSV downloaded — GSTR-1 Table 12 format', 'success');
   };
 
   const exportCDNR = () => {
-    const cdnrBills = creditNotes.filter(b => b.data?.client?.gstin);
-    const cdnurBills = creditNotes.filter(b => !b.data?.client?.gstin);
-    if (cdnrBills.length === 0 && cdnurBills.length === 0) { toast('No Credit Notes', 'warning'); return; }
+    const allNotes = [
+      ...creditNotes.map(bill => ({ bill, ntty: 'C' })),
+      ...debitNotes.map(bill => ({ bill, ntty: 'D' })),
+    ];
+    const cdnrBills = allNotes.filter(({ bill }) => bill.data?.client?.gstin);
+    const cdnurBills = allNotes.filter(({ bill }) => !bill.data?.client?.gstin);
+    if (cdnrBills.length === 0 && cdnurBills.length === 0) { toast('No Credit or Debit Notes', 'warning'); return; }
     if (cdnrBills.length > 0) {
       downloadCSV('GSTR1_CDNR.csv', ['GSTIN/UIN', 'Receiver Name', 'Note Number', 'Note Date', 'Note Type', 'Place of Supply', 'Reverse Charge', 'Note Value', 'Taxable Value', 'IGST Amount', 'CGST Amount', 'SGST Amount'],
-        cdnrBills.map(bill => { const { client, totals } = bill.data; const isInter = billIsInterstate(bill); const pos = getStateCode(bill.data.details?.placeOfSupply || client?.state || ''); return [client.gstin, client.name || bill.clientName, bill.invoiceNumber, formatDateGST(bill.invoiceDate), 'C', pos, 'N', (totals?.total || 0).toFixed(2), getTaxableAmount(totals).toFixed(2), isInter ? (totals?.igst || 0).toFixed(2) : '0.00', isInter ? '0.00' : (totals?.cgst || 0).toFixed(2), isInter ? '0.00' : (totals?.sgst || 0).toFixed(2)]; }));
+        cdnrBills.map(({ bill, ntty }) => { const { client, totals } = bill.data; const isInter = billIsInterstate(bill); const pos = getStateCode(bill.data.details?.placeOfSupply || client?.state || ''); return [client.gstin, client.name || bill.clientName, bill.invoiceNumber, formatDateGST(bill.invoiceDate), ntty, pos, 'N', (totals?.total || 0).toFixed(2), getTaxableAmount(totals).toFixed(2), isInter ? (totals?.igst || 0).toFixed(2) : '0.00', isInter ? '0.00' : (totals?.cgst || 0).toFixed(2), isInter ? '0.00' : (totals?.sgst || 0).toFixed(2)]; }));
     }
     if (cdnurBills.length > 0) {
       downloadCSV('GSTR1_CDNUR.csv', ['Note Number', 'Note Date', 'Note Type', 'Place of Supply', 'Note Value', 'Taxable Value', 'IGST Amount', 'Cess Amount'],
-        cdnurBills.map(bill => { const { client, totals } = bill.data; const pos = getStateCode(bill.data.details?.placeOfSupply || client?.state || ''); return [bill.invoiceNumber, formatDateGST(bill.invoiceDate), 'C', pos, (totals?.total || 0).toFixed(2), getTaxableAmount(totals).toFixed(2), (totals?.igst || 0).toFixed(2), '0.00']; }));
+        cdnurBills.map(({ bill, ntty }) => { const { client, totals } = bill.data; const pos = getStateCode(bill.data.details?.placeOfSupply || client?.state || ''); return [bill.invoiceNumber, formatDateGST(bill.invoiceDate), ntty, pos, (totals?.total || 0).toFixed(2), getTaxableAmount(totals).toFixed(2), (totals?.igst || 0).toFixed(2), '0.00']; }));
     }
-    toast('Credit Notes exported', 'success');
+    toast('Credit & Debit Notes (CDNR) exported', 'success');
   };
 
   const exportDocSummary = () => {
@@ -1238,21 +1235,11 @@ export default function GSTReturns() {
     toast('GSTR-3B summary CSV downloaded', 'success');
   };
 
-  // ========== GSTR-3B JSON Export (GSTN offline tool format, schema v1.7) ==========
-  // Matches the schema accepted by https://services.gst.gov.in/services/auth/dashboard
-  // Upload via: GST portal → Returns → GSTR-3B → Prepare Offline → Upload JSON
-  const exportGSTR3BJSON = () => {
-    if (filteredBills.length === 0 && filteredExpenses.length === 0) {
-      toast('No data to export for this period', 'warning');
-      return;
-    }
-    const gstin = profile.gstin || '';
-    const getReturnPeriod = () => {
-    // Portal expects MMYYYY. Prefer filter; if bills exist, align to latest invoice month when month filter empty/invalid.
+  // Unified MMYYYY filing period (monthFilter is 0-indexed: 0=Jan .. 11=Dec)
+  const getReturnPeriod = () => {
     const y4 = (() => {
       const raw = String(yearFilter || '').replace(/\D/g, '');
       if (raw.length >= 4) return raw.slice(0, 4);
-      // FY style 2026-27 → use first year for Apr-Dec logic handled by quarter map
       if (String(yearFilter).includes('-')) {
         const p = String(yearFilter).split('-');
         return (p[0] || '').slice(0, 4) || String(new Date().getFullYear());
@@ -1260,20 +1247,19 @@ export default function GSTReturns() {
       return String(new Date().getFullYear());
     })();
     if (filterMode === 'month') {
-      let m = parseInt(monthFilter, 10);
-      if (!Number.isFinite(m) || m < 1 || m > 12) {
-        // Derive from filtered tax invoices (CA: period must match invoice dates)
-        const months = (filteredBills || []).map(b => {
-          const d = b.invoiceDate || b.data?.details?.invoiceDate || '';
-          return d.length >= 7 ? d.slice(0, 7) : '';
-        }).filter(Boolean).sort();
-        if (months.length) {
-          const last = months[months.length - 1];
-          return last.slice(5, 7) + last.slice(0, 4);
-        }
-        m = new Date().getMonth() + 1;
+      const m0 = parseInt(monthFilter, 10);
+      if (Number.isFinite(m0) && m0 >= 0 && m0 <= 11) {
+        return String(m0 + 1).padStart(2, '0') + y4;
       }
-      return String(m).padStart(2, '0') + y4;
+      const months = (filteredBills || []).map(b => {
+        const d = b.invoiceDate || b.data?.details?.invoiceDate || '';
+        return d.length >= 7 ? d.slice(0, 7) : '';
+      }).filter(Boolean).sort();
+      if (months.length) {
+        const last = months[months.length - 1];
+        return last.slice(5, 7) + last.slice(0, 4);
+      }
+      return String(new Date().getMonth() + 1).padStart(2, '0') + y4;
     }
     if (filterMode === 'quarter') {
       const qMap = { Q1: '06', Q2: '09', Q3: '12', Q4: '03' };
@@ -1285,7 +1271,6 @@ export default function GSTReturns() {
       }
       return `${mm}${y}`;
     }
-    // year / FY — March of FY end
     if (String(yearFilter).includes('-')) {
       const parts = String(yearFilter).split('-');
       const endY = parts[1]?.length === 2 ? parts[0].slice(0, 2) + parts[1] : (parts[1] || y4);
@@ -1293,7 +1278,17 @@ export default function GSTReturns() {
     }
     return `03${y4}`;
   };
-  const ret_period = getReturnPeriod();
+
+  // ========== GSTR-3B JSON Export (GSTN offline tool format, schema v1.7) ==========
+  // Matches the schema accepted by https://services.gst.gov.in/services/auth/dashboard
+  // Upload via: GST portal → Returns → GSTR-3B → Prepare Offline → Upload JSON
+  const exportGSTR3BJSON = () => {
+    if (filteredBills.length === 0 && filteredExpenses.length === 0) {
+      toast('No data to export for this period', 'warning');
+      return;
+    }
+    const gstin = profile.gstin || '';
+    const ret_period = getReturnPeriod();
 
     // Outward supplies — currently we only emit Table 3.1(a). Zero-rated / nil / exempt
     // require invoice-level categorization which is on the v1.5 roadmap; for now those
@@ -1470,9 +1465,7 @@ export default function GSTReturns() {
     }
 
     const gstin = profile.gstin || '';
-    const fp = (typeof getReturnPeriod === 'function') ? getReturnPeriod() : (filterMode === 'month'
-      ? String(parseInt(monthFilter) + 1).padStart(2, '0') + yearFilter
-      : getFilingPeriod(filteredBills[0]?.invoiceDate || new Date().toISOString()));
+    const fp = getReturnPeriod();
 
     const b2bMap = {};
     b2bRegular.forEach(bill => {
@@ -1559,54 +1552,49 @@ export default function GSTReturns() {
     });
 
     const cdnrMap = {};
-    creditNotes.filter(b => b.data?.client?.gstin).forEach(bill => {
+    const addNoteToCdnr = (bill, ntty) => {
       const { client, totals, items, details } = bill.data;
       const ctin = client.gstin; if (!cdnrMap[ctin]) cdnrMap[ctin] = { ctin, nt: [] };
       const isInter = billIsInterstate(bill);
+      const isIntraUT = billIsIntraUT(bill);
       const pos = getStateCode(details?.placeOfSupply || client?.state || '');
       const rateMap = {};
       (items || []).forEach(item => {
         const rate = item.taxPercent || 0; if (!rateMap[rate]) rateMap[rate] = { txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 };
-        const split = computeItemTaxSplit(item, isInter, !!bill.data?.taxInclusive);
-        rateMap[rate].txval += split.taxable; rateMap[rate].iamt += split.igst; rateMap[rate].camt += split.cgst; rateMap[rate].samt += split.sgst;
-        const cessPct = Number(item.cessPercent) || 0;
-        if (cessPct > 0) rateMap[rate].csamt += split.taxable * cessPct / 100;
+        const split = computeItemTaxSplit(item, isInter, !!bill.data?.taxInclusive, isIntraUT);
+        rateMap[rate].txval += split.taxable; rateMap[rate].iamt += split.igst; rateMap[rate].camt += split.cgst; rateMap[rate].samt += split.sgst + split.utgst;
+        rateMap[rate].csamt += split.cess;
       });
-      // Same rchrg / inv_typ derivation as B2B — credit notes carry the same
-      // classification as the original supply (P1 #11, #12, #13).
       const rchrg = bill.data?.invoiceOptions?.reverseCharge ? 'Y' : 'N';
       const isSEZ = !!client?.isSEZ;
       const isLUT = /LUT|Letter of Undertaking|zero.?rated/i.test(bill.data?.customTerms || '') || !!bill.data?.invoiceOptions?.isLUT;
       const invType = isSEZ ? (isLUT ? 'SEWOP' : 'SEWP') : 'R';
-      cdnrMap[ctin].nt.push({ ntty: 'C', nt_num: bill.invoiceNumber, nt_dt: formatDateGST(bill.invoiceDate), val: round2(totals?.total || 0), pos, rchrg, inv_typ: invType,
+      cdnrMap[ctin].nt.push({ ntty, nt_num: bill.invoiceNumber, nt_dt: formatDateGST(bill.invoiceDate), val: round2(totals?.total || 0), pos, rchrg, inv_typ: invType,
         itms: Object.entries(rateMap).map(([rt, d], i) => ({ num: i + 1, itm_det: { rt: Number(rt), txval: round2(d.txval), iamt: round2(d.iamt), camt: round2(d.camt), samt: round2(d.samt), csamt: round2(d.csamt) } })) });
-    });
+    };
+    creditNotes.filter(b => b.data?.client?.gstin).forEach(bill => addNoteToCdnr(bill, 'C'));
+    debitNotes.filter(b => b.data?.client?.gstin).forEach(bill => addNoteToCdnr(bill, 'D'));
 
+    // Derive GSTR-1 Table 12 HSN JSON directly from reconciled hsnRows (excludes cancelled bills, nets CNs, applies discounts/RCM)
     const hsnJsonMap = {};
     let unknownUnitCount = 0;
-    filteredBills.forEach(bill => {
-      const { items } = bill.data;
-      const isInter = billIsInterstate(bill);
-      (items || []).forEach(item => {
-        // v1.10.43 — HSN Table 12 rule: portal rejects `hsn_sc: 'N/A'`
-        // or empty. Silently DROP items with no HSN so the file uploads;
-        // the pre-flight warning already told the user how many were
-        // dropped and to fix the source products.
-        const hsnRaw = String(item.hsn || '').trim();
-        if (!hsnRaw || hsnRaw === 'N/A') return;
-        const hsn = hsnRaw;
-        const rate = item.taxPercent || 0;
-        const isServiceSac = /^99/.test(hsn);
-        const uqc = isServiceSac ? 'NA' : (getUnitUQC(item.unit) || 'NOS');
-        const key = `${hsn}_${rate}_${uqc}`;
-        if (!isServiceSac && uqc === 'OTH' && item.unit) unknownUnitCount += 1;
-        if (!hsnJsonMap[key]) hsnJsonMap[key] = { hsn_sc: hsn, desc: item.name || '', uqc, qty: 0, rt: rate, txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 };
-        const split = computeItemTaxSplit(item, isInter, !!bill.data?.taxInclusive);
-        if (!isServiceSac) hsnJsonMap[key].qty += item.quantity || item.qty || 0;
-        hsnJsonMap[key].txval += split.taxable; hsnJsonMap[key].iamt += split.igst; hsnJsonMap[key].camt += split.cgst; hsnJsonMap[key].samt += split.sgst;
-        const cessPct = Number(item.cessPercent) || 0;
-        if (cessPct > 0) hsnJsonMap[key].csamt += split.taxable * cessPct / 100;
-      });
+    hsnRows.forEach(r => {
+      const hsnRaw = String(r.hsn || '').trim();
+      if (!hsnRaw || hsnRaw === 'N/A') return;
+      const key = `${hsnRaw}_${r.rate}_${r.uqc}`;
+      if (r.uqc === 'OTH') unknownUnitCount += 1;
+      hsnJsonMap[key] = {
+        hsn_sc: hsnRaw,
+        desc: r.description || '',
+        uqc: r.uqc,
+        qty: round2(r.quantity),
+        rt: r.rate,
+        txval: r.taxable,
+        iamt: r.igst,
+        camt: r.cgst,
+        samt: r.sgst,
+        csamt: r.cess,
+      };
     });
 
     const docDet = Object.entries(docSummary).map(([, d], i) => ({ doc_num: i + 1, docs: [{ num: 1, from: d.from, to: d.to, totnum: d.total, cancel: d.cancelled || 0, net_issue: Math.max(0, d.total - (d.cancelled || 0)) }] }));
@@ -1889,28 +1877,47 @@ export default function GSTReturns() {
           </div>
 
           {/* Credit/Debit Notes — Table 9B */}
-          {creditNotes.length > 0 && (
+          {(creditNotes.length > 0 || debitNotes.length > 0) && (
             <div className="glass-panel mb-4">
               <div className="table-header">
                 <h3>Credit/Debit Notes — Table 9B</h3>
-                <span className="text-muted" style={{ fontSize: '0.85rem' }}>{creditNotes.length} note{creditNotes.length !== 1 ? 's' : ''}</span>
+                <span className="text-muted" style={{ fontSize: '0.85rem' }}>
+                  {creditNotes.length > 0 && `${creditNotes.length} CN`}
+                  {creditNotes.length > 0 && debitNotes.length > 0 && ' · '}
+                  {debitNotes.length > 0 && `${debitNotes.length} DN`}
+                </span>
               </div>
               <div className="table-scroll">
                 <table className="data-table">
-                  <thead><tr><th>GSTIN</th><th>Client</th><th>Note No</th><th>Date</th><th style={{ textAlign: 'right' }}>Taxable</th><th style={{ textAlign: 'right' }}>Tax</th><th style={{ textAlign: 'right' }}>Total</th></tr></thead>
+                  <thead><tr><th>Type</th><th>GSTIN</th><th>Client</th><th>Note No</th><th>Date</th><th style={{ textAlign: 'right' }}>Taxable</th><th style={{ textAlign: 'right' }}>Tax</th><th style={{ textAlign: 'right' }}>Total Impact</th></tr></thead>
                   <tbody>
-                    {/* v1.10.6 — audit L13: was key={i}; use bill.id which is stable. */}
-                    {creditNotes.map((bill, i) => {
+                    {[
+                      ...creditNotes.map(bill => ({ bill, kind: 'C' })),
+                      ...debitNotes.map(bill => ({ bill, kind: 'D' })),
+                    ].map(({ bill, kind }, i) => {
                       const { client, totals } = bill.data;
+                      const tax = (totals?.cgst || 0) + (totals?.sgst || 0) + (totals?.igst || 0);
+                      const sign = kind === 'C' ? '−' : '+';
                       return (
-                        <tr key={bill.id || `cn-${i}`}>
+                        <tr key={bill.id || `note-${kind}-${i}`}>
+                          <td>
+                            <span
+                              className="type-badge"
+                              style={{
+                                background: kind === 'C' ? 'rgba(239,68,68,.12)' : 'rgba(16,185,129,.12)',
+                                color: kind === 'C' ? '#b91c1c' : '#047857',
+                              }}
+                            >
+                              {kind === 'C' ? 'CN (−)' : 'DN (+)'}
+                            </span>
+                          </td>
                           <td><span className="invoice-badge">{client?.gstin || 'Unregistered'}</span></td>
                           <td className="font-medium">{client?.name || bill.clientName}</td>
                           <td>{bill.invoiceNumber}</td>
                           <td className="text-muted">{bill.invoiceDate ? new Date(bill.invoiceDate).toLocaleDateString('en-IN') : ''}</td>
-                          <td style={{ textAlign: 'right' }}>{formatCurrency(getTaxableAmount(totals))}</td>
-                          <td style={{ textAlign: 'right' }}>{formatCurrency((totals?.cgst || 0) + (totals?.sgst || 0) + (totals?.igst || 0))}</td>
-                          <td style={{ textAlign: 'right' }} className="font-bold">{formatCurrency(totals?.total || 0)}</td>
+                          <td style={{ textAlign: 'right' }}>{sign}{formatCurrency(getTaxableAmount(totals))}</td>
+                          <td style={{ textAlign: 'right' }}>{sign}{formatCurrency(tax)}</td>
+                          <td style={{ textAlign: 'right' }} className="font-bold">{sign}{formatCurrency(totals?.total || 0)}</td>
                         </tr>
                       );
                     })}
@@ -1967,7 +1974,10 @@ export default function GSTReturns() {
           <div className="glass-panel mb-4">
             <div className="table-header">
               <h3>HSN Summary — Table 12</h3>
-              <span className="text-muted" style={{ fontSize: '0.82rem' }}>{hsnRows.length} code{hsnRows.length !== 1 ? 's' : ''}</span>
+              <span className="text-muted" style={{ fontSize: '0.82rem' }}>
+                {hsnRows.length} code{hsnRows.length !== 1 ? 's' : ''}
+                {(dnTotals.taxable > 0 || cnTotals.taxable > 0) && ' · Net of +DN / −CN'}
+              </span>
             </div>
             {hsnRows.length === 0 ? (
               <p style={{ padding: '1rem 1.25rem', margin: 0, fontSize: '0.85rem', color: 'var(--text-muted)' }}>No items found.</p>
@@ -2037,9 +2047,15 @@ export default function GSTReturns() {
                 <tbody>
                   <tr><td className="font-medium">B2B Sales</td><td style={{ textAlign: 'right' }}>{formatCurrency(b2bTotals.taxable)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(b2bTotals.cgst)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(b2bTotals.sgst)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(b2bTotals.igst)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(b2bTotals.total)}</td></tr>
                   <tr><td className="font-medium">B2C Sales</td><td style={{ textAlign: 'right' }}>{formatCurrency(b2cTotals.taxable)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(b2cTotals.cgst)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(b2cTotals.sgst)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(b2cTotals.igst)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(b2cTotals.total)}</td></tr>
+                  {dnTotals.taxable > 0 && (
+                    <tr style={{ color: '#047857' }}><td className="font-medium">+ Debit Notes (Table 9B)</td><td style={{ textAlign: 'right' }}>+{formatCurrency(dnTotals.taxable)}</td><td style={{ textAlign: 'right' }}>+{formatCurrency(dnTotals.cgst)}</td><td style={{ textAlign: 'right' }}>+{formatCurrency(dnTotals.sgst)}</td><td style={{ textAlign: 'right' }}>+{formatCurrency(dnTotals.igst)}</td><td style={{ textAlign: 'right' }}>+{formatCurrency(dnTotals.total)}</td></tr>
+                  )}
+                  {cnTotals.taxable > 0 && (
+                    <tr style={{ color: '#b91c1c' }}><td className="font-medium">− Credit Notes (Table 9B)</td><td style={{ textAlign: 'right' }}>−{formatCurrency(cnTotals.taxable)}</td><td style={{ textAlign: 'right' }}>−{formatCurrency(cnTotals.cgst)}</td><td style={{ textAlign: 'right' }}>−{formatCurrency(cnTotals.sgst)}</td><td style={{ textAlign: 'right' }}>−{formatCurrency(cnTotals.igst)}</td><td style={{ textAlign: 'right' }}>−{formatCurrency(cnTotals.total)}</td></tr>
+                  )}
                 </tbody>
                 <tfoot><tr style={{ fontWeight: 'bold', borderTop: '2px solid var(--border)' }}>
-                  <td>Grand Total</td>
+                  <td>Grand Total (Net Outward)</td>
                   <td style={{ textAlign: 'right' }}>{formatCurrency(grandTotals.taxable)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(grandTotals.cgst)}</td>
                   <td style={{ textAlign: 'right' }}>{formatCurrency(grandTotals.sgst)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(grandTotals.igst)}</td>
                   <td style={{ textAlign: 'right' }}>{formatCurrency(grandTotals.total)}</td>
@@ -2071,7 +2087,36 @@ export default function GSTReturns() {
               <table className="data-table" style={{ minWidth: '600px' }}>
                 <thead><tr><th>Nature of Supplies</th><th style={{ textAlign: 'right' }}>Taxable Value</th><th style={{ textAlign: 'right' }}>IGST</th><th style={{ textAlign: 'right' }}>CGST</th><th style={{ textAlign: 'right' }}>SGST</th></tr></thead>
                 <tbody>
-                  <tr><td className="font-medium">(a) Outward taxable supplies (other than zero-rated, nil-rated and exempted)</td><td style={{ textAlign: 'right' }}>{formatCurrency(grandTotals.taxable)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(grandTotals.igst)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(grandTotals.cgst)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(grandTotals.sgst)}</td></tr>
+                  <tr><td className="font-medium">(a) Outward taxable supplies (other than zero-rated, nil-rated and exempted){(dnTotals.taxable > 0 || cnTotals.taxable > 0) ? ' — Net of DN/CN' : ''}</td><td style={{ textAlign: 'right' }} className="font-bold">{formatCurrency(grandTotals.taxable)}</td><td style={{ textAlign: 'right' }} className="font-bold">{formatCurrency(grandTotals.igst)}</td><td style={{ textAlign: 'right' }} className="font-bold">{formatCurrency(grandTotals.cgst)}</td><td style={{ textAlign: 'right' }} className="font-bold">{formatCurrency(grandTotals.sgst)}</td></tr>
+                  {(dnTotals.taxable > 0 || cnTotals.taxable > 0) && (
+                    <>
+                      <tr style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                        <td style={{ paddingLeft: '1.75rem' }}>↳ Gross Outward (B2B + B2C before Notes)</td>
+                        <td style={{ textAlign: 'right' }}>{formatCurrency(b2bTotals.taxable + b2cTotals.taxable)}</td>
+                        <td style={{ textAlign: 'right' }}>{formatCurrency(b2bTotals.igst + b2cTotals.igst)}</td>
+                        <td style={{ textAlign: 'right' }}>{formatCurrency(b2bTotals.cgst + b2cTotals.cgst)}</td>
+                        <td style={{ textAlign: 'right' }}>{formatCurrency(b2bTotals.sgst + b2cTotals.sgst)}</td>
+                      </tr>
+                      {dnTotals.taxable > 0 && (
+                        <tr style={{ fontSize: '0.8rem', color: '#047857' }}>
+                          <td style={{ paddingLeft: '1.75rem' }}>↳ (+) Debit Notes ({debitNotes.length})</td>
+                          <td style={{ textAlign: 'right' }}>+{formatCurrency(dnTotals.taxable)}</td>
+                          <td style={{ textAlign: 'right' }}>+{formatCurrency(dnTotals.igst)}</td>
+                          <td style={{ textAlign: 'right' }}>+{formatCurrency(dnTotals.cgst)}</td>
+                          <td style={{ textAlign: 'right' }}>+{formatCurrency(dnTotals.sgst)}</td>
+                        </tr>
+                      )}
+                      {cnTotals.taxable > 0 && (
+                        <tr style={{ fontSize: '0.8rem', color: '#b91c1c' }}>
+                          <td style={{ paddingLeft: '1.75rem' }}>↳ (−) Credit Notes ({creditNotes.length})</td>
+                          <td style={{ textAlign: 'right' }}>−{formatCurrency(cnTotals.taxable)}</td>
+                          <td style={{ textAlign: 'right' }}>−{formatCurrency(cnTotals.igst)}</td>
+                          <td style={{ textAlign: 'right' }}>−{formatCurrency(cnTotals.cgst)}</td>
+                          <td style={{ textAlign: 'right' }}>−{formatCurrency(cnTotals.sgst)}</td>
+                        </tr>
+                      )}
+                    </>
+                  )}
                   <tr><td className="font-medium">(b) Zero-rated supplies</td><td style={{ textAlign: 'right' }}>{formatCurrency(exportTotals.taxable)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(exportTotals.igst)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(0)}</td><td style={{ textAlign: 'right' }}>{formatCurrency(0)}</td></tr>
                   <tr><td className="font-medium">(c) Non-GST supplies</td><td style={{ textAlign: 'right' }}>{formatCurrency(0)}</td><td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>N/A</td></tr>
                 </tbody>
@@ -2332,11 +2377,11 @@ export default function GSTReturns() {
         return (
           <div>
             <p style={{ marginBottom: '1rem', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-              Upload the <strong>GSTR-2A CSV</strong> from the GST portal. The app matches supplier GSTIN + invoice number against your Purchase Bills (₹2 tax tolerance).
+              Upload the <strong>GSTR-2A workbook (.xlsx / .xls / .csv)</strong> or <strong>IMS B2B CSV</strong> from the GST portal. Automatically reads B2B &amp; CDNR sheets, skips <code>-Total</code> rows, and lets you create a <strong>Draft Purchase Bill</strong> for review.
             </p>
-            <input ref={gstr2aInputRef} type="file" accept=".csv,text/csv" onChange={handleImport2A} style={{ display: 'none' }} />
+            <input ref={gstr2aInputRef} type="file" accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={handleImport2A} style={{ display: 'none' }} />
             <button className="btn btn-primary" onClick={() => gstr2aInputRef.current?.click()} style={{ marginBottom: '1rem' }}>
-              Import GSTR-2A CSV
+              Import GSTR-2A / IMS (CSV, XLS, XLSX)
             </button>
             {gstr2aRows.length > 0 && (
               <>
@@ -2356,18 +2401,29 @@ export default function GSTReturns() {
                     <thead>
                       <tr>
                         <th>GSTIN</th><th>Supplier</th><th>Inv No</th><th>Date</th>
-                        <th className="text-end">Portal Tax</th><th className="text-end">Book Tax</th><th>Status</th>
+                        <th className="text-end">Portal Tax</th><th className="text-end">Book Tax</th><th>Filing / IMS</th><th>Status</th><th></th>
                       </tr>
                     </thead>
                     <tbody>
                       {visible.map((r, i) => (
-                        <tr key={i}>
-                          <td>{r.gstin || '—'}</td>
+                        <tr key={i} style={r.isCreditNote ? { background: 'rgba(245,158,11,0.06)' } : undefined}>
+                          <td style={{ fontFamily: 'monospace', fontSize: 12 }}>{r.gstin || '—'}</td>
                           <td>{r.name || '—'}</td>
-                          <td>{r.invNo || '—'}</td>
-                          <td>{r.date || '—'}</td>
+                          <td>
+                            {r.invNo || '—'}
+                            {r.isCreditNote && <div style={{ fontSize: 11, color: '#b45309' }}>Credit Note</div>}
+                          </td>
+                          <td style={{ whiteSpace: 'nowrap' }}>{r.date || '—'}</td>
                           <td className="text-end">{formatCurrency(r.tax || 0)}</td>
                           <td className="text-end">{r.bookTax ? formatCurrency(r.bookTax) : '—'}</td>
+                          <td style={{ fontSize: 11 }}>
+                            {r.filingStatus ? (
+                              <span className={/not\s*filed|^n$/i.test(r.filingStatus) ? 'badge badge-danger' : 'badge badge-success'}>
+                                {r.filingStatus}
+                              </span>
+                            ) : '—'}
+                            {r.imsStatus && <div style={{ color: '#64748b', marginTop: 2 }}>{r.imsStatus}</div>}
+                          </td>
                           <td>
                             <span className={
                               r.status === 'matched' ? 'badge badge-success' :
@@ -2375,10 +2431,17 @@ export default function GSTReturns() {
                               r.status === 'portal_only' ? 'badge badge-secondary' : 'badge badge-danger'
                             }>{r.status.replace('_', ' ')}</span>
                           </td>
+                          <td>
+                            {r.status === 'portal_only' && !r.isCreditNote && (
+                              <button type="button" className="btn btn-sm btn-secondary" onClick={() => createDraftPurchaseFromPortal(r)} title="Save as Draft Purchase Bill for HSN & ITC review">
+                                + Draft Bill
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       ))}
                       {visible.length === 0 && (
-                        <tr><td colSpan={7} style={{ textAlign: 'center', color: '#94a3b8' }}>No rows for this filter</td></tr>
+                        <tr><td colSpan={9} style={{ textAlign: 'center', color: '#94a3b8' }}>No rows for this filter</td></tr>
                       )}
                     </tbody>
                   </table>

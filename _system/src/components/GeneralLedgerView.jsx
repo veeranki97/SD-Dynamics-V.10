@@ -2,8 +2,10 @@ import { useState, useEffect, useMemo } from 'react';
 import { jsPDF } from 'jspdf';
 import { getAllJournals, getProfile, getAllClients } from '../store';
 import { formatCurrency } from '../utils';
-import { activeGlJournals } from '../utils/glPosting';
+import { filterJournalsByProfile } from '../utils/ledger';
+import { effectiveGlJournals } from '../utils/glPosting';
 import { toast } from './Toast';
+import { downloadVoucherPdf } from '../utils/voucherPdf';
 import { sendMailSmart, loadEmailTemplates, resolveEmailTemplate, promptForEmail } from '../utils/openMail';
 
 /** Clean text so zero-width/control Unicode never becomes spaced glyphs in PDF. */
@@ -50,13 +52,11 @@ export default function GeneralLedgerView() {
       const raw = sessionStorage.getItem('sd_ledger_wo_filter');
       if (raw) setWoFilter(JSON.parse(raw));
     } catch { /* */ }
-    getProfile().then((p) => setProfile(p || null)).catch(() => {});
-    getAllJournals()
-      .then((js) => {
+    Promise.all([getProfile().catch(() => null), getAllJournals()])
+      .then(([prof, js]) => {
+        setProfile(prof || null);
         const flat = [];
-        const activeRaw = activeGlJournals(js || []);
-        const hasEngine = activeRaw.some((j) => j.glEngine === true);
-        const active = hasEngine ? activeRaw.filter((j) => j.glEngine === true) : activeRaw;
+        const active = effectiveGlJournals(filterJournalsByProfile(js || [], prof));
         active.forEach((j) => {
           if (j.isReversed || j.IsReversed) return;
           (j.entries || []).forEach((e) => {
@@ -76,6 +76,7 @@ export default function GeneralLedgerView() {
               site: cleanPdfText(j.site || e.site || ''),
               workOrderId: cleanPdfText(j.workOrderId || ''),
               woNumber: cleanPdfText(j.woNumber || j.workOrderNo || ''),
+              _journal: j,
             });
           });
         });
@@ -799,12 +800,13 @@ export default function GeneralLedgerView() {
               <th style={{ padding: '8px 10px' }}>Reference</th>
               <th style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '8px 10px' }}>Debit (₹)</th>
               <th style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '8px 10px' }}>Credit (₹)</th>
+              <th style={{ width: 64, padding: '8px 10px' }}>Voucher</th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-secondary, #94a3b8)', padding: '42px 20px' }}>
+                <td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-secondary, #94a3b8)', padding: '42px 20px' }}>
                   <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 5 }}>No journal lines found</div>
                   <div style={{ fontSize: 12 }}>Try adjusting the account, party, or date filters.</div>
                 </td>
@@ -824,6 +826,11 @@ export default function GeneralLedgerView() {
                 <td style={{ whiteSpace: 'nowrap', padding: '7px 10px' }}>{r.refId || '—'}</td>
                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '7px 10px', fontVariantNumeric: 'tabular-nums' }}>{r.debit ? formatCurrency(r.debit) : '—'}</td>
                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '7px 10px', fontVariantNumeric: 'tabular-nums' }}>{r.credit ? formatCurrency(r.credit) : '—'}</td>
+                <td style={{ padding: '4px 8px', whiteSpace: 'nowrap' }}>
+                  <button type="button" className="btn btn-sm btn-secondary" style={{ fontSize: 11, padding: '2px 7px' }}
+                    title="Download printable Voucher PDF"
+                    onClick={() => downloadVoucherPdf({ voucher: r._journal, profile: profile || {} })}>PDF</button>
+                </td>
               </tr>
             ))}
           </tbody>

@@ -61,6 +61,16 @@ export function createServerGlContext(io) {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     const id = j.id || ('jnl_' + Date.now().toString(36));
     j.id = id;
+    try {
+      const activeProf = readJSON(pathMod.join(DATA_DIR, 'profile.json'), {}) || {};
+      const pid = String(activeProf.id || activeProf.profileId || '').trim();
+      const pgst = String(activeProf.gstin || '').trim().toUpperCase().replace(/\s+/g, '');
+      const pname = String(activeProf.businessName || '').trim();
+      if (!j.profileId && pid) j.profileId = pid;
+      if (!j.profileGstin && pgst) j.profileGstin = pgst;
+      if (!j.ownerGstin && pgst) j.ownerGstin = pgst;
+      if (!j.ownerName && pname) j.ownerName = pname;
+    } catch { /* ignore */ }
     writeJSON(pathMod.join(dir, safeFileName(id) + '.json'), j);
   }
 
@@ -361,6 +371,17 @@ export function afterPurchaseSaved(ctx, purch) {
     purch.billNumber ||
     purch.invoiceNumber ||
     purch.id;
+  const woId = purch.workOrderId || purch.woNumber || purch.workOrderNo || null;
+  const woNo = purch.woNumber || purch.workOrderNo || null;
+  const site = purch.site || null;
+  const costCenterId = purch.costCenterId || null;
+  const party = purch.supplierName || purch.vendorName || null;
+  const taggedLines = (lines || []).map((l) => ({
+    ...l,
+    workOrderId: l.workOrderId || woId || null,
+    site: l.site || site || null,
+    costCenterId: l.costCenterId || costCenterId || null,
+  }));
   return safePost(ctx, {
     sourceType: 'purchase',
     sourceId: purch.id || purch.billNumber,
@@ -373,7 +394,12 @@ export function afterPurchaseSaved(ctx, purch) {
       (purch.invoiceNumber && purLabel !== purch.invoiceNumber
         ? ' (sup. inv ' + purch.invoiceNumber + ')'
         : ''),
-    lines,
+    workOrderId: woId,
+    woNumber: woNo,
+    site,
+    costCenterId,
+    party,
+    lines: taggedLines,
   });
 }
 
@@ -411,9 +437,13 @@ export function afterBillDeleted(ctx, billId, reason = 'bill deleted') {
     };
     const targets = journals.filter(function (j) {
       if (!isActive(j)) return false;
-      if (!salesTypes.test(String(j.sourceType || j.type || ''))) {
+      const st = String(j.sourceType || j.type || '');
+      if (st.toLowerCase() === 'pi_to_ti_advance') {
+        return String(j.sourceId || '') === (sid + '_adv') || String(j.sourceId || '') === sid;
+      }
+      if (!salesTypes.test(st)) {
         // legacy free-text sales journals
-        if (!String(j.sourceType || j.type || '').match(/tax|invoice|sale/i)) return false;
+        if (!st.match(/tax|invoice|sale/i)) return false;
       }
       return String(j.sourceId) === sid ||
         String(j.refId) === sid ||
@@ -438,6 +468,54 @@ export function afterBillDeleted(ctx, billId, reason = 'bill deleted') {
         console.warn('[gl] reverse', e.message);
         return { ok: false, error: e.message, reversed: n };
       }
+    }
+    return { ok: true, reversed: n };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+/**
+ * On receipt delete: reverse active receipt GL posts matching receipt id or number.
+ */
+export function afterReceiptDeleted(ctx, receiptOrId, reason = 'receipt deleted') {
+  try {
+    if (!ctx || !ctx.engine || typeof ctx.engine.engineEnabled !== 'function' || !ctx.engine.engineEnabled()) {
+      return { skipped: true, reason: 'engine_off' };
+    }
+    const obj = receiptOrId && typeof receiptOrId === 'object' ? receiptOrId : null;
+    const keys = [
+      obj ? obj.id : receiptOrId,
+      obj?.paymentId,
+      obj?.receiptNumber,
+      obj?.receiptNo,
+    ].map((x) => String(x || '').trim()).filter(Boolean);
+    if (!keys.length) return { skipped: true, reason: 'no_id' };
+    const keySet = new Set(keys);
+    const journals = (ctx.listJournals && ctx.listJournals()) || [];
+    const isActive = (j) =>
+      j && !j.isReversed && !j.IsReversed && !j.reversed && !j.isReversal && !j.reversesId && !j.reversedBy;
+    const targets = journals.filter((j) => {
+      if (!isActive(j)) return false;
+      const st = String(j.sourceType || j.refType || j.type || '').toLowerCase();
+      if (!/^(receipt|payment|advance)$/i.test(st)) return false;
+      return keySet.has(String(j.sourceId || '').trim()) ||
+        keySet.has(String(j.refId || '').trim()) ||
+        keySet.has(String(j.refLabel || '').trim()) ||
+        keySet.has(String(j.receiptNumber || '').trim()) ||
+        keySet.has(String(j.receiptNo || '').trim());
+    });
+    if (!targets.length) return { skipped: true, reason: 'no_journal' };
+    if (typeof ctx.engine.reverseJournal !== 'function') {
+      return { ok: false, error: 'reverseJournal missing' };
+    }
+    let n = 0;
+    const seen = new Set();
+    for (const j of targets) {
+      if (!j || !j.id || seen.has(j.id)) continue;
+      seen.add(j.id);
+      ctx.engine.reverseJournal(j, reason);
+      n++;
     }
     return { ok: true, reversed: n };
   } catch (e) {

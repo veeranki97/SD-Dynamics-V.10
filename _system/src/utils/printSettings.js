@@ -752,6 +752,7 @@ export async function buildVectorInvoicePdf({
     'proforma': 'PROFORMA INVOICE',
     'quotation': 'QUOTATION',
     'bill-of-supply': 'BILL OF SUPPLY',
+    'composition': 'BILL OF SUPPLY',
     'credit-note': 'CREDIT NOTE',
     'debit-note': 'DEBIT NOTE',
     'delivery-challan': 'DELIVERY CHALLAN',
@@ -789,7 +790,24 @@ export async function buildVectorInvoicePdf({
     doc.setFont(fontFam, opts.bold ? 'bold' : (opts.italic ? 'italic' : 'normal'));
     doc.setFontSize(opts.size || 8.0);
     doc.setTextColor(...(opts.color || INK));
-    doc.text(String(txt ?? ''), x, yy, opts.align ? { align: opts.align } : undefined);
+    const textOpts = opts.align ? { align: opts.align } : undefined;
+    if (Array.isArray(txt)) {
+      const lines = txt.map(line => String(line ?? ''));
+      if (!lines.length) return;
+      doc.text(lines, x, yy, { ...(textOpts || {}), lineHeightFactor: opts.lineHeightFactor || 1.2 });
+    } else {
+      doc.text(String(txt ?? ''), x, yy, textOpts);
+    }
+  };
+  // Measure & wrap with the exact font/size/weight used when rendering so long
+  // descriptions never spill across adjacent columns (HSN/SAC, Qty, Rate, Amount).
+  const wrapCellText = (txt, maxW, opts = {}) => {
+    doc.setFont(fontFam, opts.bold ? 'bold' : (opts.italic ? 'italic' : 'normal'));
+    doc.setFontSize(opts.size || 8.0);
+    const safeW = Math.max(8, Number(maxW) || 20);
+    const raw = String(txt ?? '');
+    if (!raw) return [''];
+    return doc.splitTextToSize(raw, safeW);
   };
 
   const shipTo = details?.shipToSameAsBilling === false
@@ -1204,7 +1222,7 @@ export async function buildVectorInvoicePdf({
     y = partyStart + partyBodyH;
 
     if (details.workDetails && String(details.workDetails).trim()) {
-      const wdLines = doc.splitTextToSize(`Work Details: ${details.workDetails}`, boxW - 5);
+      const wdLines = wrapCellText(`Work Details: ${details.workDetails}`, boxW - 5, { size: 7.3 });
       const wdH = Math.max(6.2, wdLines.length * 3.3 + 2.2);
       setStroke(0.28);
       doc.rect(marginX, y, boxW, wdH, 'S');
@@ -1259,8 +1277,8 @@ export async function buildVectorInvoicePdf({
       const lineTot = isBoxed ? taxable : (taxable + (showGST ? taxAmt : 0));
       const dCol = cols.find(c => c.key === 'desc');
       const full = it.description ? `${it.name || ''}\n${it.description}` : String(it.name || '');
-      const dLines = doc.splitTextToSize(full, dCol.w - 3);
-      const rH = Math.max(6.2, dLines.length * 3.3 + 2.0);
+      const dLines = wrapCellText(full, dCol.w - 3, { size: 7.2 });
+      const rH = Math.max(6.2, dLines.length * 3.2 + 2.2);
 
       const map = {
         sno: String(idx + 1),
@@ -1312,7 +1330,7 @@ export async function buildVectorInvoicePdf({
       if (showAmountCol) tRows.push([invoiceType === 'credit-note' ? 'Credit Amount' : 'Grand Total', `${curSym} ${fmtAmt(grandTotal)}`, true]);
       if (tdsAmount > 0) tRows.push([`Less: TDS (${invoiceOptions.tdsSection || ''}) · Net Recv.`, `${curSym} ${fmtAmt(netReceivable)}`, false]);
 
-      const wordsLines = showAmountWords ? doc.splitTextToSize(wordsOf(grandTotal), splitX - marginX - 5) : [];
+      const wordsLines = showAmountWords ? wrapCellText(wordsOf(grandTotal), splitX - marginX - 5, { italic: true, size: 7.4 }) : [];
       const totH = Math.max((showAmountWords ? wordsLines.length * 3.4 + 8 : 8), tRows.length * 5.8, 15);
       setStroke(0.28);
       doc.rect(marginX, totStart, splitX - marginX, totH, 'S');
@@ -1523,7 +1541,7 @@ export async function buildVectorInvoicePdf({
     y = bStart + buyerH;
 
     if (details.workDetails) {
-      const wdLines = doc.splitTextToSize(`Work Details: ${details.workDetails}`, boxW - 5);
+      const wdLines = wrapCellText(`Work Details: ${details.workDetails}`, boxW - 5, { bold: true, size: 7.3 });
       const wdH = Math.max(6.2, wdLines.length * 3.3 + 2.2);
       setStroke(0.28);
       doc.rect(marginX, y, boxW, wdH, 'S');
@@ -1562,8 +1580,8 @@ export async function buildVectorInvoicePdf({
       const qty = Number(it.quantity) || 0, rate = Number(it.rate) || 0;
       const dCol = cols.find(c => c.key === 'desc');
       const fullDesc = it.description ? `${it.name || ''}\n${it.description}` : String(it.name || '');
-      const dLines = doc.splitTextToSize(fullDesc, dCol.w - 3);
-      const rH = Math.max(6.2, dLines.length * 3.3 + 2.0);
+      const dLines = wrapCellText(fullDesc, dCol.w - 3, { bold: true, size: 7.2 });
+      const rH = Math.max(6.2, dLines.length * 3.2 + 2.2);
       const lineAmt = Number(it.amount) > 0 ? Number(it.amount) : (qty * rate);
       const map = {
         sno: String(idx + 1),
@@ -1618,11 +1636,13 @@ export async function buildVectorInvoicePdf({
     });
 
     if (showAmountWords && !isDeliveryChallan) {
-      doc.rect(marginX, y, boxW, 8.5, 'S');
+      const wordsLines = wrapCellText(wordsOf(grandTotal), boxW - 24, { bold: true, size: 7.5 });
+      const wordsH = Math.max(8.5, wordsLines.length * 3.3 + 5.2);
+      doc.rect(marginX, y, boxW, wordsH, 'S');
       cellText('Amount Chargeable (in words)', marginX + 2.5, y + 3.2, { size: 6.5, color: MUTED });
-      cellText(wordsOf(grandTotal), marginX + 2.5, y + 6.8, { bold: true, size: 7.5, color: INK });
-      cellText('E. & O.E', marginX + boxW - 2, y + 6.8, { italic: true, size: 6.8, align: 'right', color: MUTED });
-      y += 8.5;
+      cellText(wordsLines, marginX + 2.5, y + 6.8, { bold: true, size: 7.5, color: INK });
+      cellText('E. & O.E', marginX + boxW - 2, y + wordsH - 1.7, { italic: true, size: 6.8, align: 'right', color: MUTED });
+      y += wordsH;
     }
 
     y = drawHsnSummary(y);
@@ -1869,8 +1889,8 @@ export async function buildVectorInvoicePdf({
       const taxAmt = totals.taxInclusive && showGST ? line - taxable : (taxable * taxRate) / 100;
       const dCol = cols.find(c => c.key === 'desc');
       const fullDesc = it.description ? `${it.name || ''}\n${it.description}` : String(it.name || '');
-      const dLines = doc.splitTextToSize(fullDesc, dCol.w - 3);
-      const rH = Math.max(6.2, dLines.length * 3.3 + 1.8);
+      const dLines = wrapCellText(fullDesc, dCol.w - 3, { size: 7.3 });
+      const rH = Math.max(6.2, dLines.length * 3.25 + 2.2);
       const map = {
         sno: String(idx + 1),
         desc: dLines,
@@ -2214,19 +2234,33 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
   const sumW = cols.reduce((s, c) => s + c.w, 0);
   cols.forEach(c => { c.w = (c.w / sumW) * boxW; });
 
-  doc.setFillColor(...headerBgRgb);
-  doc.rect(marginX, y, boxW, 7.5, 'FD');
-  let cx = marginX;
-  doc.setFont(fontFam, 'bold'); doc.setFontSize(7.2); doc.setTextColor(...accentRgb);
-  cols.forEach((c, idx) => {
-    if (idx > 0) doc.line(cx, y, cx, y + 7.5);
-    const tx = c.align === 'right' ? cx + c.w - 1.5 : (c.align === 'center' ? cx + c.w / 2 : cx + 1.5);
-    doc.text(c.label, tx, y + 4.8, { align: c.align });
-    cx += c.w;
-  });
-  doc.setTextColor(17, 24, 39);
-  y += 7.5;
-  const bodyStart = y;
+  const drawPoTableHeader = (topY) => {
+    doc.setFillColor(...headerBgRgb);
+    doc.rect(marginX, topY, boxW, 7.5, 'FD');
+    let hcx = marginX;
+    doc.setFont(fontFam, 'bold'); doc.setFontSize(7.2); doc.setTextColor(...accentRgb);
+    cols.forEach((c, idx) => {
+      if (idx > 0) doc.line(hcx, topY, hcx, topY + 7.5);
+      const tx = c.align === 'right' ? hcx + c.w - 1.5 : (c.align === 'center' ? hcx + c.w / 2 : hcx + 1.5);
+      doc.text(c.label, tx, topY + 4.8, { align: c.align });
+      hcx += c.w;
+    });
+    doc.setTextColor(17, 24, 39);
+    return topY + 7.5;
+  };
+  const closePoTablePageBox = (startY, endY) => {
+    const hEnd = Math.max(startY + 6.5, endY);
+    doc.rect(marginX, startY, boxW, hEnd - startY);
+    let colX = marginX;
+    cols.forEach((c, idx) => {
+      if (idx > 0) doc.line(colX, startY, colX, hEnd);
+      colX += c.w;
+    });
+    return hEnd;
+  };
+
+  y = drawPoTableHeader(y);
+  let bodyStart = y;
 
   const poItems = Array.isArray(safePo.items) ? safePo.items : [];
   poItems.forEach((it, idx) => {
@@ -2234,8 +2268,16 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     const qty = Number(item.quantity ?? item.qty) || 0;
     const rate = Number(item.rate) || 0;
     const amt = Number(item.amount) || qty * rate;
+    doc.setFont(fontFam, 'bold');
+    doc.setFontSize(8);
     const dLines = doc.splitTextToSize(cleanPdfText(item.description || item.name || ''), cols[1].w - 3);
     const rH = Math.max(6.5, dLines.length * 3.8 + 2.5);
+    if (y + rH > pageH - 22) {
+      closePoTablePageBox(bodyStart, y);
+      doc.addPage();
+      y = drawPoTableHeader(12);
+      bodyStart = y;
+    }
     const vals = [String(idx + 1), dLines, cleanPdfText(item.hsn || item.sac || ''), cleanPdfText(item.unit || 'Nos'), String(qty), fmtAmt(rate), fmtAmt(amt)];
     let x0 = marginX;
     cols.forEach((c, ci) => {
@@ -2248,10 +2290,11 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
     y += rH;
   });
 
-  doc.rect(marginX, bodyStart, boxW, Math.max(6.5, y - bodyStart));
-  cx = marginX;
-  cols.forEach((c, idx) => { if (idx > 0) doc.line(cx, bodyStart, cx, Math.max(bodyStart + 6.5, y)); cx += c.w; });
-  y = Math.max(bodyStart + 6.5, y);
+  y = closePoTablePageBox(bodyStart, y);
+  if (y > pageH - 65) {
+    doc.addPage();
+    y = 12;
+  }
 
   const sub = Number(safePo.subtotal) || poItems.reduce((s, it) => s + (Number(it?.quantity ?? it?.qty) || 0) * (Number(it?.rate) || 0), 0);
   const gst = Number(safePo.taxAmount ?? safePo.gstAmount) || 0;

@@ -134,7 +134,7 @@
 [data-theme="dark"] select.form-input { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%2394a3b8' viewBox='0 0 16 16'%3E%3Cpath d='M8 11L3 6h10l-5 5z'/%3E%3C/svg%3E"); }
 [data-theme="dark"] .btn-secondary { background: #1e293b; color: #f1f5f9; border-color: #334155; }
 [data-theme="dark"] .btn-secondary:hover:not(:disabled) { background: #334155; border-color: #475569; }
-[data-theme="dark"] .modal-content { background: #1e293b; }
+[data-theme="dark"] .modal-content { background: rgba(30, 41, 59, 0.96); border-color: rgba(148, 163, 184, 0.18); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06); }
 [data-theme="dark"] .data-table th { background: rgba(30,41,59,0.55); color: #94a3b8; }
 [data-theme="dark"] .data-table td { border-bottom-color: rgba(148,163,184,0.08); }
 [data-theme="dark"] .data-table tr:hover td { background: rgba(51,65,85,0.35); }
@@ -1268,27 +1268,65 @@ textarea.form-input { resize: vertical; min-height: 60px; }
   font-weight: 500;
 }
 
-/* Modal */
+/* Modal — Apple-style frosted sheet + smooth spring pop */
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0,0,0,0.4);
+  padding: 1rem;
+  background: rgba(15, 23, 42, 0.38);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 1000;
-  backdrop-filter: blur(4px);
+  backdrop-filter: blur(8px) saturate(1.15);
+  -webkit-backdrop-filter: blur(8px) saturate(1.15);
+  animation: sdModalFade 0.16s ease-out;
 }
 
 .modal-content {
-  background: white;
-  border-radius: 12px;
-  padding: 2rem;
+  background: var(--surface, #ffffff);
+  border-radius: 16px;
+  padding: 1.75rem;
   max-width: 560px;
-  width: 90%;
-  max-height: 85vh;
+  width: 92%;
+  max-height: 88vh;
   overflow-y: auto;
-  box-shadow: 0 20px 60px rgba(0,0,0,0.2);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  animation: sdModalPop 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  overscroll-behavior: contain;
+}
+
+@keyframes sdModalFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes sdModalPop {
+  from { opacity: 0; transform: translateY(8px) scale(0.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 640px) {
+  .modal-overlay {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .modal-content {
+    width: 100%;
+    max-width: 100%;
+    max-height: 92vh;
+    border-radius: 18px 18px 0 0;
+    padding: 1.25rem 1.1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-overlay,
+  .modal-content,
+  .toast-item,
+  .toast-tick {
+    animation: none !important;
+  }
 }
 
 /* Payment History */
@@ -2722,21 +2760,30 @@ kbd {
 }
 
 .toast-item {
-  background: #fff !important;
-  opacity: 1 !important;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18) !important;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08) !important;
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
   z-index: 10050 !important;
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.85rem 1.25rem;
-  border-radius: 10px;
-  box-shadow: 0 8px 24px rgba(0,0,0,0.12);
+  gap: 0.7rem;
+  padding: 0.75rem 1.1rem;
+  border-radius: 12px;
   font-size: 0.875rem;
   font-weight: 500;
   pointer-events: auto;
-  animation: toast-slide 0.3s ease;
-  max-width: 380px;
+  animation: toast-slide 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  max-width: 400px;
+}
+
+.toast-tick {
+  animation: sdToastTick 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes sdToastTick {
+  0% { transform: scale(0.65); opacity: 0.4; }
+  65% { transform: scale(1.14); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
 }
 
 .toast-message { flex: 1; }
@@ -3468,7 +3515,13 @@ kbd {
   justify-content: center;
   padding: 0.4rem 0.25rem;
 }
-.sidebar.sidebar-collapsed .nav-group-header span:first-child {
+.sidebar.sidebar-collapsed .nav-group-header .nav-group-text {
+  display: none;
+}
+.sidebar.sidebar-collapsed .nav-group-header .nav-group-label {
+  justify-content: center;
+}
+.sidebar.sidebar-collapsed .nav-group-header .nav-group-chevron {
   display: none;
 }
 .sidebar.sidebar-collapsed .nav-btn-nested {
@@ -4424,14 +4477,14 @@ textarea.form-input:focus {
 
 /* --- Modals --- */
 .modal-overlay {
-  background: rgba(15, 23, 42, 0.45);
+  background: rgba(15, 23, 42, 0.38);
 }
 .modal-content {
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 16px 48px rgba(15, 23, 42, 0.18);
+  border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.05);
 }
 .modal-content .section-title,
 .modal-content h3 {
@@ -5174,4 +5227,427 @@ html:not([data-theme="dark"]) .nav-group-header:hover,
 .btn-primary:hover:not(:disabled) {
   background: var(--primary-hover) !important;
   border-color: var(--primary-hover) !important;
+}
+
+
+/* ============================================================================
+   macOS Glass Design System — Toasts, Sheet Modals, Controls & Micro-Polish
+   (Additive layer — preserves all existing layouts, themes & features)
+   ============================================================================ */
+
+/* --- macOS Notification Center Toasts --- */
+.mac-toast-stack {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 10100;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(370px, calc(100vw - 28px));
+  pointer-events: none;
+}
+
+.mac-toast {
+  position: relative;
+  overflow: hidden;
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 12px 13px 13px;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 14px 36px rgba(15, 23, 42, 0.14),
+    0 2px 8px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 0 0 1px rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+  animation: macToastIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+[data-theme="dark"] .mac-toast {
+  background: rgba(30, 41, 59, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 18px 42px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 0 0 1px rgba(0, 0, 0, 0.25);
+  color: #f1f5f9;
+}
+
+.mac-toast:hover {
+  transform: translateY(-1px);
+}
+
+.mac-toast-leaving {
+  animation: macToastOut 0.22s ease forwards !important;
+}
+
+.mac-toast-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--toast-accent, #3b82f6);
+  background: color-mix(in srgb, var(--toast-accent, #3b82f6) 14%, transparent);
+}
+
+.mac-toast-body {
+  flex: 1;
+  min-width: 0;
+  padding-top: 1px;
+}
+
+.mac-toast-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: inherit;
+  margin-bottom: 2px;
+}
+
+.mac-toast-msg {
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+
+[data-theme="dark"] .mac-toast-msg {
+  color: #cbd5e1;
+}
+
+.mac-toast-action {
+  margin-top: 7px;
+  background: color-mix(in srgb, var(--toast-accent, #3b82f6) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--toast-accent, #3b82f6) 28%, transparent);
+  color: var(--toast-accent, #2563eb);
+  border-radius: 8px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.mac-toast-close {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.mac-toast-close:hover {
+  background: rgba(100, 116, 139, 0.14);
+  color: #0f172a;
+}
+
+[data-theme="dark"] .mac-toast-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+}
+
+.mac-toast-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2.5px;
+  width: 100%;
+  background: var(--toast-accent, #3b82f6);
+  opacity: 0.55;
+  transform-origin: left center;
+  animation-name: macToastProgress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@keyframes macToastIn {
+  from { opacity: 0; transform: translateX(28px) scale(0.95); }
+  to   { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+@keyframes macToastOut {
+  from { opacity: 1; transform: translateX(0) scale(1); }
+  to   { opacity: 0; transform: translateX(24px) scale(0.96); }
+}
+
+@keyframes macToastProgress {
+  from { transform: scaleX(1); }
+  to   { transform: scaleX(0); }
+}
+
+/* --- macOS Sheet Modals (Confirm / Prompt / Alert) --- */
+.mac-modal-overlay {
+  backdrop-filter: blur(8px) saturate(140%);
+  -webkit-backdrop-filter: blur(8px) saturate(140%);
+  background: rgba(15, 23, 42, 0.34) !important;
+  animation: macFadeIn 0.18s ease forwards;
+}
+
+.mac-sheet-card {
+  border-radius: 18px !important;
+  padding: 22px 22px 18px !important;
+  background: rgba(255, 255, 255, 0.92) !important;
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.78) !important;
+  box-shadow:
+    0 28px 70px rgba(15, 23, 42, 0.24),
+    0 6px 18px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 0 0 1px rgba(15, 23, 42, 0.07) !important;
+  animation: macSheetIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+[data-theme="dark"] .mac-sheet-card {
+  background: rgba(24, 33, 49, 0.9) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow:
+    0 32px 76px rgba(0, 0, 0, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+}
+
+.mac-sheet-body {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.mac-sheet-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.mac-sheet-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.32;
+}
+
+.mac-sheet-msg {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #475569;
+  white-space: pre-wrap;
+}
+
+[data-theme="dark"] .mac-sheet-msg {
+  color: #cbd5e1;
+}
+
+.mac-sheet-input {
+  margin-top: 12px;
+  width: 100%;
+  border-radius: 10px !important;
+}
+
+.mac-sheet-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.mac-btn-secondary {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: inherit;
+  border-radius: 10px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mac-btn-secondary:hover {
+  background: rgba(148, 163, 184, 0.24);
+}
+
+.mac-btn-primary {
+  border-radius: 10px !important;
+  padding: 7px 16px !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.28);
+}
+
+.mac-btn-danger {
+  background: linear-gradient(180deg, #ef4444 0%, #dc2626 100%) !important;
+  color: #fff !important;
+  border: none !important;
+  border-radius: 10px !important;
+  padding: 7px 16px !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  box-shadow: 0 4px 14px rgba(220, 38, 38, 0.3);
+}
+
+@keyframes macFadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes macSheetIn {
+  from { opacity: 0; transform: scale(0.94) translateY(8px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* --- macOS Ambient Polish across Cards, Inputs, Buttons, Tables & Scrollbars --- */
+.form-input:focus,
+select.form-input:focus,
+textarea.form-input:focus {
+  outline: none;
+  border-color: rgba(37, 99, 235, 0.58) !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16) !important;
+}
+
+.data-table td.text-end,
+.data-table th.text-end {
+  font-variant-numeric: tabular-nums;
+}
+
+.btn {
+  transition: transform 0.12s ease, box-shadow 0.16s ease, background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* macOS refined translucent scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.45);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* --- Smart AI Insights Strip (Dashboard) --- */
+.mac-ai-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(239, 246, 255, 0.88), rgba(245, 243, 255, 0.84));
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid rgba(99, 102, 241, 0.18);
+  box-shadow: 0 6px 20px rgba(79, 70, 229, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+[data-theme="dark"] .mac-ai-strip {
+  background: linear-gradient(135deg, rgba(30, 41, 59, 0.86), rgba(49, 46, 129, 0.28));
+  border-color: rgba(129, 140, 248, 0.24);
+}
+
+.mac-ai-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(255, 255, 255, 0.82);
+  color: #1e293b;
+  transition: transform 0.12s ease, box-shadow 0.15s ease;
+}
+
+.mac-ai-pill:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="dark"] .mac-ai-pill {
+  background: rgba(15, 23, 42, 0.65);
+  color: #e2e8f0;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mac-toast, .mac-toast-leaving, .mac-sheet-card, .mac-modal-overlay, .mac-toast-progress {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* --- Layout Density (Compact Tally Mode) --- */
+[data-density="compact"] .data-table th,
+[data-density="compact"] .data-table td {
+  padding: 5px 8px !important;
+  font-size: 12px !important;
+}
+[data-density="compact"] .form-input {
+  padding-top: 5px !important;
+  padding-bottom: 5px !important;
+  font-size: 12.5px !important;
+}
+[data-density="compact"] .glass-panel {
+  padding: 0.75rem 0.9rem !important;
+}
+.mac-toast {
+  backdrop-filter: blur(var(--mac-blur, 20px)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--mac-blur, 20px)) saturate(180%);
+}
+
+/* --- Upstream-style animated blue progress bar + side-by-side Appearance grid --- */
+@keyframes sdBarShimmer {
+  0%   { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.sd-appearance-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+.sd-appearance-grid > div > .glass-panel {
+  height: 100%;
+  margin-bottom: 0 !important;
 }

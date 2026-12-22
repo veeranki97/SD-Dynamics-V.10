@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Plus, Trash2, FileText, Printer, Search, X, ShoppingCart, IndianRupee, ClipboardList } from 'lucide-react';
+import { confirmAction } from './ConfirmModal';
 import {
   getAllPurchaseOrders,
   savePurchaseOrder,
@@ -302,7 +303,7 @@ function printPO(po, profile, fingerprint, clientsList) {
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    overflow: visible;
   }
   .sheet-spacer { flex: 1 1 auto; min-height: 2mm; }
   
@@ -512,7 +513,7 @@ function printPO(po, profile, fingerprint, clientsList) {
     const doc = iframe.contentDocument || win.document;
     if (!doc || !win) {
       restoreTitle();
-      alert('Print frame unavailable');
+      toast('Print frame unavailable', 'error');
       return;
     }
 
@@ -529,7 +530,7 @@ function printPO(po, profile, fingerprint, clientsList) {
       } catch (err) {
         console.error(err);
         restoreTitle();
-        alert('Print dialog blocked by browser. Please allow popups/printing.');
+        toast('Print dialog blocked by browser. Please allow popups/printing.', 'warning');
       }
       setTimeout(restoreTitle, 60000);
     };
@@ -539,7 +540,7 @@ function printPO(po, profile, fingerprint, clientsList) {
   } catch (e) {
     console.error('printPO failed', e);
     try { document.title = (typeof prevTitle !== 'undefined' ? prevTitle : document.title); } catch (_) {}
-    alert('Failed to generate PO print.');
+    toast('Failed to generate PO print.', 'error');
   }
 }
 
@@ -771,7 +772,13 @@ useEffect(() => {
   };
 
   const remove = async (id) => {
-    if (!confirm('Delete this Purchase Order?')) return;
+    const ok = await confirmAction({
+      title: 'Delete Purchase Order?',
+      message: 'This Purchase Order will be permanently removed.',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
     await deletePurchaseOrder(id);
     toast('Deleted', 'success');
     load();
