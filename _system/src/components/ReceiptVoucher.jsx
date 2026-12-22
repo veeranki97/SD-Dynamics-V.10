@@ -10,6 +10,7 @@ import { planBulkAllocation } from '../utils/bulkPayment';
 import UnassignedBanner from './UnassignedBanner';
 import { toast } from './Toast';
 import { confirmAction } from './ConfirmModal';
+import { useUnsavedGuard } from './UnsavedGuardModal';
 import PageHeader from './PageHeader';
 
 const PAYMENT_MODES = ['Bank Transfer', 'UPI', 'Cash', 'Cheque', 'Card', 'Other'];
@@ -131,7 +132,7 @@ export default function ReceiptVoucher() {
     setShowForm(true);
   };
 
-  const closeForm = () => { setShowForm(false); setForm({ ...emptyForm }); setEditingId(null); };
+  const doCloseForm = () => { setShowForm(false); setForm({ ...emptyForm }); setEditingId(null); };
 
   const updateField = (field, value) => setForm(prev => ({ ...prev, [field]: value }));
 
@@ -171,8 +172,8 @@ export default function ReceiptVoucher() {
   };
 
   const handleSave = async () => {
-    if (!form.clientName.trim()) { toast('Party name required', 'warning'); return; }
-    if (!form.amount || parseFloat(form.amount) <= 0) { toast('Enter valid amount', 'warning'); return; }
+    if (!form.clientName.trim()) { toast('Party name required', 'warning'); return false; }
+    if (!form.amount || parseFloat(form.amount) <= 0) { toast('Enter valid amount', 'warning'); return false; }
     try {
       const existing = editingId ? receipts.find(r => r.id === editingId) : null;
       const receiptId = editingId || ('rcp_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
@@ -250,12 +251,24 @@ export default function ReceiptVoucher() {
       }
 
       toast('Transaction saved', 'success');
-      closeForm();
+      doCloseForm();
       loadData();
+      return true;
     } catch (e) {
       toast(e?.message || 'Failed to save', 'error');
+      return false;
     }
   };
+
+  const rcpGuard = useUnsavedGuard({
+    active: showForm,
+    snapshot: form,
+    label: 'receipt / payment',
+    onSave: handleSave,
+    onDiscard: doCloseForm,
+  });
+
+  const closeForm = () => rcpGuard.confirmLeave(doCloseForm);
 
   const handleDelete = async (id) => {
     const ok = await confirmAction({
@@ -526,6 +539,7 @@ export default function ReceiptVoucher() {
       )}
 
       {/* Primary Form Modal */}
+      {rcpGuard.modal}
       {showForm && (
         <div className="modal-overlay" onClick={closeForm}>
           <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '800px' }}>

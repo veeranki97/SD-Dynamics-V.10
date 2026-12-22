@@ -20,6 +20,7 @@ import { shouldNagBackup, backupNagMessage } from './utils/backupNag';
 import { getSesReminderBuckets, consumeDailySesNag } from './utils/sesTasks';
 import ConfirmModalContainer from './components/ConfirmModal';
 import WelcomeGuide from './components/WelcomeGuide';
+import { requestNavWithGuard } from './components/UnsavedGuardModal';
 
 const SettingsView = lazy(() => import('./components/SettingsView'));
 const ClientsView = lazy(() => import('./components/ClientsView'));
@@ -977,8 +978,10 @@ function App() {
     };
     const onSetView = (ev) => {
       const target = ev?.detail;
-      if (typeof target === 'string' && target) setCurrentView(target);
-      else if (target && typeof target === 'object' && typeof target.view === 'string') setCurrentView(target.view);
+      if (typeof target === 'string' && target) requestNavWithGuard(() => setCurrentView(target));
+      else if (target && typeof target === 'object' && typeof target.view === 'string') {
+        requestNavWithGuard(() => setCurrentView(target.view));
+      }
     };
     window.addEventListener('sd-open-invoice', onOpen);
     window.addEventListener('sd-set-view', onSetView);
@@ -1072,11 +1075,11 @@ function App() {
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
       const k = String(e.key || '').toLowerCase();
       if (k === 'i') { e.preventDefault(); handleNewInvoice(); }
-      else if (k === 'v') { e.preventDefault(); setCurrentView('finbooks'); }
-      else if (k === 'b') { e.preventDefault(); setCurrentView('cashbook'); }
-      else if (k === 'g') { e.preventDefault(); setCurrentView('filing'); }
-      else if (k === 'r') { e.preventDefault(); setCurrentView('reports'); }
-      else if (k === 'h') { e.preventDefault(); setCurrentView('hrm'); }
+      else if (k === 'v') { e.preventDefault(); requestNavWithGuard(() => setCurrentView('finbooks')); }
+      else if (k === 'b') { e.preventDefault(); requestNavWithGuard(() => setCurrentView('cashbook')); }
+      else if (k === 'g') { e.preventDefault(); requestNavWithGuard(() => setCurrentView('filing')); }
+      else if (k === 'r') { e.preventDefault(); requestNavWithGuard(() => setCurrentView('reports')); }
+      else if (k === 'h') { e.preventDefault(); requestNavWithGuard(() => setCurrentView('hrm')); }
     };
     window.addEventListener('keydown', onAltNav);
     return () => window.removeEventListener('keydown', onAltNav);
@@ -1312,7 +1315,7 @@ function App() {
                         type="button"
                         aria-current={isActive ? 'page' : undefined}
                         className={'nav-btn ' + (isActive ? 'nav-btn-active' : '')}
-                        onClick={item.onClick || (() => setCurrentView(item.id))}
+                        onClick={() => requestNavWithGuard(item.onClick || (() => setCurrentView(item.id)))}
                         title={item.label}
                         style={item.id === 'notifications' && notifTotal > 0 ? { position: 'relative' } : undefined}
                       >

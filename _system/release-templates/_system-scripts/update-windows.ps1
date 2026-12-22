@@ -4,7 +4,8 @@
 # and automatically restarts SD-Dynamics.exe.
 
 $ErrorActionPreference = 'Stop'
-$Host.UI.RawUI.WindowTitle = 'SD Dynamics - Updater'
+$ProgressPreference = 'SilentlyContinue'
+try { $Host.UI.RawUI.WindowTitle = 'SD Dynamics - Updater' } catch {}
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if ((Split-Path -Leaf $ScriptDir) -eq '_system-scripts') {

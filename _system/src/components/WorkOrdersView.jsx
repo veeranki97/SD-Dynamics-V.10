@@ -9,6 +9,7 @@ import { formatCurrency, getFYOptions } from '../utils';
 import { toast } from './Toast';
 import { downloadCsv } from '../utils/exportData';
 import { confirmAction } from './ConfirmModal';
+import { useUnsavedGuard } from './UnsavedGuardModal';
 import ActionMenu from './ActionMenu';
 import { sendMailSmart, loadEmailTemplates, resolveEmailTemplate } from '../utils/openMail';
 import { getHsnMaster, getUnitMaster } from '../utils/masterData';
@@ -339,9 +340,9 @@ const updateItem = (idx, field, value) => {
   const removeItem = (idx) =>
     setForm(prev => prev ? { ...prev, items: (prev.items || []).filter((_, i) => i !== idx) } : prev);
 
-  const save = async () => {
-    if (!(form.clientName || '').trim()) { toast('Client is required', 'error'); return; }
-    if (!(form.title || '').trim()) { toast('Title of work is required', 'error'); return; }
+  const save = async (overrideStatus = null) => {
+    if (!(form.clientName || '').trim()) { toast('Client is required', 'error'); return false; }
+    if (!(form.title || '').trim() && overrideStatus !== 'draft') { toast('Title of work is required', 'error'); return false; }
 
     // New forms can already have a generated ID. Determine create/edit by
     // checking whether that ID exists in the persisted work-order list.
@@ -363,11 +364,13 @@ const updateItem = (idx, field, value) => {
     try {
       const woId = form.id || ('wo_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
       await saveWorkOrder({
-        ...form, id: woId, woNumber, items,
+        ...form,
+        ...(overrideStatus ? { status: overrideStatus } : {}),
+        id: woId, woNumber, items,
         approvedBudget: t.total,
         taxable: t.sub, cgst: t.cgst, sgst: t.sgst, igst: t.igst, total: t.total,
       }, { overwrite: true, action: isEditing ? 'update' : 'create' });
-      toast('Work Order saved', 'success');
+      toast(overrideStatus === 'draft' ? 'Work Order saved as draft' : 'Work Order saved', 'success');
       try {
         if (sessionStorage.getItem('sd_return_to_invoice') === '1') {
           sessionStorage.removeItem('sd_return_to_invoice');
@@ -392,10 +395,21 @@ const updateItem = (idx, field, value) => {
       } catch (e) { console.warn('[WO return to invoice]', e); }
       setForm(null);
       load();
+      return true;
     } catch (e) {
       toast(e.message || 'Save failed', 'error');
+      return false;
     }
   };
+
+  const woGuard = useUnsavedGuard({
+    active: !!form,
+    snapshot: form,
+    label: 'Work Order',
+    onSave: () => save(),
+    onSaveDraft: () => save('draft'),
+    onDiscard: () => setForm(null),
+  });
 
   const remove = async (id) => {
     const ok = await confirmAction({
@@ -461,10 +475,11 @@ const updateItem = (idx, field, value) => {
     const t = calcWOTotals(form.items, form.taxRate ?? 18, form.clientState, form.hostState);
     return (
       <div className="page" style={{ width: '100%' }}>
+        {woGuard.modal}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
           <h2 style={{ margin: 0 }}>{form.woNumber ? `Edit ${form.woNumber}` : 'New Work Order'}</h2>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn btn-secondary" onClick={() => setForm(null)}>Cancel</button>
+            <button type="button" className="btn btn-secondary" onClick={() => woGuard.confirmLeave(() => setForm(null))}>Cancel</button>
           <button type="button" className="btn btn-secondary" onClick={() => downloadCsv('Work-Orders-Export.csv', list || [], [
             { key: 'woNumber', label: 'WO Number', get: w => w.woNumber || w.number || w.id },
             { key: 'clientName', label: 'Client', get: w => w.clientName || w.client || '' },
@@ -473,7 +488,7 @@ const updateItem = (idx, field, value) => {
             { key: 'title', label: 'Title', get: w => w.title || w.workTitle || '' },
             { key: 'budget', label: 'Budget', get: w => w.approvedBudget || w.budget || w.totalAmount || '' },
           ])}>Export CSV</button>
-            <button type="button" className="btn btn-primary" onClick={save}>Save Work Order</button>
+            <button type="button" className="btn btn-primary" onClick={() => save()}>Save Work Order</button>
           </div>
         </div>
 

@@ -12,6 +12,7 @@ import UnassignedBanner from './UnassignedBanner';
 import { getPrintSettings } from '../utils/printSettings';
 import { toast } from './Toast';
 import { confirmAction, promptAction } from './ConfirmModal';
+import { useUnsavedGuard } from './UnsavedGuardModal';
 
 // v1.10.31 — UI-C3: Same accent-color helper as ClientsView so the
 // Purchase Bill PDF header rule + totals line pick up the user's brand.
@@ -296,7 +297,7 @@ export default function PurchaseBills() {
     setShowForm(true);
   };
 
-  const closeForm = () => {
+  const doCloseForm = () => {
     setShowForm(false);
     setEditingId(null);
     setForm({ ...emptyForm, items: [{ ...emptyItem }] });
@@ -450,11 +451,11 @@ export default function PurchaseBills() {
     const needsWo = !!form.jobCost || !!form.isSubcontractor || !!form.subcontractor;
     if (needsWo && !(form.workOrderId || form.workOrderNo)) {
       toast('Job cost / subcontractor purchase requires a Work Order', 'error');
-      return;
+      return false;
     }
 
-    if (!form.supplierName.trim()) { toast('Supplier name is required', 'warning'); return; }
-    if (!form.invoiceNumber.trim()) { toast('Invoice number is required', 'warning'); return; }
+    if (!form.supplierName.trim()) { toast('Supplier name is required', 'warning'); return false; }
+    if (!form.invoiceNumber.trim()) { toast('Invoice number is required', 'warning'); return false; }
     // v1.10.58 — reported (#47 item 2, @sangwanmail-eng): "Purchase also
     // save without adding any product." Supplier and invoice number were
     // checked, but nothing verified the bill had any line items, so an
@@ -465,7 +466,7 @@ export default function PurchaseBills() {
     // nothing, and the empty rows also feed the stock/product sync on save.
     if (!form.items.some(i => (i.name || '').trim() && (parseFloat(i.quantity) || 0) * (parseFloat(i.rate) || 0) > 0)) {
       toast('Add at least one item with a quantity and rate', 'warning');
-      return;
+      return false;
     }
     try {
       const totals = calcPurchaseTotal(form.items, form.applyRoundOff);
@@ -663,17 +664,29 @@ export default function PurchaseBills() {
       }
 
       toast(editingId ? 'Purchase updated' : 'Purchase added — items synced to Products', 'success');
-      closeForm();
+      doCloseForm();
       loadPurchases();
       // v1.10.54 — saving a bill upserts its items into the product master
       // (that is what the toast above means by "synced to Products"), so
       // refresh it too. Otherwise a brand-new item would not appear in the
       // suggestions until the page was reloaded.
       loadProducts();
+      return true;
     } catch {
       toast('Failed to save purchase', 'error');
+      return false;
     }
   };
+
+  const pbGuard = useUnsavedGuard({
+    active: showForm,
+    snapshot: form,
+    label: 'Purchase Bill',
+    onSave: handleSave,
+    onDiscard: doCloseForm,
+  });
+
+  const closeForm = () => pbGuard.confirmLeave(doCloseForm);
 
   const handleDelete = async (id) => {
     if (await confirmAction({
@@ -1059,6 +1072,7 @@ export default function PurchaseBills() {
         </div>
       </div>
 
+      {pbGuard.modal}
       {/* Add/Edit Modal */}
       {showForm && (
         <div className="modal-overlay" onClick={closeForm}>

@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Plus, Trash2, FileText, Printer, Search, X, ShoppingCart, IndianRupee, ClipboardList } from 'lucide-react';
 import { confirmAction } from './ConfirmModal';
+import { useUnsavedGuard } from './UnsavedGuardModal';
 import DocumentActivityTimeline from './DocumentActivityTimeline';
 import { findLastVendorPoItemRate } from '../utils/clientHistory';
 import {
@@ -731,15 +732,16 @@ useEffect(() => {
     [form, profile]
   );
 
-  const save = async () => {
-    if (!form.vendorName?.trim()) return toast('Vendor required', 'error');
-    if (!(form.costCenterId || '').trim()) return toast('Cost Center is required', 'error');
+  const save = async (overrideStatus = null) => {
+    if (!form.vendorName?.trim()) { toast('Vendor required', 'error'); return false; }
+    if (!(form.costCenterId || '').trim() && overrideStatus !== 'draft') { toast('Cost Center is required', 'error'); return false; }
     if (!form.poNumber?.trim()) form.poNumber = await nextPONumber();
     const items = (form.items || []).map(it => ({ ...it, amount: calcItemAmount(it) }));
     const totals = calcPOTotals(items, form.taxRate, form.vendorState, profile?.state);
     const isNewPo = !form.id;
     const payload = {
       ...form,
+      ...(overrideStatus ? { status: overrideStatus } : {}),
       site: asText(form.site) || form.site || 'Main Site',
       vendorName: asText(form.vendorName) || form.vendorName || '',
       id: form.id || ('po_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
@@ -752,10 +754,10 @@ useEffect(() => {
       updatedAt: new Date().toISOString(),
     };
     try {
-    if (form.isSubcontract && !(form.workOrderId || form.workOrderNumber)) {
-      toast('Subcontract PO requires a linked Work Order', 'error');
-      return;
-    }
+      if (form.isSubcontract && overrideStatus !== 'draft' && !(form.workOrderId || form.workOrderNumber)) {
+        toast('Subcontract PO requires a linked Work Order', 'error');
+        return false;
+      }
 
       await savePurchaseOrder(payload, { overwrite: true, action: isNewPo ? 'create' : 'update' });
       try {
@@ -765,13 +767,24 @@ useEffect(() => {
           amount: Number(payload.total || payload.grandTotal || 0),
         });
       } catch (_) {}
-      toast(`PO ${payload.poNumber} saved`, 'success');
+      toast(overrideStatus === 'draft' ? `PO ${payload.poNumber} saved as draft` : `PO ${payload.poNumber} saved`, 'success');
       setForm(null);
       load();
+      return true;
     } catch (e) {
       toast(e?.message || 'Save failed', 'error');
+      return false;
     }
   };
+
+  const poGuard = useUnsavedGuard({
+    active: !!form,
+    snapshot: form,
+    label: 'Purchase Order',
+    onSave: () => save(),
+    onSaveDraft: () => save('draft'),
+    onDiscard: () => setForm(null),
+  });
 
   const remove = async (id) => {
     const ok = await confirmAction({
@@ -791,11 +804,12 @@ useEffect(() => {
   if (form) {
     return (
       <div className="page">
+        {poGuard.modal}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
           <h2>{form.poNumber ? `Edit ${form.poNumber}` : 'New Purchase Order'}</h2>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn btn-secondary" onClick={() => setForm(null)}>Cancel</button>
-            <button type="button" className="btn btn-primary" onClick={save}>Save PO</button>
+            <button type="button" className="btn btn-secondary" onClick={() => poGuard.confirmLeave(() => setForm(null))}>Cancel</button>
+            <button type="button" className="btn btn-primary" onClick={() => save()}>Save PO</button>
           </div>
         </div>
         <div className="glass-panel" style={{ padding: 12, display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(180px,1fr))', gap: 12 }}>

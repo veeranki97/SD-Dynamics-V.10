@@ -9,6 +9,19 @@ const NON_TEXT_TYPES = new Set([
   'tel',
 ]);
 
+// Explicit whitelist of genuine acronyms that stay ALL CAPS in Title Case names.
+const KNOWN_ACRONYMS = new Set([
+  'BHEL', 'NTPC', 'SBI', 'HDFC', 'ICICI', 'AXIS', 'PNB', 'BOB', 'IOCL', 'BPCL', 'HPCL',
+  'ONGC', 'SAIL', 'GAIL', 'NHPC', 'PGCIL', 'SECI', 'IREDA', 'PSU', 'SEZ', 'LLP', 'LLC',
+  'PLC', 'OPC', 'HUF', 'AOP', 'BOI', 'NGO', 'AMC', 'GST', 'GSTIN', 'PAN', 'TAN', 'CIN',
+  'DIN', 'HSN', 'SAC', 'IFSC', 'SWIFT', 'UPI', 'NEFT', 'RTGS', 'IMPS', 'TDS', 'TCS',
+  'MSME', 'LUT', 'ERP', 'CRM', 'HQ', 'IT', 'HR', 'AC', 'TV', 'PC', 'LED', 'UPS', 'CCTV',
+  'HVAC', 'DG', 'ROI', 'PDF', 'ID', 'PO', 'WO', 'DC', 'PI', 'CN', 'DN', 'II', 'III', 'IV',
+  'IS', 'ISO', 'BIS', 'MNRE', 'AP', 'TS', 'TN', 'KA', 'KL', 'MH', 'GJ', 'RJ', 'UP', 'MP',
+  'WB', 'DL', 'PB', 'OD', 'UK', 'HP', 'JK', 'CG', 'JH', 'BR', 'AS', 'GA', 'EPC', 'O&M',
+  'MW', 'KW', 'KWP', 'MWP', 'KVA', 'MVA', 'HT', 'LT',
+]);
+
 // Words kept lowercase inside Title Case phrases (unless they are the first word).
 const MINOR_WORDS = new Set(['of', 'and', 'or', 'for', 'in', 'on', 'at', 'to', 'by', 'with', 'a', 'an', 'the', 'as', 'per', 'from']);
 
@@ -147,10 +160,13 @@ export function classifyInput(el) {
   if (UPPERCASE_HINT.test(hint)) return { mode: 'uppercase', spellCheck: false };
   if (NO_AUTOCAP_HINT.test(hint)) return { mode: 'none', spellCheck: false };
 
-  // Textareas default to Sentence case + spellcheck unless opted out (e.g. Sites pipe-delimited lines).
+  // Textareas default to Sentence case + spellcheck, EXCEPT address/site boxes which use Title Case.
   if (tag === 'TEXTAREA') {
     if (/\bsite\b.*\bgstin\b|\|/i.test(el.getAttribute('placeholder') || '')) {
       return { mode: 'none', spellCheck: true };
+    }
+    if (/\b(address|street|locality|area|landmark|city|town|district|village|state|country)\b/i.test(hint) && !SENTENCE_HINT.test(hint)) {
+      return { mode: 'title', spellCheck: true };
     }
     return { mode: 'sentence', spellCheck: true };
   }
@@ -163,33 +179,55 @@ export function classifyInput(el) {
   return { mode: 'none', spellCheck: true };
 }
 
-function capitalizeToken(token, isFirst) {
+function capitalizeToken(token, isFirst, mostlyUpper = false) {
   if (!token) return token;
   const lower = token.toLowerCase();
+  const upper = token.toUpperCase();
   if (CANONICAL_TOKENS[lower]) return CANONICAL_TOKENS[lower];
 
-  // Preserve short intentional acronyms already typed in uppercase (e.g. BHEL, NTPC, SBI, HDFC, AMC).
-  if (/^[A-Z0-9]{2,5}$/.test(token) && /[A-Z]/.test(token)) return token;
+  // Genuine acronyms (whitelisted) stay uppercase even inside all-caps pasted names.
+  const bare = token.replace(/^[([{"']+|[)\]}"',.:;]+$/g, '');
+  if (bare && KNOWN_ACRONYMS.has(bare.toUpperCase())) {
+    return token.replace(bare, bare.toUpperCase());
+  }
+
+  // Preserve short intentional acronyms ONLY when the user is typing mixed case (not Caps Lock / GST portal paste).
+  if (!mostlyUpper && /^[A-Z0-9]{2,4}$/.test(token) && /[A-Z]/.test(token)) {
+    return token;
+  }
 
   // Preserve slash-separated abbreviations like M/s or A/c.
-  if (token.includes('/') && token.length <= 6) {
+  if (token.includes('/') && token.length <= 6 && /^[a-zA-Z]+\/[a-zA-Z]+\.?$/.test(token)) {
     const parts = token.split('/');
     return parts.map((p, idx) => (idx === 0 ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : p.toLowerCase())).join('/');
   }
 
   if (!isFirst && MINOR_WORDS.has(lower)) return lower;
 
+  // Lowercase the rest of the word so ALL-CAPS text like "PRIVATE LIMITED" becomes "Private Limited".
+  const normalized = (mostlyUpper || /^[A-Z]{2,}$/.test(bare)) ? lower : token;
   // Handle hyphenated / parenthesized tokens cleanly (e.g. "(india)" -> "(India)", "co-op" -> "Co-Op").
-  return token.replace(/(^|[-([{"'])([a-zA-Z])/g, (m, prefix, ch) => prefix + ch.toUpperCase());
+  return normalized.replace(/(^|[-([{"'])([a-zA-Z])/g, (m, prefix, ch) => prefix + ch.toUpperCase());
 }
 
-/** Smart Title Case (Capitalize Each Word) preserving acronyms and minor words. */
+/** Smart Title Case (Capitalize Each Word) converting ALL-CAPS pasted names & preserving real acronyms. */
 export function toTitleCaseSmart(value) {
   const s = String(value ?? '');
   if (!s.trim()) return s;
+  const tokens = s.match(/\S+/g) || [];
+  let alphaWords = 0;
+  let upperWords = 0;
+  for (const t of tokens) {
+    const bare = t.replace(/[^a-zA-Z]/g, '');
+    if (bare.length >= 2) {
+      alphaWords++;
+      if (bare === bare.toUpperCase()) upperWords++;
+    }
+  }
+  const mostlyUpper = alphaWords >= 2 && (upperWords / alphaWords) >= 0.65;
   let seenWord = false;
   return s.replace(/\S+/g, (tok) => {
-    const out = capitalizeToken(tok, !seenWord);
+    const out = capitalizeToken(tok, !seenWord, mostlyUpper);
     seenWord = true;
     return out;
   });

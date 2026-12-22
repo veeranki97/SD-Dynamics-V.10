@@ -1327,26 +1327,69 @@ const validateForSave = useCallback(() => {
     onBack();
   };
 
+  const pendingNavRef = useRef(null);
+
+  const runLeaveTarget = () => {
+    const fn = pendingNavRef.current;
+    pendingNavRef.current = null;
+    if (fn) fn();
+    else onBack();
+  };
+
   const leaveActions = {
     saveAndExit: async () => {
       try {
         setAutoSaveStatus('saving');
         await saveInvoiceToDB(true);
         toast('Invoice saved', 'success');
+        isDirty.current = false;
         clearDraft();
         setLeaveModal(false);
-        onBack();
+        runLeaveTarget();
       } catch {
         toast('Save failed — staying on the page so you can retry', 'error');
       }
     },
+    saveDraftAndExit: async () => {
+      try {
+        setAutoSaveStatus('saving');
+        await saveInvoiceToDB(true, { status: 'draft' });
+        toast('Draft saved', 'success');
+        isDirty.current = false;
+        clearDraft();
+        setLeaveModal(false);
+        runLeaveTarget();
+      } catch {
+        toast('Draft save failed — staying on the page so you can retry', 'error');
+      }
+    },
     discardAndExit: () => {
+      isDirty.current = false;
       clearDraft();
       setLeaveModal(false);
-      onBack();
+      runLeaveTarget();
     },
-    cancel: () => setLeaveModal(false),
+    cancel: () => {
+      pendingNavRef.current = null;
+      setLeaveModal(false);
+    },
   };
+
+  // Register global guard so sidebar navigation & shortcuts also trigger this modal
+  useEffect(() => {
+    const fn = (proceed) => {
+      if (isMeaningfulInvoice() && isDirty.current) {
+        pendingNavRef.current = typeof proceed === 'function' ? proceed : null;
+        setLeaveModal(true);
+        return true;
+      }
+      return false;
+    };
+    window.__sdUnsavedGuard = fn;
+    return () => {
+      if (window.__sdUnsavedGuard === fn) window.__sdUnsavedGuard = null;
+    };
+  }, [isMeaningfulInvoice]);
 
   useEffect(() => {
     const handler = (e) => {
@@ -6032,20 +6075,23 @@ const printInvoiceViaIframe = async () => {
         />
       )}
       {leaveModal && (
-        <div className="modal-overlay" onClick={leaveActions.cancel}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+        <div className="modal-overlay mac-modal-overlay" onClick={leaveActions.cancel} style={{ zIndex: 10050 }}>
+          <div className="modal-content mac-sheet-card" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px', padding: '20px 22px' }}>
             <h3 style={{ marginTop: 0 }}>Unsaved changes</h3>
             <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', marginBottom: '1.25rem' }}>
-              This invoice has changes that haven't been saved yet. What do you want to do?
+              This invoice has changes that haven't been saved yet. Do you want to save, save as draft, discard, or keep editing?
             </p>
             <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-              <button className="btn btn-secondary" onClick={leaveActions.cancel}>
+              <button className="btn btn-secondary btn-sm" onClick={leaveActions.cancel}>
                 Keep editing
               </button>
-              <button className="btn btn-secondary" style={{ color: '#dc2626', borderColor: '#fca5a5' }} onClick={leaveActions.discardAndExit}>
+              <button className="btn btn-secondary btn-sm" style={{ color: '#dc2626', borderColor: '#fca5a5' }} onClick={leaveActions.discardAndExit}>
                 Discard &amp; leave
               </button>
-              <button className="btn btn-primary" onClick={leaveActions.saveAndExit}>
+              <button className="btn btn-secondary btn-sm" onClick={leaveActions.saveDraftAndExit}>
+                Save draft
+              </button>
+              <button className="btn btn-primary btn-sm" onClick={leaveActions.saveAndExit}>
                 Save &amp; leave
               </button>
             </div>
