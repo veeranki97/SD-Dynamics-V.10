@@ -3300,18 +3300,31 @@ app.get('/api/check-update', async (req, res) => {
     let releaseUrl = null;
     let releasePublishedAt = null;
     let releaseTag = null;
+    let latestVersion = remote.version;
+    let hasZipAsset = false;
     if (relRes && relRes.ok) {
       const rel = await relRes.json();
       releaseNotes = rel.body || null;
       releaseUrl = rel.html_url || null;
       releasePublishedAt = rel.published_at || null;
       releaseTag = rel.tag_name || null;
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      hasZipAsset = assets.some(a => /\.zip$/i.test(String(a?.name || '')));
+      // Prefer the actual published GitHub Release version when a ZIP asset exists
+      if (releaseTag && hasZipAsset) {
+        latestVersion = String(releaseTag).replace(/^v/i, '');
+      }
     }
+
+    const cmpLatest = compareSemver(latestVersion, pkg.version);
+    const updateAvailableFinal = cmpLatest > 0 && (hasZipAsset || !relRes || !relRes.ok);
 
     res.json({
       current: pkg.version,
-      latest: remote.version,
-      updateAvailable,
+      latest: latestVersion,
+      repoVersion: remote.version,
+      updateAvailable: updateAvailableFinal,
+      hasZipAsset,
       releaseNotes,
       releaseUrl,
       releasePublishedAt,
@@ -3496,6 +3509,34 @@ app.post('/api/control-panel/export-move', async (req, res) => {
   }
 });
 
+function launchUpdaterDetached(script) {
+  if (isWindows) {
+    // Use cmd /c start so a visible PowerShell progress window ALWAYS opens,
+    // even when node.exe was spawned hidden (CreateNoWindow) by SD-Dynamics.exe
+    const child = spawn(
+      'cmd.exe',
+      ['/c', 'start', 'SD Dynamics Updater', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
+      { detached: true, stdio: 'ignore', windowsHide: true }
+    );
+    child.unref();
+    return { ok: true, started: true, message: 'Updater window opened — wait a few seconds and SD Dynamics will restart automatically.' };
+  }
+  return null;
+}
+
+app.post('/api/run-update', async (req, res) => {
+  const script = pickScript('update');
+  if (!script) { res.json({ ok: false, error: 'Updater script not found for this platform' }); return; }
+  try {
+    const winRes = launchUpdaterDetached(script);
+    if (winRes) { res.json(winRes); return; }
+    const result = await runControlScript(script);
+    res.json(result);
+  } catch (e) {
+    res.json({ ok: false, error: e.message });
+  }
+});
+
 app.post('/api/control-panel/launch-script', async (req, res) => {
   // Whitelisted script actions the Control Panel exposes.
   const allowed = new Set(['update', 'restore', 'move', 'stop']);
@@ -3506,13 +3547,7 @@ app.post('/api/control-panel/launch-script', async (req, res) => {
   // Run updater detached on Windows so it can safely stop server.js, apply files, and auto-restart SD-Dynamics.exe
   if (action === 'update' && isWindows) {
     try {
-      const child = spawn(
-        'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
-        { detached: true, stdio: 'ignore', windowsHide: false }
-      );
-      child.unref();
-      res.json({ ok: true, started: true, message: 'Updater opened — wait a few seconds and SD Dynamics will restart automatically.' });
+      res.json(launchUpdaterDetached(script));
     } catch (e) {
       res.json({ ok: false, error: e.message });
     }

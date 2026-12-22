@@ -183,8 +183,13 @@ export default function ControlPanel() {
       const data = await r.json();
       setLastResult({ action, ...data });
       if (data.ok) {
-        doneProg(`${prettyAction(action)} Completed`, action === 'update' ? 'Update launched / completed safely. Your data is backed up.' : 'Completed successfully.');
-        toast(`${prettyAction(action)} completed.`, 'success');
+        if (action === 'update') {
+          doneProg('Updater Started', data.message || 'A PowerShell updater window opened. Wait for it to back up data, apply the update, and restart SD Dynamics automatically.');
+          toast('Updater window opened — SD Dynamics will restart automatically.', 'success', 8000);
+        } else {
+          doneProg(`${prettyAction(action)} Completed`, 'Completed successfully.');
+          toast(`${prettyAction(action)} completed.`, 'success');
+        }
       } else {
         failProg(`${prettyAction(action)} Failed`, data.error || 'See details below.');
         toast(`${prettyAction(action)} failed — ${data.error || 'see details below'}`, 'error');

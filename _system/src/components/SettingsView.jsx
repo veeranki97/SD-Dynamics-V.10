@@ -802,19 +802,22 @@ export default function SettingsView({ onSaved }) {
 
   const handleSettingsUpdateNow = async () => {
     setUpdatingNow(true);
-    toast('Updating… data is backed up first if the server supports it.', 'info', 6000);
+    toast('Starting updater… your data is backed up first.', 'info', 6000);
     try {
       const fn = storeApi.runUpdateNow;
       if (typeof fn === 'function') {
         const result = await fn();
-        toast(result?.ok ? 'Update finished. Reload the page.' : `Update failed — ${result?.error || 'unknown'}`,
-          result?.ok ? 'success' : 'error', 10000);
+        if (result?.ok) {
+          toast(result.message || 'Updater window opened — wait a few seconds and SD Dynamics will restart automatically.', 'success', 10000);
+        } else {
+          toast(`Update failed — ${result?.error || 'unknown'}`, 'error', 10000);
+        }
       } else {
         const data = await storeApi.apiFetch('/api/check-update');
         if (data.updateAvailable) {
-          toast(`v${data.latest} available — use launcher Update, or extract release ZIP over _system.`, 'info', 10000);
+          toast(`v${data.latest} available — open Control Panel → Update Now.`, 'info', 10000);
         } else {
-          toast(data.error || 'No auto-updater in this build. Use HTA → Update.', 'warning', 8000);
+          toast(data.error || 'No auto-updater in this build. Use Control Panel → Update Now.', 'warning', 8000);
         }
       }
     } catch (e) {

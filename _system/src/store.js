@@ -891,15 +891,18 @@ export async function getActivityLogs() {
 }
 
 
-/** v1.10.75-style in-app update (SD). Calls server if route exists. */
+/** Unified in-app update: uses the same Control Panel detached updater endpoint. */
 export async function runUpdateNow() {
   try {
-    const res = await fetch('/api/run-update', { method: 'POST' });
-    if (res.status === 404) {
-      return { ok: false, error: 'Server has no /api/run-update — use HTA launcher Update, or extract release ZIP over _system.' };
-    }
+    const res = await fetch('/api/control-panel/launch-script', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'update' }),
+    });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) return { ok: false, error: data.error || res.statusText };
+    if (!res.ok || data.ok === false) {
+      return { ok: false, error: data.error || res.statusText || 'Could not launch updater' };
+    }
     return { ok: true, ...data };
   } catch (e) {
     return { ok: false, error: e.message || 'network error' };
