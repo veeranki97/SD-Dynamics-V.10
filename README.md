@@ -14,7 +14,7 @@
 
 <br />
 
-<a href="https://github.com/veeranki97/SD-Dynamics-V.10/releases/download/v2.5.8/SD-Dynamics-Windows-Setup-2.5.8.exe"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20Download%20latest%20release-16a34a?style=for-the-badge&labelColor=15803d" alt="Download the latest release" /></a>
+<a href="https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20Download%20latest%20release-16a34a?style=for-the-badge&labelColor=15803d" alt="Download the latest release" /></a>
 &nbsp;
 <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/%F0%9F%A4%9D%20Contribute-2563eb?style=for-the-badge&labelColor=1d4ed8" alt="Contribute to the project" /></a>
 &nbsp;
@@ -104,38 +104,44 @@ SD Dynamics is designed to keep that workflow together while remaining local-fir
 
 ## Latest release
 
-### v2.5.3
+### v2.5.11
 
 | Area | Highlights |
 | --- | --- |
-| **HRMS** | Leave requests with approve/reject flows and balance updates |
-| **Payroll** | Overtime from attendance flowing into payroll and wage registers |
-| **Registers** | Excel-compatible statutory forms with site filters and headers |
-| **Cash Book** | Summary cards, search, in/out filters, Bank Ledger, and Day Book improvements |
-| **Invoices** | Drag-to-reorder lines, currency-aware amount in words, and gross-margin estimates |
-| **Operations** | Ariba SES follow-up tasks from invoice actions |
-| **Fixes** | HRMS layouts/reports, product matching, and WO → invoice client/state handling |
+| **Desktop Installer & Tray** | Native Windows `.exe` installer (`SD-Dynamics-Windows-Setup.exe`) + silent System Tray launcher (`SD-Dynamics.exe`) with right-click Open / Backups / Restart / Exit |
+| **1-Click Auto-Updater** | Automated GitHub Release ZIPs (via GitHub Actions on `v*` tags), "You're up to date!" check, visible PowerShell progress window, pre-update backup, and single-window restart |
+| **Smart Invoicing** | 5-tab **Customise Invoice** modal with live preview, smart client/vendor last-rate auto-fill, executive PDF keep-together pagination, and non-invoice due-date logic |
+| **Accounting & TDS** | Unified Payment Entry (Customer Receive / Vendor Pay / Internal Transfer) with **TDS Receivable / Payable & Bank Charges** split, soft-void receipt reversals (`RV/FY/###`), and Bank Feed `.xls`/`.xlsx`/`.csv` matching |
+| **Data Safety & UX** | Universal **Unsaved Changes** guard (`Keep editing / Discard / Save draft / Save & leave`), smart Title Case for all-caps GST names, macOS frosted glass UI, and consolidated Master Data → Services |
 
-See the [full v2.5.3 release notes](https://github.com/veeranki97/SD-Dynamics-V.10/releases/tag/v2.5.3) or [CHANGELOG.md](CHANGELOG.md).
+See the [full release notes](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest) or [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
 
-### Windows — one command
+### Windows — `.exe` Installer (Recommended)
 
-```powershell
-irm https://raw.githubusercontent.com/veeranki97/SD-Dynamics-V.10/main/install.ps1 | iex
-```
+1. Download **`SD-Dynamics-Windows-Setup-x.x.x.exe`** from the [latest GitHub Release](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest).
+2. Double-click the setup file *(if Windows SmartScreen appears, click **More info → Run anyway** — the installer is unsigned open source)*.
+3. Keep the default install folder (`%LOCALAPPDATA%\Programs\SD Dynamics`) — **no Administrator rights required**.
+4. Tick **Create a desktop shortcut** and click **Install → Finish**.
+5. Launch **SD Dynamics** from the **Desktop icon**:
+   - The app opens in a clean standalone window (no black command window).
+   - A small **SD icon sits in your Windows System Tray** (bottom-right near the clock). Right-click it anytime to **Open SD Dynamics**, **Open Backups Folder**, **Restart Server**, or **Stop & Exit**.
+6. **Updating later:** Open **Settings → App Updates** or **Control Panel → Update Now**. SD Dynamics backs up your live `data/` folder automatically before applying the latest GitHub Release update — your books are never overwritten.
 
-No administrator rights are required. The installer uses your local programs folder and creates a Desktop shortcut.
+> **Prerequisite:** [Node.js LTS](https://nodejs.org/) (v18+) must be installed once on the PC.
 
-### Windows — ZIP launcher
+![SD Dynamics Dashboard](_system/docs/screenshots/dashboard.png)
 
-1. Download the [latest Windows ZIP](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest/download/SD-Dynamics-V.10.zip).
+*Tip: Add more `.png` screenshots inside `_system/docs/screenshots/` (for example `installer-step.png`, `tray-icon.png`) and link them here whenever you capture fresh installer shots.*
+
+### Windows — Manual ZIP / HTA Launcher (Fallback)
+
+1. Download the release ZIP from [GitHub Releases](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest).
 2. **Right-click → Extract All** — do not run the app from inside the ZIP.
-3. Open the extracted folder and launch **`SD Dynamics - WINDOWS.hta`**.
-4. Choose **Install** or **Open App**. Check `READ ME FIRST.txt` if included.
+3. Launch **`SD Dynamics - WINDOWS.hta`** or **`SD-Dynamics.exe`**.
 
-The default local URL is **http://localhost:47371**. If that port is busy, see `data/port.txt`.
+The default local URL is **http://localhost:47371** (or see `_system/data/port.txt`).
 
 ### From source
 

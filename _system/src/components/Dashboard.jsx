@@ -44,6 +44,22 @@ const resolveAlreadyPaid = (bill) => {
   if (fromPayments > 0.005) return Math.round(fromPayments * 100) / 100;
   return parseMoney(bill?.paidAmount);
 };
+const isReceivableDueType = (t) => {
+  // Only true receivable invoices track Due Date & Overdue days (Zoho / Tally / ERPNext standard).
+  const s = String(t || 'tax-invoice').toLowerCase().replace(/[\s_]+/g, '-');
+  if (!s || s === 'invoice') return true;
+  if (/quotation|estimate|proforma|challan|delivery|credit/.test(s)) return false;
+  return true;
+};
+const docNoun = (t) => {
+  const s = String(t || 'tax-invoice').toLowerCase();
+  if (/quotation|estimate/.test(s)) return 'quotation';
+  if (/proforma/.test(s)) return 'proforma';
+  if (/challan|delivery/.test(s)) return 'delivery challan';
+  if (/credit/.test(s)) return 'credit note';
+  if (/debit/.test(s)) return 'debit note';
+  return 'invoice';
+};
 const isPaymentDocType = (t) => {
   // Tax invoices + Proforma (advance). Not quotation / DC / credit / debit notes.
   const s = String(t || 'tax-invoice').toLowerCase().replace(/[\s_]+/g, '-');
@@ -573,9 +589,12 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
       // which (a) made N round-trips serialised and (b) silently stopped on the
       // first failure. Now we collect dirty bills and save them concurrently via
       // allSettled so one slow save can't block the rest.
+      // Auto-detect overdue ONLY for receivable invoices (never Quotations, Proformas, DCs, or Credit Notes).
       const dirty = data.filter(bill => {
+        if (!isReceivableDueType(bill.invoiceType || bill.data?.invoiceType)) return false;
         const dueDate = bill.data?.details?.dueDate;
-        return dueDate && dueDate < today && bill.status !== 'paid' && bill.status !== 'overdue';
+        const st = String(bill.status || '').toLowerCase();
+        return dueDate && dueDate < today && !['paid', 'overdue', 'cancelled', 'converted', 'accepted', 'draft'].includes(st);
       });
       if (dirty.length > 0) {
         const updates = dirty.map(bill => { bill.status = 'overdue'; return saveBill(bill, { overwrite: true }); });
@@ -666,25 +685,27 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
 
 
   const handleDelete = async (bill) => {
+    const noun = docNoun(bill.invoiceType || bill.data?.invoiceType);
+    const NounCap = noun.charAt(0).toUpperCase() + noun.slice(1);
     // No hard delete for GST documents — cancel keeps number + audit trail
     if ((bill.status || '') === 'cancelled') {
-      toast('Invoice is already cancelled', 'info');
+      toast(`${NounCap} is already cancelled`, 'info');
       return;
     }
     const paid = Number(bill.paidAmount || bill.paid || 0) || 0;
     if (paid > 0.009) {
-      toast('Cannot cancel: invoice has payments (₹' + paid.toLocaleString('en-IN') + '). Reverse receipts first.', 'error');
+      toast(`Cannot cancel: ${noun} has payments (₹` + paid.toLocaleString('en-IN') + '). Reverse receipts first.', 'error');
       return;
     }
     const ok = await confirmAction({
-      title: 'Cancel this invoice?',
-      message: `Invoice ${bill.invoiceNumber} will be marked Cancelled (kept for GST audit). Numbers are never reused. Stock will be restored for linked products.`,
-      confirmLabel: 'Mark Cancelled',
+      title: `Cancel this ${noun}?`,
+      message: `${NounCap} ${bill.invoiceNumber} will be marked Cancelled (kept for audit). Numbers are never reused.${noun === 'invoice' ? ' Stock will be restored for linked products.' : ''}`,
+      confirmLabel: `Cancel ${noun}`,
       tone: 'warning',
     });
     if (!ok) return;
     try {
-      if (bill.data?.items) {
+      if (bill.data?.items && isReceivableDueType(bill.invoiceType || bill.data?.invoiceType)) {
         const products = await getAllProducts();
         for (const item of bill.data.items) {
           if (!item.productId) continue;
@@ -695,7 +716,7 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
       }
       const updated = { ...bill, status: 'cancelled', cancelledAt: new Date().toISOString() };
       await saveBill(updated, { overwrite: true });
-      toast('Invoice cancelled (GST-safe). Number retained.', 'success');
+      toast(`${NounCap} cancelled. Number retained.`, 'success');
       loadBills();
     } catch (e) {
       toast(e?.message || 'Failed to cancel', 'error');
@@ -2297,17 +2318,17 @@ const openPaymentModal = (bill) => {
           <button type="button" className="btn btn-secondary" disabled={bulkBusy}
             style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
             onClick={() => bulkPrintByFilter('unpaid')}>
-            <Clock size={12} /> Unpaid ({filtered.filter(b => (b.status || 'unpaid') === 'unpaid').length})
+            <Clock size={12} /> Unpaid ({filtered.filter(b => isReceivableDueType(b.invoiceType || b.data?.invoiceType) && (b.status || 'unpaid') === 'unpaid').length})
           </button>
           <button type="button" className="btn btn-secondary" disabled={bulkBusy}
             style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
             onClick={() => bulkPrintByFilter('overdue')}>
-            <AlertTriangle size={12} /> Overdue ({filtered.filter(b => b.status === 'overdue').length})
+            <AlertTriangle size={12} /> Overdue ({filtered.filter(b => isReceivableDueType(b.invoiceType || b.data?.invoiceType) && b.status === 'overdue').length})
           </button>
           <button type="button" className="btn btn-secondary" disabled={bulkBusy}
             style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
             onClick={() => bulkPrintByFilter('paid')}>
-            <CheckCircle size={12} /> Paid ({filtered.filter(b => b.status === 'paid').length})
+            <CheckCircle size={12} /> Paid ({filtered.filter(b => isReceivableDueType(b.invoiceType || b.data?.invoiceType) && b.status === 'paid').length})
           </button>
         </div>
 
@@ -2395,24 +2416,24 @@ const openPaymentModal = (bill) => {
                     if (!m) { const d = new Date(s); return Number.isNaN(d.getTime()) ? null : d; }
                     return new Date(+m[1], +m[2] - 1, +m[3]);
                   };
-                  const dueRaw = bill.data?.details?.dueDate || bill.dueDate;
+                  const isReceivable = isReceivableDueType(bill.invoiceType || bill.data?.invoiceType);
+                  const dueRaw = isReceivable ? (bill.data?.details?.dueDate || bill.dueDate) : null;
                   const invRaw = bill.invoiceDate || bill.data?.details?.invoiceDate;
                   const dueD = parseYmd(dueRaw);
                   const invD = parseYmd(invRaw);
                   const todayD = new Date(); todayD.setHours(0,0,0,0);
-                  // Open docs: days past due (if due set), else days since invoice date (aging)
+                  // Only receivable invoices track days overdue / due remaining
                   let daysOverdue = null;
-                  let rawDiff = null; // raw day difference: positive = past due, negative = future days remaining
-                  if (status !== 'paid' && status !== 'cancelled') {
-                    const base = dueD || invD;
-                    if (base) {
-                      const b0 = new Date(base); b0.setHours(0,0,0,0);
-                      rawDiff = Math.floor((todayD - b0) / 86400000);
-                      daysOverdue = dueD ? Math.max(0, rawDiff) : Math.max(0, rawDiff);
-                    }
+                  let rawDiff = null;
+                  if (isReceivable && dueD && status !== 'paid' && status !== 'cancelled') {
+                    const b0 = new Date(dueD); b0.setHours(0,0,0,0);
+                    rawDiff = Math.floor((todayD - b0) / 86400000);
+                    daysOverdue = Math.max(0, rawDiff);
                   }
-                  const isOverdue = (daysOverdue != null && daysOverdue > 0 && dueD && status !== 'paid' && status !== 'cancelled')
-                    || status === 'overdue';
+                  const isOverdue = isReceivable && (
+                    (daysOverdue != null && daysOverdue > 0 && dueD && status !== 'paid' && status !== 'cancelled')
+                    || status === 'overdue'
+                  );
                   const billCurrency = bill.currency || bill.data?.invoiceOptions?.currency || 'INR';
                   return (
                     <tr key={bill.id} className={isOverdue || status === 'overdue' ? 'row-overdue' : ''}
@@ -2442,7 +2463,7 @@ const openPaymentModal = (bill) => {
                         {billCurrency !== 'INR' && !visibleColumns.currency && <span className="currency-chip">{billCurrency}</span>}
                       </td>}
                       {visibleColumns.currency && <td className="text-muted">{billCurrency}</td>}
-                      {visibleColumns.dueDate && <td className="text-muted">{bill.data?.details?.dueDate ? new Date(bill.data.details.dueDate).toLocaleDateString('en-IN') : <span className="cell-empty">—</span>}</td>}
+                      {visibleColumns.dueDate && <td className="text-muted">{isReceivable && bill.data?.details?.dueDate ? new Date(bill.data.details.dueDate).toLocaleDateString('en-IN') : <span className="cell-empty">—</span>}</td>}
                       {visibleColumns.daysOverdue && <td className="text-muted" style={{
                         color: daysOverdue > 0 ? '#dc2626' : (rawDiff != null && rawDiff < 0 ? '#2563eb' : undefined),
                         fontWeight: (daysOverdue > 0 || (rawDiff != null && rawDiff < 0)) ? 600 : undefined
@@ -2569,7 +2590,9 @@ const openPaymentModal = (bill) => {
                           { label: 'Email', onClick: () => shareEmail(bill) },
                           (String(bill.invoiceType||'').includes('quot')) ? { label: 'Mark Draft', onClick: () => handleStatusChange(bill, 'draft') } : null,
                           (String(bill.invoiceType||'').includes('quot')) ? { label: 'Mark Sent', onClick: () => handleStatusChange(bill, 'sent') } : null,
-                          (String(bill.invoiceType||'').includes('quot')) ? { label: 'Mark Accepted', onClick: () => handleStatusChange(bill, 'accepted') } : null,
+                          (String(bill.invoiceType||'').includes('quot') || String(bill.invoiceType||'').includes('estimate'))
+                            && !['accepted', 'cancelled', 'converted'].includes(String(bill.status || '').toLowerCase())
+                            ? { label: 'Mark Accepted', onClick: () => handleStatusChange(bill, 'accepted') } : null,
                           isPaymentDocType(bill.invoiceType) && (status === 'overdue' || status === 'unpaid' || status === 'partial') && ((bill.totalAmount || 0) - (bill.paidAmount || 0) > 0.01)
                             ? { label: 'Send Reminder', onClick: () => sendReminder({ ...bill, clientPhone: getClientPhone(bill) }) } : null,
                           { label: 'Ariba SES follow-up', onClick: () => {
@@ -2586,18 +2609,7 @@ const openPaymentModal = (bill) => {
                               }
                             } catch (e) { toast(e.message || 'Could not create task', 'error'); }
                           } },
-                          (String(bill.invoiceType||'').includes('quot') || String(bill.invoiceType||'').includes('estimate'))
-                            && String(bill.status||'').toLowerCase() !== 'accepted'
-                            && String(bill.status||'').toLowerCase() !== 'cancelled'
-                            && String(bill.status||'').toLowerCase() !== 'converted'
-                            ? { label: 'Mark as Accepted', onClick: async () => {
-                                try {
-                                  await saveBill({ ...bill, status: 'accepted' }, { overwrite: true });
-                                  toast('Quotation marked Accepted', 'success');
-                                  loadBills();
-                                } catch (e) { toast(e.message || 'Failed', 'error'); }
-                              } } : null,
-                          { label: 'Cancel invoice', onClick: () => handleDelete(bill), danger: true },
+                          { label: `Cancel ${docNoun(bill.invoiceType || bill.data?.invoiceType)}`, onClick: () => handleDelete(bill), danger: true },
                         ].filter(Boolean)} />
                       </td>}
                     </tr>

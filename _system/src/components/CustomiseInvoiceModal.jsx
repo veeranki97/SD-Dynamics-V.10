@@ -1,7 +1,27 @@
 // Upstream-inspired 5-tab "Customise Invoice" modal with live side-by-side InvoicePreview.
-import { useState } from 'react';
+import React, { useState } from 'react';
 import { X, SlidersHorizontal } from 'lucide-react';
 import InvoicePreview from './InvoicePreview';
+
+class PreviewErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, msg: '' };
+  }
+  static getDerivedStateFromError(err) {
+    return { hasError: true, msg: err?.message || 'Preview error' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ padding: 24, textAlign: 'center', color: '#64748b', fontSize: 13 }}>
+          Live preview unavailable ({this.state.msg}). Your changes still apply to the invoice &amp; PDF.
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const TABS = [
   { id: 'look', label: 'Look & paper' },
@@ -70,7 +90,7 @@ export default function CustomiseInvoiceModal({
   if (!open) return null;
 
   const isChecked = (key) => {
-    if (key === 'showGST') return !!showGST;
+    if (key === 'showGST') return invoiceOptions.showGST !== undefined ? !!invoiceOptions.showGST : !!showGST;
     if (['showRoundOff', 'showCess', 'reverseCharge', 'hideHsnSummary'].includes(key)) return !!invoiceOptions[key];
     return invoiceOptions[key] !== false;
   };
@@ -131,9 +151,15 @@ export default function CustomiseInvoiceModal({
 
           <div style={{ overflow: 'auto', border: '1px solid var(--border)', borderRadius: 12, background: '#f8fafc', padding: 10 }}>
             {previewProps ? (
-              <div style={{ transform: 'scale(0.68)', transformOrigin: 'top left', width: '147%' }}>
-                <InvoicePreview {...previewProps} />
-              </div>
+              <PreviewErrorBoundary>
+                <div style={{ transform: 'scale(0.68)', transformOrigin: 'top left', width: '147%' }}>
+                  <InvoicePreview
+                    {...previewProps}
+                    options={previewProps.options || invoiceOptions}
+                    previewOnly
+                  />
+                </div>
+              </PreviewErrorBoundary>
             ) : (
               <div style={{ color: '#64748b', fontSize: 13, textAlign: 'center', padding: 32 }}>Live preview ready</div>
             )}

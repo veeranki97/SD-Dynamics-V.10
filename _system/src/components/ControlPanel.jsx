@@ -166,7 +166,33 @@ export default function ControlPanel() {
     }
   };
 
-  const launchScript = async (action) => {
+  const launchScript = async (action, { force = false } = {}) => {
+    // Upstream / premium behavior: check if already on the latest version BEFORE launching updater
+    if (action === 'update' && !force) {
+      setBusy('update');
+      try {
+        const chk = await fetch('/api/check-update').then(r => r.json()).catch(() => null);
+        if (chk && !chk.error && !chk.updateAvailable) {
+          setBusy(null);
+          const reinstall = await confirmAction({
+            title: "You're up to date!",
+            message: `SD Dynamics v${chk.current} is already the latest published version${chk.latest ? ` (latest: v${chk.latest})` : ''}. No update is needed.`,
+            confirmLabel: 'Reinstall Latest',
+            cancelLabel: 'OK',
+            tone: 'primary',
+          });
+          if (!reinstall) {
+            setLastResult({ action: 'update', ok: true, message: `You're up to date on v${chk.current}.` });
+            toast(`Up to date — v${chk.current}`, 'success');
+            return;
+          }
+          return launchScript('update', { force: true });
+        }
+      } catch (_) {
+        // Proceed cleanly if update check cannot reach GitHub
+      }
+    }
+
     setBusy(action);
     setLastResult(null);
     startProg(

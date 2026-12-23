@@ -4,9 +4,9 @@ A plain-language guide for everyday use. No coding background needed.
 If you only have two minutes, start with [Quick Start](#2-quick-start).
 
 > **TL;DR**  
-> 1. Extract the release ZIP and open **`SD Dynamics - WINDOWS.hta`** (or your platform launcher).  
-> 2. First run installs Node if needed, builds the app, and opens it on **localhost**.  
-> 3. Your data lives in **`_system/data/`** (SQLite + JSON mirror). Back that folder up regularly.
+> 1. Install using **`SD-Dynamics-Windows-Setup-x.x.x.exe`** (from GitHub Releases) and open the **SD Dynamics** desktop icon.  
+> 2. SD Dynamics runs silently in your **Windows System Tray** (bottom-right near the clock) and opens on **localhost**.  
+> 3. Your data lives in **`_system/data/`** (SQLite + JSON mirror). Back that folder up regularly — updates never touch it.
 
 **Product:** Offline GST billing & service/project ERP for Indian contractors, O&M, and service businesses.  
 **Repo:** https://github.com/veeranki97/SD-Dynamics-V.10  
@@ -54,13 +54,25 @@ SD Dynamics is a **local desktop-style web app** (React + Node) for:
 
 ## 2. Quick Start
 
-### Windows
+### Windows (`.exe` Installer — Recommended)
 
-1. Download the latest release ZIP from GitHub Releases.  
-2. Extract to a stable folder (e.g. `Documents\SD-Dynamics`).  
-3. Double-click **`SD Dynamics - WINDOWS.hta`**.  
-4. Use **Install** on first run, then **Open App**.  
-5. Browser opens at something like `http://localhost:47371` (port may vary; see `data/port.txt`).
+1. Install [Node.js LTS](https://nodejs.org/) (v18+) once on the PC.  
+2. Download **`SD-Dynamics-Windows-Setup-x.x.x.exe`** from GitHub Releases.  
+3. Run the installer (no admin rights needed; installs to `%LOCALAPPDATA%\Programs\SD Dynamics`).  
+4. Double-click the **SD Dynamics** Desktop icon — the app opens automatically and keeps a tray icon near the Windows clock (right-click for **Open / Open Backups Folder / Restart Server / Stop & Exit**).  
+5. To update later, open **Settings → App Updates** or **Control Panel → Update Now** — SD Dynamics checks GitHub Releases, tells you if you're already up to date, backs up `data/`, updates safely, and restarts cleanly.
+
+### Recording Customer TDS Short-Payments (e.g. ₹1,00,000 invoice, ₹98,000 received)
+
+Do **not** enter just ₹98,000 in a plain receipt — that leaves ₹2,000 showing as unpaid/pending forever. Instead:
+
+1. Open **Financial Books → Vouchers → Payment Entry → Receive (Customer)** (or map directly inside **Cash & Bank → Bank Feed**).  
+2. Enter **Amount Received (Cash/Bank)** = `98000` and **TDS Deducted** = `2000` (194C/194J, 1% or 2%).  
+3. Allocate **`100000`** against the invoice and click **Save**.  
+4. Result:
+   - **Bank** debited `₹98,000` (matches your bank statement exactly!)
+   - **TDS Receivable (26AS)** debited `₹2,000` (shows in **Reports → CA Reports → TDS Summary**)
+   - **Sundry Debtors** credited `₹1,00,000` — **invoice status becomes `Paid` (`₹0` pending)!**
 
 ### First-run checklist
 

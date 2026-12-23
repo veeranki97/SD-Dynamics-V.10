@@ -5370,27 +5370,43 @@ const printInvoiceViaIframe = async () => {
                 )}
               </div>
               <div className="form-group">
-                <label className="form-label">Invoice Date</label>
+                <label className="form-label">
+                  {/quotation|estimate/i.test(invoiceType) ? 'Quotation Date'
+                    : /proforma/i.test(invoiceType) ? 'Proforma Date'
+                    : /challan|delivery/i.test(invoiceType) ? 'Challan Date'
+                    : /credit/i.test(invoiceType) ? 'Credit Note Date'
+                    : 'Invoice Date'}
+                </label>
                 <input type="date" className="form-input" value={details.invoiceDate}
                   onChange={(e) => {
                     const invoiceDate = e.target.value;
+                    const needsDue = !/quotation|estimate|proforma|challan|delivery|credit/i.test(invoiceType);
                     let dueDate = details.dueDate;
-                    if (invoiceDate) {
+                    if (needsDue && invoiceDate) {
                       const d = new Date(invoiceDate + 'T12:00:00');
                       if (!Number.isNaN(d.getTime())) {
                         d.setDate(d.getDate() + 30);
                         dueDate = d.toISOString().slice(0, 10);
                       }
                     }
-                    setDetails({ ...details, invoiceDate, dueDate });
+                    setDetails({ ...details, invoiceDate, ...(needsDue ? { dueDate } : {}) });
                   }} />
               </div>
-              <div className="form-group">
-                <label className="form-label">Due Date <span style={{ fontWeight: 500, color: 'var(--text-muted)', fontSize: '0.72rem' }}>(auto +30d)</span></label>
-                <input type="date" className="form-input" value={details.dueDate}
-                  title="Defaults to Invoice Date + 30 days; override anytime"
-                  onChange={(e) => setDetails({ ...details, dueDate: e.target.value })} />
-              </div>
+              {!/challan|delivery|credit/i.test(invoiceType) && (
+                <div className="form-group">
+                  <label className="form-label">
+                    {/quotation|estimate|proforma/i.test(invoiceType) ? 'Valid Until' : 'Due Date'}{' '}
+                    <span style={{ fontWeight: 500, color: 'var(--text-muted)', fontSize: '0.72rem' }}>
+                      {/quotation|estimate|proforma/i.test(invoiceType) ? '(optional)' : '(auto +30d)'}
+                    </span>
+                  </label>
+                  <input type="date" className="form-input" value={details.dueDate || ''}
+                    title={/quotation|estimate|proforma/i.test(invoiceType)
+                      ? 'Optional validity date for this quote/proforma'
+                      : 'Defaults to Invoice Date + 30 days; override anytime'}
+                    onChange={(e) => setDetails({ ...details, dueDate: e.target.value })} />
+                </div>
+              )}
               <div className="form-group">
                 <label className="form-label">Bill period start</label>
                 <input type="date" className="form-input"
@@ -6055,7 +6071,6 @@ const printInvoiceViaIframe = async () => {
           invoiceOptions={invoiceOptions}
           setInvoiceOptions={setInvoiceOptions}
           showGST={showGST}
-          setShowGST={setShowGST}
           taxInclusive={taxInclusive}
           setTaxInclusive={setTaxInclusive}
           previewProps={{
@@ -6068,9 +6083,8 @@ const printInvoiceViaIframe = async () => {
             customTerms,
             customNotes,
             extraSections,
-            invoiceOptions,
-            showGST,
-            taxInclusive,
+            options: invoiceOptions,
+            previewOnly: true,
           }}
         />
       )}

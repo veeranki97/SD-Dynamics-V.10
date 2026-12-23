@@ -5,8 +5,8 @@
 export const GUIDE_CONTENT = [
   { type: 'h1', text: 'SD Dynamics — User Guide' },
   { type: 'p', text: 'Plain-language guide for GST billing, work orders, purchase orders, and books. Use Ctrl+F (or PDF search) to find a topic.' },
-  { type: 'p', text: 'Last updated: 3 November 2026, based on the latest repository update.' },
-  { type: 'note', text: 'TL;DR — Extract the release ZIP → open SD Dynamics launcher → data lives in _system/data/ (SQLite + JSON mirror). Back that folder up regularly. PIN locks the screen only; it is not full disk encryption.' },
+  { type: 'p', text: 'Last updated: 23 December 2026 — updated for Windows .exe installer, System Tray, auto-updater, Customise Invoice, TDS Payment Entry, and Unsaved Changes protection.' },
+  { type: 'note', text: 'TL;DR — Install with SD-Dynamics-Windows-Setup.exe → launch the SD Dynamics desktop icon → right-click the System Tray icon for Open / Backups / Restart / Exit. Your data lives in _system/data/ (SQLite + JSON mirror) and is never overwritten on update. PIN locks the screen only.' },
   { type: 'spacer' },
 
   { type: 'h2', text: '1. What is SD Dynamics?' },
@@ -30,12 +30,13 @@ export const GUIDE_CONTENT = [
 
   { type: 'h2', text: '2. Quick Start' },
   { type: 'ol', items: [
-    'Download the latest release ZIP from GitHub (veeranki97/SD-Dynamics-V.10).',
-    'Extract to a stable folder. Open “SD Dynamics - WINDOWS.hta” (or platform launcher).',
-    'First run: Install → Open App. Browser opens on localhost (port may be in data/port.txt).',
+    'Install Node.js LTS (v18+) once on the PC, then download SD-Dynamics-Windows-Setup.exe from GitHub Releases (veeranki97/SD-Dynamics-V.10).',
+    'Run Setup (no admin rights needed), keep the desktop shortcut checked, and launch SD Dynamics.',
+    'The SD tray icon sits near the Windows clock — right-click it for Open, Open Backups Folder, Restart Server, or Stop & Exit.',
     'Settings → Company profile: name, address, GSTIN, state, bank/UPI.',
-    'Work → Master data: cost centres, HSN/SAC, units, services.',
-    'Add a client → New Invoice → save. Turn on Backup under Settings → Backup & trash.',
+    'Master data: cost centres, HSN/SAC, units, and Services (consolidated here — no duplicate sidebar link).',
+    'Add a client → New Invoice → Customise (5-tab live preview) → Save. All forms warn before discarding unsaved edits.',
+    'For TDS short-payments (e.g. ₹1,00,000 invoice, ₹98,000 received), use Financial Books → Vouchers → Payment Entry (or Bank Feed Map): Net Cash = 98,000, TDS Deducted = 2,000 → invoice marks Paid and ₹2,000 posts to TDS Receivable.',
   ]},
   { type: 'spacer' },
 
