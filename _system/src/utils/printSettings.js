@@ -559,6 +559,7 @@ export async function buildVectorInvoicePdf({
     : ['saidurga', 'classic', 'modern', 'minimal'].includes(explicitStyle) ? explicitStyle : 'classic';
 
   const isDeliveryChallan = /challan|delivery/i.test(String(invoiceType || ''));
+  const isNonPayableDoc = /challan|delivery|quotation|estimate|credit/i.test(String(invoiceType || ''));
   const typeConfig = INVOICE_TYPES[invoiceType] || INVOICE_TYPES['tax-invoice'];
   const opt = (key, fallback = true) => {
     if (invoiceOptions && invoiceOptions[key] !== undefined) return invoiceOptions[key];
@@ -580,7 +581,7 @@ export async function buildVectorInvoicePdf({
   const showPlaceOfSupply = opt('showPlaceOfSupply', true);
   const showInvoiceNumber = opt('showInvoiceNumber', true);
   const showInvoiceDate = opt('showInvoiceDate', true);
-  const showDueDate = opt('showDueDate', true);
+  const showDueDate = isNonPayableDoc ? false : opt('showDueDate', true);
   const showHSN = opt('showHSN', true);
   const showItemQty = opt('showItemQty', true);
   const showItemUnit = opt('showItemUnit', true);
@@ -590,9 +591,10 @@ export async function buildVectorInvoicePdf({
   const showSubtotal = isDeliveryChallan ? false : opt('showSubtotal', true);
   const showAmountWords = isDeliveryChallan ? false : opt('showAmountWords', true);
   const showRoundOff = isDeliveryChallan ? false : opt('showRoundOff', false);
-  const showBankDetails = isDeliveryChallan ? false : opt('showBankDetails', true);
+  const showBankDetails = isNonPayableDoc ? false : opt('showBankDetails', true);
   const showAccountLabel = opt('showAccountLabel', false);
-  const showUPI = isDeliveryChallan ? false : opt('showUPI', true);
+  // Industry standard (Zoho/Tally/Swipe): NO UPI payment QR on Quotations, Estimates, Delivery Challans, or Credit Notes
+  const showUPI = isNonPayableDoc ? false : opt('showUPI', true);
   const showSignature = opt('showSignature', true);
   const showSignatoryText = opt('showSignatoryText', true);
   const showTerms = opt('showTerms', true);
@@ -855,7 +857,7 @@ export async function buildVectorInvoicePdf({
   if (cess > 0 && !isDeliveryChallan) taxRowsList.push(['GST Cess', fmtAmt(cess)]);
   if (tcsAmount > 0 && !isDeliveryChallan) taxRowsList.push([`TCS${invoiceOptions.tcsSection ? ` (${invoiceOptions.tcsSection} @${invoiceOptions.tcsRate || 0}%)` : ''}`, fmtAmt(tcsAmount)]);
   if (invoiceDiscountAmt > 0 && !isDeliveryChallan) taxRowsList.push(['Less : Discount on total', `- ${fmtAmt(invoiceDiscountAmt)}`]);
-  if (!isDeliveryChallan && (showRoundOff || Math.abs(roundOff) >= 0.005)) {
+  if (!isDeliveryChallan && invoiceOptions?.showRoundOff !== false && (showRoundOff || Math.abs(roundOff) >= 0.005)) {
     const rSign = roundOff < -0.004 ? '-' : (roundOff > 0.004 ? '+' : '');
     taxRowsList.push(['Round Off', `${rSign}${curSym} ${fmtAmt(Math.abs(roundOff))}`]);
   }
@@ -864,7 +866,7 @@ export async function buildVectorInvoicePdf({
   const paidForQr = Number(invoiceOptions?.paidAmount ?? invoiceOptions?.billPaidAmount ?? 0) || 0;
   const upiPayAmt = Math.max(0, Math.round((grandTotal - paidForQr) * 100) / 100);
   let qrDataUrl = null;
-  if (QRCodeMod && showUPI && ps.showUPI !== false && upiId && upiPayAmt > 0 && !isDeliveryChallan) {
+  if (QRCodeMod && showUPI && ps.showUPI !== false && upiId && upiPayAmt > 0 && !isNonPayableDoc) {
     try {
       const upiUri = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(profile.businessName || '')}&am=${upiPayAmt.toFixed(2)}&cu=INR`;
       qrDataUrl = await QRCodeMod.toDataURL(upiUri, { errorCorrectionLevel: 'M', margin: 0, width: 180 });
@@ -2114,15 +2116,21 @@ export async function buildVectorInvoicePdf({
       setStroke(0.24, ruleRgb);
       doc.line(marginX, 8, pageW - marginX, 8);
     }
-    const footAnchorY = pageH - Math.max(9, marginBottom + 2);
-    setStroke(0.24, ruleRgb);
-    doc.line(marginX, footAnchorY - 3.2, marginX + boxW, footAnchorY - 3.2);
-    cellText(`This is a Computer Generated ${typeConfig?.label || 'Document'} · Generated on ${genTimestamp}`, pageW / 2, footAnchorY - 0.3, { size: 6.6, color: MUTED, align: 'center' });
-    if (shaHex) {
-      cellText(`SHA-256: ${shaHex}`, pageW / 2, footAnchorY + 3.2, { size: 6.6, color: INK, align: 'center' });
-    }
+    const footAnchorY = pageH - Math.max(10.5, marginBottom + 4);
+    setStroke(0.22, ruleRgb);
+    doc.line(marginX, footAnchorY - 3.6, marginX + boxW, footAnchorY - 3.6);
+    cellText(`Computer-generated ${typeConfig?.label || 'Document'} · Generated ${genTimestamp}`, marginX, footAnchorY - 0.5, { size: 6.2, color: MUTED, align: 'left' });
     if (ps.pageNumbersEnabled && totalPages > 1) {
-      cellText(`Page ${p - startPage + 1} of ${totalPages}`, pageW - marginX, footAnchorY - 0.3, { size: 6.8, color: MUTED, align: 'right' });
+      cellText(`Page ${p - startPage + 1} of ${totalPages}`, marginX + boxW, footAnchorY - 0.5, { bold: true, size: 6.4, color: INK, align: 'right' });
+    } else {
+      cellText('Subject to local jurisdiction', marginX + boxW, footAnchorY - 0.5, { italic: true, size: 6.0, color: MUTED, align: 'right' });
+    }
+    if (shaHex) {
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(5.7);
+      doc.setTextColor(100, 116, 139);
+      doc.text(`SHA-256: ${shaHex}`, pageW / 2, footAnchorY + 2.9, { align: 'center' });
+      doc.setFont(fontFam, 'normal');
     }
   }
 

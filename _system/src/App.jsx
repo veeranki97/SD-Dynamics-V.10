@@ -7,7 +7,7 @@ const DataExportView = lazy(() => import('./components/DataExportView'));
 const ActivityLogView = lazy(() => import('./components/ActivityLogView'));
 const DashboardChartSettings = lazy(() => import('./components/DashboardChartSettings'));
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
-import { Home, FileText, Settings, Plus, Users, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Calculator, HardDrive, Menu, ClipboardList, ShoppingBag, Banknote, Activity, Target, CheckSquare, Scale, Landmark, ScrollText, Truck, Layers } from 'lucide-react';
+import { Home, FileText, Settings, Plus, Users, UserCheck, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Clock, Calculator, HardDrive, SlidersHorizontal, Menu, ClipboardList, ShoppingBag, Banknote, Activity, History, HeartPulse, Database, ShieldCheck, Target, CheckSquare, Scale, Landmark, ScrollText, Truck, Layers } from 'lucide-react';
 import { getAllProfiles, getProfile, saveProfile, getEnabledModules, getAllBills, getAllProducts, getStockAlertSettings, getAllClients } from './store';
 import { isModuleEnabled, getUpcomingFilings } from './utils';
 
@@ -20,7 +20,7 @@ import { shouldNagBackup, backupNagMessage } from './utils/backupNag';
 import { getSesReminderBuckets, consumeDailySesNag } from './utils/sesTasks';
 import ConfirmModalContainer from './components/ConfirmModal';
 import WelcomeGuide from './components/WelcomeGuide';
-import BackupStatusPill from './components/BackupStatusPill';
+import OnlineStatusDot from './components/OnlineStatusDot';
 import { requestNavWithGuard } from './components/UnsavedGuardModal';
 
 const SettingsView = lazy(() => import('./components/SettingsView'));
@@ -592,14 +592,14 @@ function App() {
     { id: 'dashboard', icon: Home, label: 'Dashboard', module: 'dashboard', group: 'Overview' },
     { id: 'invoices', icon: FileText, label: 'Invoices', module: 'invoicing', group: 'Sales & Receivables' },
     { id: 'recurring', icon: RefreshCw, label: 'Recurring Invoices', module: 'recurring', group: 'Sales & Receivables' },
-    { id: 'payment-reminders', icon: Bell, label: 'Payment Reminders', module: 'dashboard', group: 'Sales & Receivables' },
+    { id: 'payment-reminders', icon: Clock, label: 'Payment Reminders', module: 'dashboard', group: 'Sales & Receivables' },
     { id: 'clients', icon: Users, label: 'Clients', module: 'clients', group: 'Sales & Receivables' },
     { id: 'vendors', icon: Truck, label: 'Vendors', module: 'clients', group: 'Purchases & Expenses' },
     { id: 'purchaseorders', icon: ShoppingBag, label: 'Purchase Orders', module: 'purchaseorders', group: 'Purchases & Expenses' },
     { id: 'purchases', icon: ShoppingCart, label: 'Purchase Bills', module: 'purchases', group: 'Purchases & Expenses' },
     { id: 'expenses', icon: Wallet, label: 'Expenses', module: 'expenses', group: 'Purchases & Expenses' },
     { id: 'workorders', icon: ClipboardList, label: 'Work Orders', module: 'workorders', group: 'Operations' },
-    { id: 'costcenters', icon: Building2, label: 'Master data', module: 'settings', group: 'Operations' },
+    { id: 'costcenters', icon: Database, label: 'Master data', module: 'settings', group: 'Operations' },
     // Services catalog lives inside Master data → Services tab (single source of truth; 'inventory' route kept as alias)
     { id: 'receipts', icon: Receipt, label: 'Receipts', module: 'receipts', group: 'Cash & Banking' },
     { id: 'payrecon', icon: Scale, label: 'Payment Reconciliation', module: 'reports', group: 'Cash & Banking' },
@@ -609,18 +609,18 @@ function App() {
     { id: 'budgets', icon: Target, label: 'Budgets', module: 'reports', group: 'Accounting' },
     // Service Revenue, Analytics, Audit Report & Data Export consolidated inside Reports tabs (routes remain active).
     { id: 'reports', icon: BarChart3, label: 'Reports', module: 'reports', group: 'Reports' },
-    { id: 'filing', icon: BookOpen, label: 'GST Returns', module: 'gstReturns', group: 'Tax & Compliance' },
+    { id: 'filing', icon: ShieldCheck, label: 'GST Returns', module: 'gstReturns', group: 'Tax & Compliance' },
     { id: 'incometax', icon: Calculator, label: 'Income Tax', module: 'incomeTax', group: 'Tax & Compliance' },
-    { id: 'hrm', icon: Users, label: 'HRMS', module: 'hrm', group: 'HR & Payroll' },
+    { id: 'hrm', icon: UserCheck, label: 'HRMS', module: 'hrm', group: 'HR & Payroll' },
     { id: 'tasks', icon: CheckSquare, label: 'Tasks', module: 'tasks', group: 'Administration' },
     // Workflow rules: keep route, open from Settings → Modules (reduces Administration clutter)
     // { id: 'workflows', icon: CheckSquare, label: 'Workflow rules', module: 'dashboard', group: 'Administration' },
-    { id: 'activity-log', icon: Activity, label: 'Activity & Audit', module: 'dashboard', group: 'Administration' },
-    { id: 'system-health', icon: Activity, label: 'System Health', module: 'dashboard', group: 'Administration' },
+    { id: 'activity-log', icon: History, label: 'Activity & Audit', module: 'dashboard', group: 'Administration' },
+    { id: 'system-health', icon: HeartPulse, label: 'System Health', module: 'dashboard', group: 'Administration' },
     { id: 'guide', icon: HelpCircle, label: 'User Guide', module: 'dashboard', group: 'Administration' },
     { id: 'notifications', icon: Bell, label: 'Notifications', module: 'dashboard', group: 'Administration', onClick: () => setShowNotifs(true) },
     { id: 'darkmode', icon: Moon, label: 'Dark Mode', module: 'dashboard', group: 'Administration', onClick: () => setDarkMode(d => !d) },
-    { id: 'controlpanel', icon: HardDrive, label: 'Control Panel', module: 'settings', group: 'Administration' },
+    { id: 'controlpanel', icon: SlidersHorizontal, label: 'Control Panel', module: 'settings', group: 'Administration' },
     { id: 'settings', icon: Settings, label: 'Settings', module: 'settings', group: 'Administration' },
   ].filter(item => showIfModule(item.module));
 
@@ -1167,6 +1167,7 @@ function App() {
         </button>
         <span className="mobile-topbar-title">SD Dynamics</span>
         <span className="mobile-topbar-business">{profile?.businessName || ''}</span>
+        <OnlineStatusDot status={serverStatus} />
         <TopCreateMenu onNewInvoice={handleNewInvoice} />
       </div>
       {navOpen && <div className="sidebar-backdrop" onClick={() => setNavOpen(false)} aria-hidden="true" />}
@@ -1366,19 +1367,6 @@ function App() {
                 }} />
               </button>
             )}
-            <div style={{ padding: '0 4px 2px', display: 'flex', justifyContent: sidebarCollapsed && !sidebarHovered ? 'center' : 'flex-start' }}>
-              <BackupStatusPill
-                compact={sidebarCollapsed && !sidebarHovered}
-                onOpenBackup={() => requestNavWithGuard(() => {
-                  try { sessionStorage.setItem('sd_settings_tab', 'backup'); } catch (_) {}
-                  setCurrentView('settings');
-                })}
-              />
-            </div>
-            <div className={'server-status server-status-' + serverStatus}>
-              <span className="server-status-dot" />
-              {serverStatus === 'online' ? 'App Ready' : serverStatus === 'offline' ? 'App Not Running' : 'Connecting...'}
-            </div>
           </div>
         </nav>
       </div>

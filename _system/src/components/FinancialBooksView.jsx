@@ -850,45 +850,179 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
 
 function CheckMyBooksPanel() {
   const [rows, setRows] = useState([]);
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const findings = [];
-      try {
-        const { getAllBills, getAllJournals } = await import('../store');
-        const bills = (await getAllBills()) || [];
-        const journals = (await getAllJournals?.()) || [];
-        bills.forEach((b) => {
-          if (String(b.status || '').toLowerCase() === 'cancelled') return;
-          const gstin = b.data?.client?.gstin || b.clientGstin || '';
-          const items = b.data?.items || [];
-          const missingHsn = items.some((it) => !(it.hsn || it.sac));
-          if (missingHsn) findings.push({ level: 'warn', msg: `Invoice ${b.invoiceNumber || b.id}: line missing HSN/SAC` });
-          if (!gstin && Number(b.totalAmount || 0) > 0) findings.push({ level: 'info', msg: `Invoice ${b.invoiceNumber || b.id}: no client GSTIN (B2C ok)` });
-        });
-        const unbalanced = (journals || []).filter((j) => {
-          const lines = j.lines || j.entries || [];
-          if (!lines.length) return false;
-          const d = lines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
-          const c = lines.reduce((s, l) => s + (Number(l.credit) || 0), 0);
-          return Math.abs(d - c) > 0.05;
-        });
-        unbalanced.forEach((j) => findings.push({ level: 'error', msg: `Journal ${j.id || j.voucherNo || '?'}: debit/credit mismatch` }));
-        if (!findings.length) findings.push({ level: 'ok', msg: 'No issues found in this quick scan.' });
-      } catch (e) {
-        findings.push({ level: 'error', msg: String(e.message || e) });
+  const [filter, setFilter] = useState('all');
+  const [scanning, setScanning] = useState(false);
+
+  const runScan = async () => {
+    setScanning(true);
+    const findings = [];
+    try {
+      const { getAllBills, getAllJournals, getAllPurchases } = await import('../store');
+      const [bills, journals, purchases] = await Promise.all([
+        getAllBills().catch(() => []),
+        getAllJournals?.().catch(() => []) || [],
+        getAllPurchases?.().catch(() => []) || [],
+      ]);
+      (bills || []).forEach((b) => {
+        if (!b || String(b.status || '').toLowerCase() === 'cancelled') return;
+        const type = String(b.invoiceType || b.data?.invoiceType || 'tax-invoice').toLowerCase();
+        const isTax = /tax-invoice|bill-of-supply|export|sez|debit/.test(type) && !/credit/.test(type);
+        const gstin = b.data?.client?.gstin || b.clientGstin || '';
+        const items = b.data?.items || [];
+        const missingHsn = isTax && items.some((it) => !(it.hsn || it.sac));
+        const noDue = isTax && !(b.data?.details?.dueDate || b.dueDate);
+        if (missingHsn) {
+          findings.push({
+            level: 'warn', category: 'GST / HSN', doc: b.invoiceNumber || b.id,
+            msg: `${b.invoiceNumber || b.id}: line item missing HSN/SAC code`,
+            fixLabel: 'Fix Invoice →',
+            onFix: () => window.dispatchEvent(new CustomEvent('sd-open-invoice', { detail: b })),
+          });
+        }
+        if (noDue) {
+          findings.push({
+            level: 'info', category: 'Receivables', doc: b.invoiceNumber || b.id,
+            msg: `${b.invoiceNumber || b.id}: no due date set (overdue tracking skipped)`,
+            fixLabel: 'Open →',
+            onFix: () => window.dispatchEvent(new CustomEvent('sd-open-invoice', { detail: b })),
+          });
+        }
+        if (isTax && !gstin && Number(b.totalAmount || 0) > 250000) {
+          findings.push({
+            level: 'warn', category: 'B2CL Check', doc: b.invoiceNumber || b.id,
+            msg: `${b.invoiceNumber || b.id}: B2C invoice above ₹2.5L has no GSTIN (verify B2CL rules)`,
+            fixLabel: 'Review →',
+            onFix: () => window.dispatchEvent(new CustomEvent('sd-open-invoice', { detail: b })),
+          });
+        }
+      });
+      (purchases || []).forEach((p) => {
+        if (!p || String(p.status || '').toLowerCase() === 'cancelled') return;
+        if (!p.supplierGstin) {
+          findings.push({
+            level: 'info', category: 'ITC Check', doc: p.invoiceNumber || p.id,
+            msg: `Purchase ${p.invoiceNumber || p.id} (${p.supplierName || 'Vendor'}): missing supplier GSTIN (no ITC eligible)`,
+            fixLabel: 'Purchase Bills →',
+            onFix: () => window.dispatchEvent(new CustomEvent('sd-navigate', { detail: 'purchases' })),
+          });
+        }
+      });
+      (journals || []).forEach((j) => {
+        const lines = j.lines || j.entries || [];
+        if (!lines.length) return;
+        const d = lines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
+        const c = lines.reduce((s, l) => s + (Number(l.credit) || 0), 0);
+        if (Math.abs(d - c) > 0.05) {
+          findings.push({
+            level: 'error', category: 'GL Balance', doc: j.id || j.voucherNo || '?',
+            msg: `Journal ${j.id || j.voucherNo || '?'}: Dr ₹${d.toFixed(2)} ≠ Cr ₹${c.toFixed(2)} (diff ₹${Math.abs(d - c).toFixed(2)})`,
+            fixLabel: 'Open GL →',
+            onFix: () => window.dispatchEvent(new CustomEvent('sd-navigate', { detail: 'ledger' })),
+          });
+        }
+      });
+      if (!findings.length) {
+        findings.push({ level: 'ok', category: 'All Clear', doc: '—', msg: 'Your books passed every diagnostic check (HSN/SAC, GL balance, B2CL, ITC).' });
       }
-      if (!cancelled) setRows(findings);
-    })();
-    return () => { cancelled = true; };
-  }, []);
+    } catch (e) {
+      findings.push({ level: 'error', category: 'Scanner', doc: '—', msg: String(e.message || e) });
+    }
+    setRows(findings);
+    setScanning(false);
+  };
+
+  useEffect(() => { runScan(); }, []);
+
+  const counts = {
+    all: rows.filter((r) => r.level !== 'ok').length,
+    error: rows.filter((r) => r.level === 'error').length,
+    warn: rows.filter((r) => r.level === 'warn').length,
+    info: rows.filter((r) => r.level === 'info').length,
+  };
+  const visible = filter === 'all' ? rows : rows.filter((r) => r.level === filter);
+
+  const exportRows = async (kind) => {
+    const mod = await import('../utils/exportData');
+    const cols = [
+      { key: 'level', label: 'Severity' },
+      { key: 'category', label: 'Category' },
+      { key: 'doc', label: 'Document' },
+      { key: 'msg', label: 'Finding' },
+    ];
+    if (kind === 'csv') mod.downloadCsv('Check-My-Books.csv', rows, cols);
+    else if (kind === 'excel') await mod.downloadExcel('Check-My-Books.xlsx', rows, cols, 'Check My Books');
+    else if (kind === 'pdf') await mod.downloadTablePdf('Check My Books — Diagnostic Report', rows, cols, 'Check-My-Books.pdf');
+  };
+
+  const tone = (lvl) => (
+    lvl === 'error' ? { fg: '#dc2626', bg: 'rgba(220,38,38,0.10)', bd: 'rgba(220,38,38,0.32)', label: 'Error' }
+      : lvl === 'warn' ? { fg: '#d97706', bg: 'rgba(245,158,11,0.12)', bd: 'rgba(245,158,11,0.34)', label: 'Warning' }
+        : lvl === 'ok' ? { fg: '#059669', bg: 'rgba(16,185,129,0.12)', bd: 'rgba(16,185,129,0.34)', label: 'Healthy' }
+          : { fg: '#2563eb', bg: 'rgba(37,99,235,0.10)', bd: 'rgba(37,99,235,0.28)', label: 'Info' }
+  );
+
   return (
-    <ul style={{ fontSize: '0.88rem', lineHeight: 1.5 }}>
-      {rows.map((r, i) => (
-        <li key={i} style={{ color: r.level === 'error' ? '#b91c1c' : r.level === 'warn' ? '#b45309' : r.level === 'ok' ? '#047857' : undefined }}>
-          {r.msg}
-        </li>
-      ))}
-    </ul>
+    <div>
+      {/* KPI summary strip + export bar */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {[
+            ['all', `All (${counts.all})`, 'var(--text)'],
+            ['error', `Errors (${counts.error})`, '#dc2626'],
+            ['warn', `Warnings (${counts.warn})`, '#d97706'],
+            ['info', `Info (${counts.info})`, '#2563eb'],
+          ].map(([k, lbl, col]) => (
+            <button key={k} type="button" onClick={() => setFilter(k)}
+              className={`btn btn-sm ${filter === k ? 'btn-primary' : 'btn-secondary'}`}
+              style={{ borderRadius: 999, color: filter === k ? '#fff' : col }}>
+              {lbl}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={runScan} disabled={scanning}>
+            {scanning ? 'Scanning…' : '↻ Re-scan'}
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => exportRows('csv')}>Export CSV</button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => exportRows('excel')}>Export Excel</button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => exportRows('pdf')}>Export PDF</button>
+        </div>
+      </div>
+
+      {/* Diagnostic cards */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {visible.map((r, i) => {
+          const t = tone(r.level);
+          return (
+            <div key={i} style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap',
+              padding: '10px 14px', borderRadius: 10,
+              background: t.bg, border: `1px solid ${t.bd}`, borderLeft: `4px solid ${t.fg}`,
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 220 }}>
+                <span style={{ fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: t.fg, padding: '2px 7px', borderRadius: 999, background: 'rgba(255,255,255,0.65)' }}>
+                  {t.label}
+                </span>
+                <div>
+                  <div style={{ fontSize: '0.86rem', fontWeight: 600, color: 'var(--text)' }}>{r.msg}</div>
+                  {r.category && <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{r.category}</div>}
+                </div>
+              </div>
+              {typeof r.onFix === 'function' && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={r.onFix}
+                  style={{ borderRadius: 8, fontWeight: 700, color: t.fg, borderColor: t.bd, whiteSpace: 'nowrap' }}>
+                  {r.fixLabel || 'Fix →'}
+                </button>
+              )}
+            </div>
+          );
+        })}
+        {visible.length === 0 && (
+          <div style={{ padding: 20, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
+            No {filter} findings!
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

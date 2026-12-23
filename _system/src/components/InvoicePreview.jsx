@@ -68,9 +68,10 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
 
   const typeConfig = INVOICE_TYPES[invoiceType] || INVOICE_TYPES['tax-invoice'];
   const isDeliveryChallan = /challan|delivery/i.test(String(invoiceType || ''));
+  const isNonPayableDoc = /challan|delivery|quotation|estimate|credit/i.test(String(invoiceType || ''));
   // Standard DC (Tally/Zoho/Vyapar style): qty + description only — no rates/tax totals
   const hideMoneyOnDc = isDeliveryChallan;
-  // Effective display flags (DC: no rates/amounts/GST/totals/HSN summary)
+  // Effective display flags (DC: no rates/amounts/GST/totals/HSN summary; Quotations/Estimates/CN: no UPI QR or Due Date)
   const dcOpts = hideMoneyOnDc ? {
     ...options,
     showRateColumn: false,
@@ -82,7 +83,11 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
     showUPI: false,
     showHsnSummary: false,
     hideHsnSummary: true,
-  } : options;
+  } : (isNonPayableDoc ? {
+    ...options,
+    showUPI: false,
+    showBankDetails: false,
+  } : options);
   // Seller's country drives tax label (GST / VAT / SST / MwSt etc.) and bank label.
   const sellerCC = getCountryConfig(profile?.country);
   const isIndia = (profile?.country || 'India') === 'India';
@@ -207,7 +212,7 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
   const totalForQr = Number(totals?.total ?? totals?.grandTotal ?? 0) || 0;
   const upiAmount = Math.max(0, Math.round((totalForQr - paidForQr) * 100) / 100);
   useEffect(() => {
-    if (hideMoneyOnDc || !showUPI || !upiId || currencySymbol !== 'INR') {
+    if (isNonPayableDoc || !showUPI || !upiId || currencySymbol !== 'INR') {
       setQrDataUrl('');
       return;
     }
@@ -1409,7 +1414,9 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
                     Certified that the particulars given above are true and correct and the amount indicated represents the price actually charged and that there is no flow of additional consideration directly or indirectly from the buyer.
                   </p>
                   {documentFingerprintResolved && (
-                    <p style={{ margin: '6px 0 0', fontSize: 7, color: '#444' }}>SHA-256: {documentFingerprintResolved}</p>
+                    <div style={{ marginTop: 6, paddingTop: 4, borderTop: '1px solid #cbd5e1', fontSize: 6.2, fontFamily: 'monospace', color: '#64748b', textAlign: 'center', letterSpacing: '0.02em', wordBreak: 'break-all' }}>
+                      SHA-256: {documentFingerprintResolved}
+                    </div>
                   )}
                   <p style={{ margin: '4px 0 0', fontSize: 7, color: '#666' }}>
                     This is a Computer Generated Transaction — Generated on {new Date().toLocaleString('en-IN')}

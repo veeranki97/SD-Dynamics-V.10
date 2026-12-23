@@ -2,8 +2,8 @@ import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
 import { FileText, ArrowLeft, Plus, Trash2, Download, UserPlus, Pencil, Settings, ChevronUp, ChevronDown, MessageCircle, Check, Loader, Truck, Printer, Eye, EyeOff, Copy, ArrowDown, Layers, Link2 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
-import { saveBill, getNextInvoiceNumber, getTermsTemplates, getAllClients, saveClient, getProfile, getAllProducts, saveProduct, getInvoiceDisplayOptions, saveInvoiceDisplayOptions, getAllProfiles, getRegionMode, saveRecurring, getAllBills, getAllWorkOrders, saveJournal, getAllCostCenters } from '../store';
-import { INVOICE_TYPES, generateEWayBillJSON, formatCurrency, getCountryConfig, getStatesForCountry, getAllUnits, addCustomUnit, removeCustomUnit, calculateRoundOff, getCountriesForRegion, TDS_SECTIONS, TCS_SECTIONS, TERMS_PRESETS, getActiveAccounts, getDefaultAccount, getAccountById, getDefaultUnitForMode, filterUnitsByMode, PAPER_SIZES, getPaperSize, computeInvoiceTotals, htmlHasText, numberToWords, invoiceAmountDue, isValidGstDocumentNumber } from '../utils';
+import { saveBill, getNextInvoiceNumber, getTermsTemplates, getAllClients, saveClient, getProfile, getAllProducts, saveProduct, getInvoiceDisplayOptions, saveInvoiceDisplayOptions, getAllProfiles, getRegionMode, saveRecurring, getAllBills, getAllWorkOrders, saveJournal, getAllCostCenters, getEnabledModules } from '../store';
+import { INVOICE_TYPES, generateEWayBillJSON, formatCurrency, getCountryConfig, getStatesForCountry, getAllUnits, addCustomUnit, removeCustomUnit, calculateRoundOff, getCountriesForRegion, TDS_SECTIONS, TCS_SECTIONS, TERMS_PRESETS, getActiveAccounts, getDefaultAccount, getAccountById, getDefaultUnitForMode, filterUnitsByMode, PAPER_SIZES, getPaperSize, computeInvoiceTotals, htmlHasText, numberToWords, invoiceAmountDue, isValidGstDocumentNumber, isModuleEnabled } from '../utils';
 // isValidIndianGSTIN used in save validation
 import { isValidIndianGSTIN as _isValidGSTIN } from '../utils';
 import { canInvoiceAgainstWO, woItemsToInvoiceItems } from '../utils/workOrder';
@@ -4223,6 +4223,27 @@ const printInvoiceViaIframe = async () => {
               setShowChecklist(true);
               return;
             }
+            // Prevent accidental Quotation / Proforma / Invoice mix-up by confirming EVERY document type before saving
+            const docLabel = (INVOICE_TYPES[invoiceType]?.label || invoiceType || 'Document').toUpperCase();
+            const impactText = /quotation|estimate/i.test(invT)
+              ? 'No GST / General Ledger impact (estimate only).'
+              : /proforma/i.test(invT)
+                ? 'Advance / Proforma — does not post revenue until converted to Tax Invoice.'
+                : /challan|delivery/i.test(invT)
+                  ? 'Goods movement only — no receivable or GST posting.'
+                  : /credit/i.test(invT)
+                    ? 'Reduces receivable & Output GST.'
+                    : /debit/i.test(invT)
+                      ? 'Increases receivable & Output GST.'
+                      : 'Will save this document to your records.';
+            const okSave = await confirmAction({
+              title: `Save as ${docLabel}?`,
+              message: `Document: ${details.invoiceNumber || '(auto number)'}\nClient: ${client.name || '—'}\nTotal: ${formatCurrency(totals?.total || 0, invoiceOptions?.currency || 'INR')}\n\n${impactText}`,
+              confirmLabel: `Yes, Save ${docLabel}`,
+              cancelLabel: 'Go Back',
+              tone: /credit/i.test(invT) ? 'warning' : 'primary',
+            });
+            if (!okSave) return;
             try {
               setSaving(true);
               await saveInvoiceToDB();
@@ -4261,12 +4282,12 @@ const printInvoiceViaIframe = async () => {
           <button className="btn btn-secondary" onClick={shareWhatsApp} disabled={saving} style={{ background: '#25d366', color: '#fff', borderColor: '#25d366' }}>
             <MessageCircle size={18} /> WhatsApp
           </button>
-          {(invoiceType === 'tax-invoice' || invoiceType === 'delivery-challan') && (
+          {(invoiceType === 'tax-invoice' || invoiceType === 'delivery-challan') && isModuleEnabled('ewayBill', getEnabledModules()) && (
             <button className="btn btn-secondary" onClick={exportEWayBill} title="Download E-Way Bill JSON for NIC portal upload">
               <Truck size={18} /> E-Way Bill
             </button>
           )}
-          {invoiceType === 'tax-invoice' && (
+          {invoiceType === 'tax-invoice' && isModuleEnabled('eInvoice', getEnabledModules()) && (
             <button type="button" className="btn btn-secondary"
               onClick={() => setShowEInvoiceModal(true)}
               title="Download e-invoice JSON or paste IRN from NIC portal">
@@ -4289,6 +4310,53 @@ const printInvoiceViaIframe = async () => {
 
       <div className={`split-view ${previewCollapsed ? 'split-view-focus' : ''}`}>
         <div className={"editor-pane" + (formLocked ? " ig-form-locked" : "")} style={{ overflowY: "auto", overflowX: "hidden", maxHeight: "calc(100vh - 120px)" }}>
+          {/* Unmistakable color-coded document type banner prevents saving Quotation as Tax Invoice */}
+          {(() => {
+            const t = String(invoiceType || 'tax-invoice').toLowerCase();
+            const meta = /quotation|estimate/.test(t)
+              ? { label: 'QUOTATION', note: 'Non-posting estimate · No GST / Ledger impact', color: '#b45309', bg: 'rgba(245, 158, 11, 0.13)' }
+              : /proforma/.test(t)
+                ? { label: 'PROFORMA INVOICE', note: 'Advance / Estimate · Convert to Tax Invoice when confirmed', color: '#6d28d9', bg: 'rgba(124, 58, 237, 0.11)' }
+                : /challan|delivery/.test(t)
+                  ? { label: 'DELIVERY CHALLAN', note: 'Goods movement only · No GST / Receivable', color: '#0f766e', bg: 'rgba(20, 184, 166, 0.12)' }
+                  : /credit/.test(t)
+                    ? { label: 'CREDIT NOTE', note: 'Reduces Receivable & Output GST', color: '#be123c', bg: 'rgba(225, 29, 72, 0.11)' }
+                    : /debit/.test(t)
+                      ? { label: 'DEBIT NOTE', note: 'Increases Receivable & Output GST', color: '#c2410c', bg: 'rgba(234, 88, 12, 0.11)' }
+                      : { label: 'TAX INVOICE', note: 'Posts to GST Returns & General Ledger', color: '#1d4ed8', bg: 'rgba(37, 99, 235, 0.10)' };
+            return (
+              <div style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8,
+                padding: '8px 12px', marginBottom: 8, borderRadius: 10,
+                background: meta.bg, border: `1px solid color-mix(in srgb, ${meta.color} 35%, transparent)`,
+                borderLeft: `4px solid ${meta.color}`,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: '0.05em', color: meta.color }}>{meta.label}</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>· {meta.note}</span>
+                </div>
+                {!editingBill && !formLocked && (
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    {[['tax-invoice', 'Tax Inv'], ['quotation', 'Quote'], ['proforma', 'Proforma'], ['delivery-challan', 'DC']].map(([tid, tlbl]) => (
+                      <button
+                        key={tid}
+                        type="button"
+                        onClick={() => { if (typeof handleTypeChange === 'function') handleTypeChange(tid); else setInvoiceType(tid); }}
+                        style={{
+                          padding: '2px 8px', borderRadius: 999, fontSize: 10.5, fontWeight: 700, cursor: 'pointer',
+                          border: invoiceType === tid ? `1px solid ${meta.color}` : '1px solid var(--border)',
+                          background: invoiceType === tid ? meta.color : 'rgba(255,255,255,0.7)',
+                          color: invoiceType === tid ? '#fff' : 'var(--text)',
+                        }}
+                      >
+                        {tlbl}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           <DocumentFlowRibbon
             invoiceType={invoiceType}
             status={editingBill?.status}

@@ -14,6 +14,9 @@ import { isRevenueDocument, isCreditNote, isCancelled, revenueSignedAmount } fro
 import { openWhatsAppShare } from '../utils/share';
 import { sharePdfOnWhatsApp } from '../utils/whatsappPdfShare';
 import PageHeader from './PageHeader';
+import OnlineStatusDot from './OnlineStatusDot';
+import BackupStatusPill from './BackupStatusPill';
+import { getChartPrefs, setChartPrefs } from '../utils/chartPrefs';
 import { toast } from './Toast';
 import { sendMailSmart, loadEmailTemplates, resolveEmailTemplate, promptForEmail } from '../utils/openMail';
 import ActionMenu from './ActionMenu';
@@ -479,6 +482,7 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
   const [showRemindAll, setShowRemindAll] = useState(false);
   const [clients, setClients] = useState([]);
   const [lowStockProducts, setLowStockProducts] = useState([]);
+  const [dashRange, setDashRange] = useState(() => (getChartPrefs()?.dateRange || '12M'));
 
   // v1.10.4 — audit M14. getFYOptions is date-based (only changes across
   // April-1 boundary); memoize with an empty dep so we run it once per
@@ -1950,6 +1954,38 @@ const openPaymentModal = (bill) => {
               const fyStart = m >= 3 ? y : y - 1;
               return 'FY ' + String(fyStart).slice(-2) + '-' + String(fyStart + 1).slice(-2);
             })()}</span>
+            <BackupStatusPill
+              compact
+              onOpenBackup={() => {
+                try { sessionStorage.setItem('sd_settings_tab', 'backup'); } catch (_) {}
+                window.dispatchEvent(new CustomEvent('sd-navigate', { detail: 'settings' }));
+              }}
+            />
+            <OnlineStatusDot status="online" />
+            <div style={{ display: 'inline-flex', gap: 2, padding: 2, borderRadius: 999, background: 'var(--bg-secondary)', border: '1px solid var(--border)' }} title="Dashboard chart period">
+              {[['3M', '3M'], ['6M', '6M'], ['FY', 'FY'], ['12M', '12M']].map(([val, lbl]) => {
+                const active = dashRange === val;
+                return (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => {
+                      setDashRange(val);
+                      setChartPrefs({ dateRange: val });
+                      try { window.dispatchEvent(new CustomEvent('sd-chart-prefs-changed')); } catch (_) {}
+                    }}
+                    style={{
+                      border: 'none', borderRadius: 999, cursor: 'pointer',
+                      fontSize: 11, fontWeight: active ? 700 : 500, padding: '3px 8px',
+                      background: active ? 'var(--primary)' : 'transparent',
+                      color: active ? '#fff' : 'var(--text-muted)',
+                    }}
+                  >
+                    {lbl}
+                  </button>
+                );
+              })}
+            </div>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
               {new Date().toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'medium' })}
             </span>
