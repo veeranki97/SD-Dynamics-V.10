@@ -2294,7 +2294,7 @@ export default function GSTReturns() {
 
             {gstr2bData && (
               <>
-                {/* Summary stats */}
+                {/* Summary stats + 1-click Bulk Recon Actions (IMS / GSTR-2B) */}
                 <div className="glass-panel" style={{ padding: '0.85rem 1rem', marginBottom: '0.75rem' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.75rem' }}>
                     {[
@@ -2313,6 +2313,53 @@ export default function GSTReturns() {
                       </button>
                     ))}
                   </div>
+                  {(stats.matched > 0 || stats.amount_mismatch > 0) && (
+                    <div style={{ marginTop: '0.65rem', paddingTop: '0.6rem', borderTop: '1px solid var(--border)', display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                        Bulk IMS / 2B action: quickly review matched &amp; mismatched invoices.
+                      </span>
+                      <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        {stats.matched > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ fontSize: '0.74rem', color: '#059669', borderColor: 'rgba(5,150,105,0.4)' }}
+                            onClick={() => {
+                              try {
+                                const key = 'sd_ims_bulk_decisions';
+                                const cur = JSON.parse(localStorage.getItem(key) || '{}');
+                                reconRows.filter((r) => r.status === 'matched').forEach((r) => { cur[`${r.ctin}|${r.invoiceNumber}`] = 'accepted'; });
+                                localStorage.setItem(key, JSON.stringify(cur));
+                              } catch (_) {}
+                              setGstr2bFilter('matched');
+                              toast(`Marked ${stats.matched} matched invoice${stats.matched === 1 ? '' : 's'} as Accepted (ITC ready)`, 'success');
+                            }}
+                          >
+                            ✓ Accept Matched ({stats.matched})
+                          </button>
+                        )}
+                        {stats.amount_mismatch > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ fontSize: '0.74rem', color: '#d97706', borderColor: 'rgba(217,119,6,0.4)' }}
+                            onClick={() => {
+                              try {
+                                const key = 'sd_ims_bulk_decisions';
+                                const cur = JSON.parse(localStorage.getItem(key) || '{}');
+                                reconRows.filter((r) => r.status === 'amount_mismatch').forEach((r) => { cur[`${r.ctin}|${r.invoiceNumber}`] = 'pending'; });
+                                localStorage.setItem(key, JSON.stringify(cur));
+                              } catch (_) {}
+                              setGstr2bFilter('amount_mismatch');
+                              toast(`Placed ${stats.amount_mismatch} mismatched invoice${stats.amount_mismatch === 1 ? '' : 's'} on Hold for review`, 'warning');
+                            }}
+                          >
+                            ⏸ Hold Mismatched ({stats.amount_mismatch})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Table */}

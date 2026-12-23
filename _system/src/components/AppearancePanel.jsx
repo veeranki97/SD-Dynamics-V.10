@@ -1,9 +1,17 @@
 // macOS-style Appearance settings panel (Theme mode, all working Accent colors, Font Size, Density, Glass blur, Progress bar).
 import { useState, useEffect } from 'react';
-import { Sun, Moon, Monitor, Sparkles } from 'lucide-react';
+import { Sun, Moon, Monitor, Sparkles, BookmarkPlus, Trash2 } from 'lucide-react';
 import { applyAppAccentTheme } from './ChartSettingsPanel';
 import { getChartPrefs, setChartPrefs } from '../utils/chartPrefs';
 import { toast } from './Toast';
+
+const PRESETS_KEY = 'sd_saved_theme_presets';
+function readSavedPresets() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(PRESETS_KEY) || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
 
 const ACCENTS = [
   { id: 'blue',    label: 'Blue',    hex: '#1D4ED8' },
@@ -66,6 +74,8 @@ export function applyAppearancePrefs(prefs) {
 
 export default function AppearancePanel() {
   const [prefs, setPrefs] = useState(loadAppearancePrefs);
+  const [savedPresets, setSavedPresets] = useState(readSavedPresets);
+  const [presetName, setPresetName] = useState('');
 
   useEffect(() => {
     applyAppearancePrefs(prefs);
@@ -209,6 +219,67 @@ export default function AppearancePanel() {
             </label>
           ))}
         </div>
+      </div>
+
+      {/* Saved Theme Presets */}
+      <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+        <div style={{ fontSize: '0.76rem', fontWeight: 600, marginBottom: 6, color: 'var(--text-muted)' }}>Saved theme presets</div>
+        <div style={{ display: 'flex', gap: 6, marginBottom: savedPresets.length ? 8 : 0 }}>
+          <input
+            type="text"
+            className="form-input"
+            placeholder="Preset name (e.g. Tally Compact)"
+            value={presetName}
+            onChange={(e) => setPresetName(e.target.value)}
+            style={{ fontSize: '0.78rem', padding: '5px 8px', flex: 1 }}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            style={{ borderRadius: 10, whiteSpace: 'nowrap' }}
+            onClick={() => {
+              const name = presetName.trim();
+              if (!name) { toast.warning('Enter a preset name first'); return; }
+              const next = [...savedPresets.filter((p) => p.name.toLowerCase() !== name.toLowerCase()), { name, prefs: { ...prefs } }].slice(-8);
+              setSavedPresets(next);
+              try { localStorage.setItem(PRESETS_KEY, JSON.stringify(next)); } catch {}
+              setPresetName('');
+              toast.success(`Saved preset "${name}"`);
+            }}
+          >
+            <BookmarkPlus size={13} /> Save
+          </button>
+        </div>
+        {savedPresets.length > 0 && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {savedPresets.map((p) => (
+              <span
+                key={p.name}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 999, border: '1px solid var(--border)', background: 'var(--bg-secondary)', padding: '2px 4px 2px 10px', fontSize: '0.74rem' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => update(p.prefs, `Applied preset "${p.name}"`)}
+                  style={{ border: 'none', background: 'transparent', color: 'var(--text)', fontWeight: 600, cursor: 'pointer', padding: 0 }}
+                >
+                  {p.name}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete ${p.name}`}
+                  onClick={() => {
+                    const next = savedPresets.filter((x) => x.name !== p.name);
+                    setSavedPresets(next);
+                    try { localStorage.setItem(PRESETS_KEY, JSON.stringify(next)); } catch {}
+                  }}
+                  style={{ border: 'none', background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'inline-flex', padding: 2 }}
+                >
+                  <Trash2 size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

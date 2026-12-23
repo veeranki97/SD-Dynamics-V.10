@@ -20,6 +20,7 @@ import { shouldNagBackup, backupNagMessage } from './utils/backupNag';
 import { getSesReminderBuckets, consumeDailySesNag } from './utils/sesTasks';
 import ConfirmModalContainer from './components/ConfirmModal';
 import WelcomeGuide from './components/WelcomeGuide';
+import BackupStatusPill from './components/BackupStatusPill';
 import { requestNavWithGuard } from './components/UnsavedGuardModal';
 
 const SettingsView = lazy(() => import('./components/SettingsView'));
@@ -1365,6 +1366,15 @@ function App() {
                 }} />
               </button>
             )}
+            <div style={{ padding: '0 4px 2px', display: 'flex', justifyContent: sidebarCollapsed && !sidebarHovered ? 'center' : 'flex-start' }}>
+              <BackupStatusPill
+                compact={sidebarCollapsed && !sidebarHovered}
+                onOpenBackup={() => requestNavWithGuard(() => {
+                  try { sessionStorage.setItem('sd_settings_tab', 'backup'); } catch (_) {}
+                  setCurrentView('settings');
+                })}
+              />
+            </div>
             <div className={'server-status server-status-' + serverStatus}>
               <span className="server-status-dot" />
               {serverStatus === 'online' ? 'App Ready' : serverStatus === 'offline' ? 'App Not Running' : 'Connecting...'}

@@ -6,7 +6,7 @@ import SmartInsightsStrip from './SmartInsightsStrip';
 import TopCreateMenu from './TopCreateMenu';
 import { FileText, Trash2, Plus, IndianRupee, Receipt, Edit3, TrendingUp, Search, Copy, X, CheckCircle, Clock, AlertTriangle, MessageCircle, Mail, StickyNote, Send, Package, Download, Printer, Bell, Moon, Sun, LogOut, Calendar, ShoppingCart } from 'lucide-react';
 import HelpButton from './HelpButton';
-import { getAllBills, getAllWorkOrders, deleteBill, saveBill, getAllProducts, saveProduct, getProfile, getAllClients, getStockAlertSettings, saveReceipt, deleteReceipt, reverseReceipt, getAllReceipts, saveJournal, getAllJournals, getNextInvoiceNumber, logActivity, getAllPurchases } from '../store';
+import { apiFetch, getAllBills, getAllWorkOrders, deleteBill, saveBill, getAllProducts, saveProduct, getProfile, getAllClients, getStockAlertSettings, saveReceipt, deleteReceipt, reverseReceipt, getAllReceipts, saveJournal, getAllJournals, getNextInvoiceNumber, logActivity, getAllPurchases } from '../store';
 import { journalFromPayment, journalReversePayment } from '../utils/ledger';
 import { isGlEngineOn } from '../utils/glClient';
 import { formatCurrency, INVOICE_TYPES, getFYOptions, numberToWords, belongsToProfile, parseMoney } from '../utils';
@@ -475,7 +475,7 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
 
   // v1.10.13 — full-edit payment modal. { bill, idx, form: { amount, date, mode, note } }
   const [editPaymentModal, setEditPaymentModal] = useState(null);
-  const [paymentInput, setPaymentInput] = useState({ amount: '', date: '', mode: 'bank-transfer', note: '' });
+  const [paymentInput, setPaymentInput] = useState({ amount: '', tds: '', charges: '', date: '', mode: 'bank-transfer', note: '' });
   const [showRemindAll, setShowRemindAll] = useState(false);
   const [clients, setClients] = useState([]);
   const [lowStockProducts, setLowStockProducts] = useState([]);
@@ -1119,40 +1119,96 @@ const openPaymentModal = (bill) => {
       toast('Cannot add payment to a cancelled invoice', 'warning');
       return;
     }
+    const rem = Math.max(0, Math.round((resolveBillTotal(bill) - resolveAlreadyPaid(bill) - (Number(bill.cnApplied) || 0)) * 100) / 100);
     setPaymentModal(bill);
-    setPaymentInput({ amount: '', date: new Date().toISOString().split('T')[0], mode: 'bank-transfer', note: '' });
+    setPaymentInput({ amount: rem > 0 ? String(rem) : '', tds: '', charges: '', date: new Date().toISOString().split('T')[0], mode: 'bank-transfer', note: '' });
   };
 
   const recordPayment = async () => {
-    const amount = parseMoney(paymentInput.amount);
-    if (!isFinite(amount) || amount <= 0) {
-      toast('Enter a positive payment amount', 'warning'); return;
+    const netCash = parseMoney(paymentInput.amount);
+    const tdsAmt = Math.max(0, parseMoney(paymentInput.tds) || 0);
+    const chargesAmt = Math.max(0, parseMoney(paymentInput.charges) || 0);
+    const totalSettled = Math.round((Math.max(0, netCash || 0) + tdsAmt + chargesAmt) * 100) / 100;
+    if (!isFinite(netCash) || netCash < 0 || totalSettled <= 0) {
+      toast('Enter a positive payment amount (or TDS adjustment)', 'warning'); return;
     }
     const bill = paymentModal;
     const billTotal = resolveBillTotal(bill);
     const alreadyPaid = resolveAlreadyPaid(bill);
     const outstanding = Math.max(0, Math.round((billTotal - alreadyPaid - (Number(bill.cnApplied) || 0)) * 100) / 100);
-    if (amount > outstanding + 0.05) {
+    if (totalSettled > outstanding + 0.05) {
       toast(
-        `Payment ₹${amount.toFixed(2)} exceeds outstanding ₹${outstanding.toFixed(2)} (invoice ₹${billTotal.toFixed(2)}). Entry rejected.`,
+        `Total settled ₹${totalSettled.toFixed(2)} (Cash + TDS + Charges) exceeds outstanding ₹${outstanding.toFixed(2)}. Entry rejected.`,
         'error'
       );
       return;
     }
     try {
-      const { updatedBill, paymentEntry, totalPaid } = await executeRecordPayment(
-        { ...bill, totalAmount: billTotal, paidAmount: alreadyPaid },
-        {
-          amount,
+      let updatedBill = bill;
+      let paymentEntry = null;
+      let totalPaid = alreadyPaid;
+      if (netCash > 0.009) {
+        const res = await executeRecordPayment(
+          { ...bill, totalAmount: billTotal, paidAmount: alreadyPaid },
+          {
+            amount: netCash,
+            date: paymentInput.date,
+            mode: paymentInput.mode,
+            note: [paymentInput.note, tdsAmt > 0 ? `TDS ₹${tdsAmt.toFixed(2)}` : '', chargesAmt > 0 ? `Charges ₹${chargesAmt.toFixed(2)}` : ''].filter(Boolean).join(' · '),
+            source: 'auto-from-payment',
+          },
+        );
+        updatedBill = res.updatedBill;
+        paymentEntry = res.paymentEntry;
+        totalPaid = res.totalPaid;
+      }
+      // Record non-cash TDS / Bank Charges adjustment cleanly so Bank == netCash & Invoice marks Paid
+      const adjTotal = Math.round((tdsAmt + chargesAmt) * 100) / 100;
+      if (adjTotal > 0.009) {
+        const adjId = 'jnl_tds_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5);
+        const nowIso = new Date().toISOString();
+        const adjEntry = {
+          id: 'adj_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5),
+          receiptNo: adjId,
+          amount: adjTotal,
           date: paymentInput.date,
-          mode: paymentInput.mode,
-          note: paymentInput.note,
-          source: 'auto-from-payment',
-        },
+          mode: 'tds-adjustment',
+          note: [tdsAmt > 0 ? `TDS deducted ₹${tdsAmt.toFixed(2)}` : '', chargesAmt > 0 ? `Bank charges ₹${chargesAmt.toFixed(2)}` : '', paymentInput.note].filter(Boolean).join(' · '),
+          recordedAt: nowIso,
+        };
+        const nextPays = [...(updatedBill.payments || []), adjEntry];
+        totalPaid = Math.round(nextPays.reduce((s, p) => (!p || p.reversed || p.status === 'reversed' ? s : s + (Number(p.amount) || 0)), 0) * 100) / 100;
+        const nextStatus = totalPaid >= billTotal - 0.05 ? 'paid' : 'partial';
+        updatedBill = { ...updatedBill, paidAmount: totalPaid, status: nextStatus, payments: nextPays };
+        await saveBill(updatedBill, { overwrite: true });
+        try {
+          const lines = [
+            ...(tdsAmt > 0 ? [{ account: 'TDS Receivable', debit: tdsAmt, credit: 0, party: bill.clientName || '' }] : []),
+            ...(chargesAmt > 0 ? [{ account: 'Bank Charges', debit: chargesAmt, credit: 0 }] : []),
+            { account: '1300 — Sundry Debtors', accountId: 'acc_1300', debit: 0, credit: adjTotal, party: bill.clientName || '' },
+          ];
+          await apiFetch('/api/journals?overwrite=1', {
+            method: 'POST',
+            body: JSON.stringify({
+              id: adjId, sourceType: 'manual_journal', sourceId: adjId, type: 'journal',
+              date: paymentInput.date,
+              narration: `TDS/Bank charges for ${bill.invoiceNumber || bill.id} (${bill.clientName || ''})`,
+              lines, entries: lines, createdAt: nowIso,
+            }),
+          });
+        } catch (je) {
+          console.warn('[recordPayment TDS journal]', je);
+        }
+        if (!paymentEntry) paymentEntry = adjEntry;
+      }
+      toast(
+        adjTotal > 0
+          ? `Payment recorded: ${formatCurrency(netCash, bill.currency)} bank + ${formatCurrency(adjTotal, bill.currency)} TDS/charges`
+          : `Payment of ${formatCurrency(netCash, bill.currency)} recorded`,
+        'success'
       );
-      toast(`Payment of ${formatCurrency(amount, bill.currency)} recorded`, 'success');
       setPaymentModal(null);
-      setReceiptTarget({ bill: updatedBill, payment: paymentEntry, remaining: billTotal - totalPaid });
+      setReceiptTarget({ bill: updatedBill, payment: paymentEntry, remaining: Math.max(0, billTotal - totalPaid) });
       loadBills();
     } catch (e) {
       console.error('[recordPayment]', e);
@@ -2278,8 +2334,21 @@ const openPaymentModal = (bill) => {
             padding: '0.75rem 1rem', margin: '0.5rem 0',
             background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 8,
           }}>
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.4rem' }}>
-              Pick columns to show
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+              <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                Pick columns to show
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ fontSize: '0.7rem', padding: '2px 8px' }}
+                onClick={() => setVisibleColumns({
+                  date: true, invoice: true, type: true, client: true, amount: true,
+                  status: true, actions: true, printed: false, currency: false, dueDate: true, daysOverdue: true, workOrder: true,
+                })}
+              >
+                Reset defaults
+              </button>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
               {[
@@ -2674,17 +2743,69 @@ const openPaymentModal = (bill) => {
                 return <>Balance: <strong style={{ color: rem > 0.005 ? '#dc2626' : '#059669' }}>{formatCurrency(Math.max(0, rem), paymentModal.currency)}</strong></>;
               })()}
             </p>
+            {/* Inline TDS quick chips (194C / 194J) + live net cash split */}
+            {(() => {
+              const rem = Math.max(0, Math.round((resolveBillTotal(paymentModal) - resolveAlreadyPaid(paymentModal) - (Number(paymentModal.cnApplied) || 0)) * 100) / 100);
+              const taxableBase = Number(paymentModal.data?.totals?.taxableAmount || paymentModal.taxableAmount || rem / 1.18) || 0;
+              const setTdsPct = (pct) => {
+                const t = pct > 0 ? Math.round(taxableBase * pct) / 100 : 0;
+                const ch = Number(paymentInput.charges) || 0;
+                const net = Math.max(0, Math.round((rem - t - ch) * 100) / 100);
+                setPaymentInput(prev => ({
+                  ...prev,
+                  tds: t > 0 ? String(t) : '',
+                  amount: String(net),
+                }));
+              };
+              const cashVal = Number(paymentInput.amount) || 0;
+              const tdsVal = Number(paymentInput.tds) || 0;
+              const chgVal = Number(paymentInput.charges) || 0;
+              const totalSettling = Math.round((cashVal + tdsVal + chgVal) * 100) / 100;
+              return (
+                <div style={{ marginBottom: '0.75rem', padding: '0.6rem 0.75rem', borderRadius: 10, background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                    <span style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--text-muted)' }}>Quick TDS deduction (on taxable {formatCurrency(taxableBase, paymentModal.currency)})</span>
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      {[[0, 'No TDS'], [1, '1% 194C'], [2, '2% 194C'], [10, '10% 194J']].map(([pct, lbl]) => (
+                        <button key={lbl} type="button" className="btn btn-secondary btn-sm" style={{ fontSize: '0.68rem', padding: '2px 7px', borderRadius: 999 }} onClick={() => setTdsPct(pct)}>
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                    Bank: <strong>{formatCurrency(cashVal, paymentModal.currency)}</strong>
+                    {tdsVal > 0 && <> + TDS Receivable: <strong style={{ color: '#0369a1' }}>{formatCurrency(tdsVal, paymentModal.currency)}</strong></>}
+                    {chgVal > 0 && <> + Charges: <strong>{formatCurrency(chgVal, paymentModal.currency)}</strong></>}
+                    {' '}= Settling <strong>{formatCurrency(totalSettling, paymentModal.currency)}</strong>
+                    {totalSettling >= rem - 0.05 && rem > 0 && <span style={{ color: '#059669', fontWeight: 700 }}> · Marks Paid ✓</span>}
+                  </div>
+                </div>
+              );
+            })()}
             <div className="grid grid-cols-2 gap-4">
               <div className="form-group">
-                <label className="form-label">Amount Received</label>
+                <label className="form-label">Amount Received (to Bank)</label>
                 <input type="number" className="form-input" value={paymentInput.amount}
                   onChange={e => setPaymentInput(prev => ({ ...prev, amount: e.target.value }))}
-                  placeholder={String(paymentModal.totalAmount - (paymentModal.paidAmount || 0))} min="0" />
+                  placeholder={String(Math.max(0, resolveBillTotal(paymentModal) - resolveAlreadyPaid(paymentModal)))} min="0" step="0.01" />
               </div>
               <div className="form-group">
                 <label className="form-label">Payment Date</label>
                 <input type="date" className="form-input" value={paymentInput.date}
                   onChange={e => setPaymentInput(prev => ({ ...prev, date: e.target.value }))} />
+              </div>
+              <div className="form-group">
+                <label className="form-label">TDS Deducted (₹, optional)</label>
+                <input type="number" className="form-input" value={paymentInput.tds || ''}
+                  onChange={e => setPaymentInput(prev => ({ ...prev, tds: e.target.value }))}
+                  placeholder="e.g. 2000 for 2% 194C" min="0" step="0.01" />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Bank Charges (₹, optional)</label>
+                <input type="number" className="form-input" value={paymentInput.charges || ''}
+                  onChange={e => setPaymentInput(prev => ({ ...prev, charges: e.target.value }))}
+                  placeholder="0" min="0" step="0.01" />
               </div>
               <div className="form-group">
                 <label className="form-label">Payment Mode</label>

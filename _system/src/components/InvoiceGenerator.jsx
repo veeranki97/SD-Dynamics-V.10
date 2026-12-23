@@ -25,6 +25,7 @@ import ClientModal from './ClientModal';
 import { toast } from './Toast';
 import CustomiseInvoiceModal from './CustomiseInvoiceModal';
 import DocumentActivityTimeline from './DocumentActivityTimeline';
+import DocumentFlowRibbon from './DocumentFlowRibbon';
 import { findLastClientItemRate } from '../utils/clientHistory';
 import QRCode from 'qrcode';
 
@@ -4288,6 +4289,17 @@ const printInvoiceViaIframe = async () => {
 
       <div className={`split-view ${previewCollapsed ? 'split-view-focus' : ''}`}>
         <div className={"editor-pane" + (formLocked ? " ig-form-locked" : "")} style={{ overflowY: "auto", overflowX: "hidden", maxHeight: "calc(100vh - 120px)" }}>
+          <DocumentFlowRibbon
+            invoiceType={invoiceType}
+            status={editingBill?.status}
+            editingBill={editingBill}
+            onConvert={(nextType) => {
+              if (typeof handleTypeChange === 'function') handleTypeChange(nextType);
+              else setInvoiceType(nextType);
+              setFormLocked(false);
+              toast(`Converted to ${nextType === 'proforma' ? 'Proforma' : 'Tax Invoice'} — review number & click Save`, 'info');
+            }}
+          />
           {/* Business Profile Selector — shown only if multiple profiles saved */}
           {allProfiles.length > 1 && (
             <div className="glass-panel ig-panel">

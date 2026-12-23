@@ -354,6 +354,51 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
       doc.setFontSize(7.5); doc.setFont('helvetica', 'italic'); doc.setTextColor(100);
       doc.text('Dr = amount receivable from client  ·  Cr = amount owed to client', marginL, y);
 
+      // ============== OVERDUE AGING STRIP + UPI QR (Swipe / Zoho style) ==============
+      try {
+        const { buckets } = getClientAging(clientName);
+        if (buckets && buckets.total > 0.01) {
+          y += 8;
+          if (y > 235) { doc.addPage(); y = 20; }
+          const agW = tableW;
+          doc.setFillColor(248, 250, 252);
+          doc.setDrawColor(226, 232, 240);
+          doc.setLineWidth(0.25);
+          doc.rect(marginL, y, agW, 15, 'FD');
+          const agItems = [
+            ['Current / 0–30d', buckets.current, [5, 150, 105]],
+            ['31–60d', buckets.d31_60, [217, 119, 6]],
+            ['61–90d', buckets.d61_90, [234, 88, 12]],
+            ['90+ days', buckets.d90plus, [220, 38, 38]],
+          ];
+          const cw = agW / 4;
+          agItems.forEach(([lbl, val, rgb], i) => {
+            const cx = marginL + i * cw + cw / 2;
+            doc.setFontSize(6.8); doc.setFont('helvetica', 'normal'); doc.setTextColor(100, 116, 139);
+            doc.text(lbl.toUpperCase(), cx, y + 5, { align: 'center' });
+            doc.setFontSize(9); doc.setFont('helvetica', 'bold'); doc.setTextColor(...rgb);
+            doc.text(fmt(val || 0), cx, y + 11.5, { align: 'center' });
+          });
+          y += 18;
+        }
+        const upiId = String(profileForStatement?.upiId || '').trim();
+        if (upiId && runningBalance > 0.5) {
+          const qrMod = await import('qrcode');
+          const QR = qrMod.default || qrMod;
+          const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(profileForStatement?.businessName || 'Payee')}&am=${runningBalance.toFixed(2)}&cu=INR&tn=${encodeURIComponent('Statement ' + clientName.slice(0, 20))}`;
+          const qrImg = await QR.toDataURL(upiUrl, { errorCorrectionLevel: 'M', margin: 1, width: 160 });
+          const qy = Math.max(y + 4, 240);
+          doc.addImage(qrImg, 'PNG', marginL, qy, 26, 26);
+          doc.setFontSize(7.5); doc.setFont('helvetica', 'bold'); doc.setTextColor(15, 23, 42);
+          doc.text('Scan to Pay (UPI)', marginL + 30, qy + 8);
+          doc.setFont('helvetica', 'normal'); doc.setTextColor(71, 85, 105);
+          doc.text(`UPI ID: ${upiId}`, marginL + 30, qy + 13);
+          doc.text(`Amount: Rs. ${fmt(runningBalance)}`, marginL + 30, qy + 18);
+        }
+      } catch (qrErr) {
+        console.warn('[Client statement aging/QR]', qrErr);
+      }
+
       // ============== SIGNATURE + FOOTER ==============
       // Signature block (right-aligned)
       y = Math.max(y + 15, 260);
@@ -1006,8 +1051,22 @@ Regards`;
                     <div style={{ padding: '0.5rem 1.5rem', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', flexWrap: 'wrap' }}>
                       <button className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
                         onClick={() => generateClientStatement(clientName)}
-                        title="Account statement: every invoice, credit note, payment, and running balance in one PDF">
+                        title="Account statement with overdue aging buckets & UPI payment QR in one PDF">
                         <Download size={14} /> Statement PDF
+                      </button>
+                      <button className="btn btn-secondary"
+                        style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem', background: '#25d366', color: '#fff', borderColor: '#25d366' }}
+                        onClick={() => {
+                          const phone = (savedClient?.phone || '').replace(/\D/g, '');
+                          const upi = profileForStatement?.upiId ? `\nUPI ID: ${profileForStatement.upiId}` : '';
+                          const msg = `Dear ${clientName},\n\nHere is your account summary with ${profileForStatement?.businessName || 'us'}:\nTotal Billed: ${formatCurrency(stats.total)}\nPaid: ${formatCurrency(stats.paid)}\nBalance Due: ${formatCurrency(Math.max(0, stats.unpaid))}${upi}\n\nPlease find the Statement PDF attached. Thank you!`;
+                          const url = phone ? `https://wa.me/${phone.length === 10 ? '91' + phone : phone}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+                          generateClientStatement(clientName).catch(() => {});
+                          window.open(url, '_blank', 'noopener,noreferrer');
+                          toast('Statement PDF downloaded — attach it in WhatsApp chat!', 'success');
+                        }}
+                        title="Download Statement PDF & open WhatsApp with pre-filled balance & UPI details">
+                        Share WhatsApp
                       </button>
                       {/* v1.10.22 — Aging breakdown (0-30 / 31-60 / 61-90 / 90+). */}
                       <button className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
