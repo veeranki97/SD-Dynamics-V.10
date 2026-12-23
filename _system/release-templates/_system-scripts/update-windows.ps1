@@ -134,6 +134,21 @@ try {
       Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     }
   }
+  # Close any old Edge/Chrome --app window pointing at THIS app's port so restart doesn't leave a duplicate stale window open
+  $portFile = Join-Path $SystemDir 'data\port.txt'
+  if (Test-Path $portFile) {
+    $appPort = (Get-Content $portFile -Raw).Trim()
+    if ($appPort -match '^\d+$') {
+      $urlNeedle = "127.0.0.1:$appPort"
+      $browserProcs = Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" -ErrorAction SilentlyContinue
+      foreach ($bp in $browserProcs) {
+        $bcmd = [string]$bp.CommandLine
+        if ($bcmd -match '--app=' -and $bcmd.Contains($urlNeedle)) {
+          Stop-Process -Id $bp.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+      }
+    }
+  }
 } catch {}
 Start-Sleep -Seconds 1
 

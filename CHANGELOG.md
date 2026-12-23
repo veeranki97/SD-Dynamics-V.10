@@ -6,6 +6,23 @@ Notable changes to SD Dynamics are documented here. Versions follow [Semantic Ve
 
 ---
 
+## [v2.5.11] — 2026-12-23
+
+Smart Title Case fix for all-caps names, universal unsaved-changes guard, single-window updater restart, and automatic tag-version stamping.
+
+### Added
+
+- **Universal Unsaved-Changes Guard (`UnsavedGuardModal.jsx`):** Mac-frosted **Keep editing / Discard & leave / Save draft / Save & leave** dialog wired into **Invoices, Purchase Orders, Work Orders, Receipts/Payments, Purchase Bills**, plus **App sidebar navigation, keyboard shortcuts, and window close (`beforeunload`)**.
+
+### Fixed & Improved
+
+- **Smart Title Case for All-Caps Names (`inputStandards.js`):** Converts pasted/typed all-caps names like `M/s GLOBAL COAL AND MINING PRIVATE LIMITED` → `M/s Global Coal and Mining Private Limited` while preserving real acronyms (`BHEL`, `NTPC`, `LLP`, `AMC`, etc.), and switches multi-line Address `<textarea>` fields to Title Case.
+- **Unified Updater Endpoint & Release Check (`store.js`, `SettingsView.jsx`, `ControlPanel.jsx`, `server.js`):** Both Settings and Control Panel now launch the visible PowerShell updater via `cmd /c start`, show **"Updater Started"** instead of prematurely showing `100% — Completed`, and `/api/check-update` checks published GitHub Release tags with a `.zip` asset.
+- **Single-Window Updater Restart (`update-windows.ps1`):** Closes stale Edge/Chrome `--app=http://127.0.0.1:<port>` windows before restarting so updates no longer leave an old window open alongside the new one. Also adds `$ProgressPreference = 'SilentlyContinue'` for faster downloads.
+- **Automatic Release Version Stamping (`.github/workflows/release-update-zip.yml`):** Stamps the staged `_system/package.json` version to match the Git tag automatically, preventing infinite "update available" loops when tagging a release.
+
+---
+
 ## [v2.5.10] — 2026-12-22
 
 Smart invoicing, in-document audit timeline, Windows system tray launcher, automated GitHub Releases, and zero double headers.

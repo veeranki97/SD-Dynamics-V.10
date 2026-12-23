@@ -42,6 +42,10 @@ jobs:
           cp "_system/app-icon.ico" "$STAGE/_system/"
           cp -r "_system/dist" "$STAGE/_system/dist"
 
+          # Always stamp staged package.json version to match the Git tag (prevents update loop if tag was bumped without editing package.json)
+          TAG_VER="${TAG#v}"
+          node -e "const fs=require('fs'); const p='$STAGE/_system/package.json'; const j=JSON.parse(fs.readFileSync(p,'utf8')); if(j.version!=='$TAG_VER'){ j.version='$TAG_VER'; fs.writeFileSync(p, JSON.stringify(j, null, 2)+'\n'); console.log('Stamped package.json version -> $TAG_VER'); }"
+
           cp "_system/src/utils.js" "$STAGE/_system/src/"
           cp "_system/src/mailRoutes.js" "$STAGE/_system/src/"
           cp -r "_system/src/db" "$STAGE/_system/src/db"
