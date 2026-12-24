@@ -75,57 +75,142 @@ export async function downloadExcel(filename, rows, columns, sheetName = 'Report
 
 /**
  * Export table rows directly as a real-vector A4 PDF using jsPDF.
+ * Auto-humanizes camelCase headers, formats Indian currency numbers, right-aligns amounts,
+ * adds a bold totals row, and renders a universal SD Dynamics footer.
  */
 export async function downloadTablePdf(title, rows, columns, filename = 'report.pdf') {
   if (!rows?.length) return;
   const { jsPDF } = await import('jspdf');
   const isObjCols = columns && columns[0] && typeof columns[0] === 'object';
-  const cols = columns || Object.keys(rows[0] || {});
-  const headers = isObjCols ? cols.map(c => String(c.label || c.key)) : cols.map(String);
+  const rawCols = columns || Object.keys(rows[0] || {});
+  const colKeys = rawCols.map(c => (isObjCols ? String(c.key || c.label || '') : String(c)));
+
+  const humanize = (s) => {
+    const raw = String(s || '').trim();
+    const map = {
+      billno: 'Bill No.', invoiceno: 'Invoice No.', invoicenumber: 'Invoice No.',
+      gstin: 'GSTIN', pan: 'PAN', tds: 'TDS', tcs: 'TCS', cgst: 'CGST', sgst: 'SGST', igst: 'IGST',
+      due: 'Due Amount', total: 'Total', paid: 'Paid', age: 'Age (Days)', bucket: 'Bucket',
+      date: 'Date', vendor: 'Vendor', client: 'Client', party: 'Party', section: 'Section',
+      status: 'Status', taxable: 'Taxable', amount: 'Amount', balance: 'Balance',
+    };
+    const low = raw.toLowerCase();
+    if (map[low]) return map[low];
+    return raw.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').replace(/\b\w/g, m => m.toUpperCase());
+  };
+
+  const headers = isObjCols
+    ? rawCols.map(c => humanize(c.label || c.key))
+    : rawCols.map(humanize);
+
+  const isAmountKey = (k) => /^(total|paid|due|amount|taxable|tax|cgst|sgst|igst|tds|tcs|balance|net|gross|debit|credit|value|outstanding|inflow|outflow)/i.test(String(k || ''));
+  const isCountKey = (k) => /^(age|days|count|qty|quantity|sl|sno|sr)$/i.test(String(k || ''));
+  const clean = (s) => String(s ?? '').replace(/₹/g, 'Rs. ').replace(/[\u2013\u2014]/g, '-').replace(/[\u2018\u2019\u201c\u201d]/g, "'").replace(/[^\x20-\x7E]/g, '');
+  const fmtMoney = (n) => Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
   const body = rows.map(r => (isObjCols
-    ? cols.map(c => String((c.get ? c.get(r) : r[c.key]) ?? ''))
-    : cols.map(c => String(typeof c === 'function' ? '' : (r[c] ?? '')))));
+    ? rawCols.map(c => (c.get ? c.get(r) : r[c.key]) ?? '')
+    : rawCols.map(c => (typeof c === 'function' ? '' : (r[c] ?? '')))));
+
+  const numFlags = colKeys.map((k, ci) => {
+    if (isAmountKey(k)) return 'money';
+    if (isCountKey(k)) return 'num';
+    const sample = body.map(r => r[ci]).filter(v => v !== '' && v != null);
+    if (sample.length && sample.every(v => typeof v === 'number')) return 'num';
+    return false;
+  });
 
   const landscape = headers.length > 6;
   const doc = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
   const pageW = landscape ? 297 : 210;
   const pageH = landscape ? 210 : 297;
-  const M = 10;
-  const colW = (pageW - M * 2) / Math.max(1, headers.length);
-  const clean = (s) => String(s ?? '').replace(/₹/g, 'Rs. ').replace(/[^\x20-\x7E]/g, ' ');
+  const M = 12;
+  const usableW = pageW - M * 2;
+  const colW = usableW / Math.max(1, headers.length);
 
-  let y = M + 6;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
+  let y = 14;
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(13.5); doc.setTextColor(15, 23, 42);
   doc.text(clean(title), M, y);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.text(`Generated ${new Date().toLocaleString('en-IN')}`, pageW - M, y, { align: 'right' });
-  y += 6;
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(7.8); doc.setTextColor(100, 116, 139);
+  doc.text(`Generated: ${new Date().toLocaleString('en-IN')}`, pageW - M, y, { align: 'right' });
+  y += 3.2;
+  doc.setDrawColor(30, 58, 138); doc.setLineWidth(0.7);
+  doc.line(M, y, pageW - M, y);
+  y += 4.5;
 
   const drawHdr = () => {
-    doc.setFillColor(30, 64, 175);
-    doc.rect(M, y, pageW - M * 2, 7, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
-    headers.forEach((h, i) => doc.text(clean(h).slice(0, 18), M + i * colW + 1.5, y + 4.8));
+    doc.setFillColor(241, 245, 249);
+    doc.rect(M, y, usableW, 7.5, 'F');
+    doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.25);
+    doc.rect(M, y, usableW, 7.5, 'S');
     doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.6);
+    headers.forEach((h, i) => {
+      const isR = !!numFlags[i];
+      const tx = isR ? (M + (i + 1) * colW - 1.8) : (M + i * colW + 1.8);
+      doc.text(clean(h).slice(0, 20), tx, y + 5.0, { align: isR ? 'right' : 'left' });
+    });
     doc.setFont('helvetica', 'normal');
-    y += 7;
+    y += 7.5;
   };
   drawHdr();
 
-  doc.setFontSize(7);
+  const colTotals = colKeys.map(() => 0);
+  doc.setFontSize(7.4);
   body.forEach((row, ri) => {
-    if (y > pageH - 14) { doc.addPage(); y = M + 4; drawHdr(); }
+    if (y > pageH - 18) { doc.addPage(); y = 14; drawHdr(); }
     if (ri % 2 === 1) {
       doc.setFillColor(248, 250, 252);
-      doc.rect(M, y, pageW - M * 2, 6, 'F');
+      doc.rect(M, y, usableW, 6.2, 'F');
     }
-    row.forEach((cell, i) => doc.text(clean(cell).slice(0, 22), M + i * colW + 1.5, y + 4.2));
-    y += 6;
+    row.forEach((rawVal, i) => {
+      const nf = numFlags[i];
+      const numVal = Number(rawVal);
+      let txt = '';
+      if (nf === 'money' && rawVal !== '' && rawVal != null && Number.isFinite(numVal)) {
+        colTotals[i] += numVal;
+        txt = fmtMoney(numVal);
+      } else {
+        txt = clean(rawVal);
+      }
+      const isR = !!nf;
+      const tx = isR ? (M + (i + 1) * colW - 1.8) : (M + i * colW + 1.8);
+      doc.setTextColor(15, 23, 42);
+      doc.text(txt.slice(0, 26), tx, y + 4.3, { align: isR ? 'right' : 'left' });
+    });
+    y += 6.2;
   });
+
+  // Totals row if any money columns exist
+  if (numFlags.some(f => f === 'money')) {
+    if (y > pageH - 20) { doc.addPage(); y = 14; }
+    doc.setDrawColor(15, 23, 42); doc.setLineWidth(0.35);
+    doc.line(M, y, pageW - M, y);
+    doc.setFillColor(241, 245, 249);
+    doc.rect(M, y, usableW, 7.2, 'F');
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(7.6); doc.setTextColor(15, 23, 42);
+    doc.text('Total', M + 1.8, y + 4.9);
+    numFlags.forEach((nf, i) => {
+      if (nf === 'money') {
+        doc.text(`Rs. ${fmtMoney(colTotals[i])}`, M + (i + 1) * colW - 1.8, y + 4.9, { align: 'right' });
+      }
+    });
+    y += 7.2;
+    doc.line(M, y, pageW - M, y);
+  }
+
+  const totalPages = doc.getNumberOfPages();
+  const genTs = new Date().toLocaleString('en-IN');
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.22);
+    doc.line(M, pageH - 12, pageW - M, pageH - 12);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(6.4); doc.setTextColor(100, 116, 139);
+    doc.text(`Computer-generated Report · SD Dynamics v2.5.15 · Generated ${genTs}`, M, pageH - 8.5);
+    doc.setFont('helvetica', 'bold'); doc.setTextColor(15, 23, 42);
+    doc.text(`Page ${p} of ${totalPages}`, pageW - M, pageH - 8.5, { align: 'right' });
+  }
 
   const outName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
   doc.save(outName);

@@ -4,7 +4,7 @@ import { Users, Search, FileText, ChevronDown, ChevronUp, Trash2, X, MessageCirc
 import HelpButton from './HelpButton';
 import { getAllClients, getAllBills, deleteClient, saveClient, deleteBill, saveBill, getProfile } from '../store';
 import { formatCurrency, INVOICE_TYPES } from '../utils';
-import { getPrintSettings, resolveSignatureImage, resolveStampImage, fitPdfImage } from '../utils/printSettings';
+import { getPrintSettings, drawUniversalDocHeader, drawUniversalSignatureBox, drawUniversalDocFooter } from '../utils/printSettings';
 import { sharePdfOnWhatsApp, buildBillPdfBlob } from '../utils/whatsappPdfShare';
 import { confirmAction } from './ConfirmModal';
 import { toast } from './Toast';
@@ -100,16 +100,15 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
         return (v < 0 ? '-' : '') + 'Rs. ' + grouped + '.' + parts[1];
       };
 
-      // ============== HEADER BAND ==============
-      doc.setFillColor(...getAccentRGB());
-      doc.rect(0, 0, pageW, 22, 'F');
-      doc.setTextColor(255); doc.setFontSize(16); doc.setFont('helvetica', 'bold');
-      doc.text('CLIENT STATEMENT', pageW / 2, 12, { align: 'center' });
-      doc.setFontSize(8); doc.setFont('helvetica', 'normal');
-      doc.text(`Generated ${new Date().toLocaleDateString('en-IN')}  ·  Period: All invoices`, pageW / 2, 18, { align: 'center' });
-      doc.setTextColor(0);
-
-      let y = 30;
+      // ============== WHITE HEADER WITH LOGO ==============
+      let y = drawUniversalDocHeader(doc, {
+        profile: profileForStatement || {},
+        title: 'CLIENT STATEMENT',
+        subtitle: `Generated ${new Date().toLocaleDateString('en-IN')}  ·  Period: All invoices`,
+        pageW,
+        marginX: marginL,
+        accentRgb: getAccentRGB(),
+      });
 
       // ============== FROM / TO BLOCKS (side-by-side, guaranteed non-overlap) ==============
       const colL = marginL, colR = marginL + tableW / 2 + 5;   // 15 and 100
@@ -208,17 +207,19 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
         balanceEnd: marginR - 2, // Balance right-aligned at 193
       };
 
-      // Header band
-      doc.setFillColor(...getAccentRGB());
-      doc.rect(marginL, y, tableW, 9, 'F');
-      doc.setTextColor(255); doc.setFontSize(9); doc.setFont('helvetica', 'bold');
-      doc.text('Date', marginL + 2, y + 6);
-      doc.text('Particulars', col.dateEnd + 2, y + 6);
-      doc.text('Debit', col.debitEnd, y + 6, { align: 'right' });
-      doc.text('Credit', col.creditEnd, y + 6, { align: 'right' });
-      doc.text('Balance', col.balanceEnd, y + 6, { align: 'right' });
+      // Clean light table header (no heavy black fill) + crisp gap before Opening Balance
+      doc.setFillColor(241, 245, 249);
+      doc.rect(marginL, y, tableW, 8.5, 'F');
+      doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.3);
+      doc.rect(marginL, y, tableW, 8.5, 'S');
+      doc.setTextColor(15, 23, 42); doc.setFontSize(8.5); doc.setFont('helvetica', 'bold');
+      doc.text('Date', marginL + 2, y + 5.7);
+      doc.text('Particulars', col.dateEnd + 2, y + 5.7);
+      doc.text('Debit', col.debitEnd, y + 5.7, { align: 'right' });
+      doc.text('Credit', col.creditEnd, y + 5.7, { align: 'right' });
+      doc.text('Balance', col.balanceEnd, y + 5.7, { align: 'right' });
       doc.setTextColor(0);
-      y += 11;
+      y += 14;
 
       // Opening balance row — italic + muted, above the first real row.
       doc.setFontSize(8.5); doc.setFont('helvetica', 'italic'); doc.setTextColor(80);
@@ -387,63 +388,30 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
           const QR = qrMod.default || qrMod;
           const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(profileForStatement?.businessName || 'Payee')}&am=${runningBalance.toFixed(2)}&cu=INR&tn=${encodeURIComponent('Statement ' + clientName.slice(0, 20))}`;
           const qrImg = await QR.toDataURL(upiUrl, { errorCorrectionLevel: 'M', margin: 1, width: 160 });
-          const qy = Math.max(y + 4, 240);
+          const qy = Math.max(y + 6, 232);
           doc.addImage(qrImg, 'PNG', marginL, qy, 26, 26);
           doc.setFontSize(7.5); doc.setFont('helvetica', 'bold'); doc.setTextColor(15, 23, 42);
           doc.text('Scan to Pay (UPI)', marginL + 30, qy + 8);
           doc.setFont('helvetica', 'normal'); doc.setTextColor(71, 85, 105);
           doc.text(`UPI ID: ${upiId}`, marginL + 30, qy + 13);
-          doc.text(`Amount: Rs. ${fmt(runningBalance)}`, marginL + 30, qy + 18);
+          doc.text(`Amount: ${fmt(runningBalance)}`, marginL + 30, qy + 18);
+          y = Math.max(y, qy);
         }
       } catch (qrErr) {
         console.warn('[Client statement aging/QR]', qrErr);
       }
 
-      // ============== SIGNATURE + FOOTER ==============
-      // Signature block (right-aligned)
-      y = Math.max(y + 15, 260);
-      doc.setDrawColor(150); doc.line(marginR - 55, y, marginR - 2, y);
-      doc.setFontSize(8); doc.setFont('helvetica', 'normal'); doc.setTextColor(80);
-      {
-        const ps = getPrintSettings();
-        const sigImg = resolveSignatureImage(profileForStatement, ps);
-        const sigX = marginR - 5;
-        let sy = y;
-        if (sigImg) {
-          try {
-            const fit = fitPdfImage(doc, sigImg, 36, 14);
-            doc.addImage(sigImg, fit.fmt, sigX - fit.w, sy, fit.w, fit.h);
-            sy += fit.h + 2;
-          } catch (e) {
-            console.warn('[Client statement] signature image', e);
-            sy += 2;
-          }
-        } else {
-          // Reserved signature band when no image uploaded
-          doc.setDrawColor(200);
-          doc.setLineWidth(0.2);
-          doc.line(sigX - 40, sy + 10, sigX, sy + 10);
-          sy += 12;
-        }
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8);
-        doc.setTextColor(15, 23, 42);
-        doc.text(ps.signatureName || 'Authorised Signatory', sigX, sy, { align: 'right' });
-        sy += 4;
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.5);
-        doc.text(profileForStatement?.businessName || '', sigX, sy, { align: 'right' });
-        if (sigImg) {
-          sy += 4;
-          doc.setFontSize(6.5);
-          doc.setTextColor(80);
-          doc.text('Digitally signed · ' + new Date().toLocaleDateString('en-IN'), sigX, sy, { align: 'right' });
-        }
-      }
-
-      doc.setFontSize(7.5); doc.setFont('helvetica', 'italic'); doc.setTextColor(120);
-      doc.text('Please review and confirm within 7 days. This is a computer-generated statement — no signature required.', pageW / 2, 285, { align: 'center' });
-      doc.text('Generated by SD Dynamics v2.5.15 · Subject to local jurisdiction', pageW / 2, 290, { align: 'center' });
+      // ============== UNIVERSAL SIGNATURE + FOOTER ==============
+      const sigTopY = Math.max(y + 2, 232);
+      drawUniversalSignatureBox(doc, {
+        profile: profileForStatement || {},
+        ps: getPrintSettings(),
+        rightX: marginR,
+        topY: sigTopY,
+        docTitle: 'CLIENT STATEMENT',
+        docNumber: clientName,
+      });
+      drawUniversalDocFooter(doc, { label: 'Client Statement', pageW, marginX: marginL });
 
       doc.save(`statement-${clientName.replace(/[^\w]+/g, '-')}-${new Date().toISOString().split('T')[0]}.pdf`);
       toast('Statement PDF generated', 'success');

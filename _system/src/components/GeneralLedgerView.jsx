@@ -420,17 +420,22 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
 
       const pageCount = doc.internal.getNumberOfPages();
       const genLine =
-        'Computer-generated from ' +
+        'Computer-generated General Ledger · SD Dynamics v2.5.15 · ' +
         company +
         ' · ' +
         new Date().toLocaleDateString('en-IN');
       for (let p = 1; p <= pageCount; p++) {
         doc.setPage(p);
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.22);
+        doc.line(margin, pageH - 11.5, pageW - margin, pageH - 11.5);
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7);
+        doc.setFontSize(6.4);
         doc.setTextColor(100, 116, 139);
-        doc.text(genLine, pageW / 2, pageH - 8, { align: 'center' });
-        doc.text('Page ' + p + ' of ' + pageCount, pageW - margin, pageH - 8, { align: 'right' });
+        doc.text(genLine, margin, pageH - 8);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(17, 24, 39);
+        doc.text('Page ' + p + ' of ' + pageCount + '  ·  Subject to local jurisdiction', pageW - margin, pageH - 8, { align: 'right' });
         doc.setTextColor(17, 24, 39);
       }
 

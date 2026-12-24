@@ -2599,6 +2599,15 @@ const openPaymentModal = (bill) => {
                             </span>
                           );
                         })()}
+                        {(() => {
+                          const fromDoc = bill.convertedFrom || bill.data?.details?.convertedFrom || '';
+                          if (!fromDoc) return null;
+                          return (
+                            <div style={{ fontSize: 10, color: '#64748b', marginTop: 2 }} title={`Converted from ${fromDoc}`}>
+                              From {fromDoc}
+                            </div>
+                          );
+                        })()}
                       </td>}
                       {visibleColumns.type && <td><span className="type-badge">{(INVOICE_TYPES[bill.invoiceType || 'tax-invoice'])?.label}</span></td>}
                       {visibleColumns.client && <td className="font-medium td-client" title={bill.clientName}>
@@ -2657,11 +2666,32 @@ const openPaymentModal = (bill) => {
                           }
                           if (st === 'converted') {
                             const cfg = STATUS_CONFIG.converted;
+                            const targetNum = bill.convertedToInvoiceId || bill.data?.convertedToInvoiceId || '';
+                            const targetBill = targetNum ? bills.find(b => b.id === targetNum || b.invoiceNumber === targetNum) : null;
                             return (
-                              <span className="type-badge" style={{ background: cfg.bg, color: cfg.color, fontWeight: 700 }}
-                                title="Converted to another document">
-                                Converted
-                              </span>
+                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
+                                <span className="type-badge" style={{ background: cfg.bg, color: cfg.color, fontWeight: 700 }}
+                                  title={targetNum ? `Converted to ${targetNum}` : 'Converted to another document'}>
+                                  Converted
+                                </span>
+                                {targetNum && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (targetBill && onEdit) onEdit(targetBill);
+                                      else toast(`Converted to ${targetNum}`, 'info');
+                                    }}
+                                    style={{
+                                      border: 'none', background: 'transparent', padding: 0, cursor: 'pointer',
+                                      fontSize: 10.5, fontWeight: 700, color: '#0284c7', textDecoration: 'underline',
+                                    }}
+                                    title={`Open linked document ${targetNum}`}
+                                  >
+                                    → {targetBill?.invoiceNumber || targetNum}
+                                  </button>
+                                )}
+                              </div>
                             );
                           }
                           if (canRecordPayment(bill)) {

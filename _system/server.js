@@ -3,6 +3,7 @@ import express from 'express';
 // middleware below is intentionally custom + strict (localhost only)
 // where `cors()` echoed `*` for every origin.
 import fs from 'fs';
+import os from 'os';
 import crypto from 'crypto';
 import { registerMailRoutes } from './src/mailRoutes.js';
 import path from 'path';
@@ -1509,7 +1510,9 @@ app.post('/api/profile', (req, res) => {
   const body = req.body || {};
   // Ensure primary identity is locked to the first profile before switching.
   getPrimaryCompanyIdentity();
-  const realId = String(body.profileId || body.activeProfileId || (body.id && body.id !== 'active_profile' ? body.id : '') || '').trim();
+  const hdrId = String(req.headers?.['x-company-profile-id'] || '').trim();
+  const rawBodyId = String(body.profileId || body.activeProfileId || (body.id && body.id !== 'active_profile' ? body.id : '') || '').trim();
+  const realId = rawBodyId || (hdrId && hdrId !== 'active_profile' ? hdrId : '');
   const toSave = { ...body };
   if (realId) {
     toSave.profileId = realId;
@@ -1517,7 +1520,20 @@ app.post('/api/profile', (req, res) => {
     toSave.id = realId;
   }
   writeJSON(PROFILE_PATH, toSave);
-  // Clear all in-memory directory caches immediately on company switch
+  // Keep data/profiles/<realId>.json in sync so GET /api/profile (which prefers profiles/ by X-Company-Profile-Id)
+  // never reverts saved Payment Accounts, Bank, UPI, Logo, or Signature!
+  if (realId && realId !== 'active_profile') {
+    try {
+      const pDir = path.join(DATA_DIR, 'profiles');
+      if (!fs.existsSync(pDir)) fs.mkdirSync(pDir, { recursive: true });
+      const pFile = path.join(pDir, safeFileName(realId) + '.json');
+      const existing = readJSON(pFile, {}) || {};
+      writeJSON(pFile, { ...existing, ...toSave, id: realId, profileId: realId });
+    } catch (pe) {
+      console.warn('[profile] sync to profiles/ failed:', pe.message);
+    }
+  }
+  // Clear all in-memory directory caches immediately on profile save / company switch
   Object.keys(dirCache).forEach((k) => { delete dirCache[k]; });
   res.json({ success: true, id: realId || toSave.id || null });
 });
@@ -2361,6 +2377,53 @@ app.delete('/api/purchaseorders/:id', (req, res) => {
 
 
 // COST CENTERS
+// ========================
+// OFFICIAL DOCUMENTS (Letterheads & BDV Transformer Oil Test Reports)
+// Isolated under data/documents/ — zero impact on existing billing/ledger collections.
+// ========================
+app.get('/api/documents', (req, res) => {
+  try {
+    const typeFilter = String(req.query.type || '').trim().toLowerCase();
+    let list = filterByActiveCompany(readAllFromDir('documents') || [], req)
+      .filter((d) => d && !d.deleted && !d.isDeleted);
+    if (typeFilter) list = list.filter((d) => String(d.docType || '').toLowerCase() === typeFilter);
+    list.sort((a, b) => String(b.date || b.createdAt || '').localeCompare(String(a.date || a.createdAt || '')));
+    res.json(list);
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to load documents' });
+  }
+});
+
+app.post('/api/documents', (req, res) => {
+  try {
+    const doc = req.body || {};
+    if (!doc.id) doc.id = 'doc_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+    if (!doc.createdAt) doc.createdAt = new Date().toISOString();
+    doc.updatedAt = new Date().toISOString();
+    stampActiveCompany(doc);
+    const dir = path.join(DATA_DIR, 'documents');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    writeJSON(path.join(dir, safeFileName(doc.id) + '.json'), doc);
+    res.json({ success: true, id: doc.id, document: doc });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to save document' });
+  }
+});
+
+app.delete('/api/documents/:id', (req, res) => {
+  try {
+    const filePath = path.join(DATA_DIR, 'documents', safeFileName(req.params.id) + '.json');
+    const existing = readJSON(filePath, null);
+    if (existing) {
+      // Soft-delete for audit safety
+      writeJSON(filePath, { ...existing, deleted: true, deletedAt: new Date().toISOString() });
+    }
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Failed to delete document' });
+  }
+});
+
 app.get('/api/costcenters', (req, res) => {
   try {
     const allList = readAllFromDir('costcenters');
@@ -3612,13 +3675,36 @@ app.post('/api/control-panel/export-move', async (req, res) => {
 
 function launchUpdaterDetached(script) {
   if (isWindows) {
-    // Run silently (no black CMD / PowerShell window!) while the in-app sliding blue progress modal displays status
-    const child = spawn(
-      'cmd.exe',
-      ['/c', 'start', '', '/B', 'powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', script],
-      { detached: true, stdio: 'ignore', windowsHide: true }
-    );
-    child.unref();
+    // Use GUI-subsystem wscript.exe (SW_HIDE=0) so Windows 10/11 Windows Terminal
+    // CANNOT spawn a visible CMD / PowerShell window during auto-update.
+    const osMod = os;
+    const vbsPath = path.join(osMod.tmpdir(), `sd-updater-${Date.now()}.vbs`);
+    const escapedScript = String(script).replace(/"/g, '""');
+    const psCmd = `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""${escapedScript}""`;
+    const vbsBody = [
+      'On Error Resume Next',
+      'Set sh = CreateObject("WScript.Shell")',
+      `sh.Run "${psCmd}", 0, False`,
+      `Set fso = CreateObject("Scripting.FileSystemObject")`,
+      `fso.DeleteFile WScript.ScriptFullName, True`,
+    ].join('\r\n');
+    try {
+      fs.writeFileSync(vbsPath, vbsBody, 'utf8');
+      const child = spawn('wscript.exe', ['//B', '//NoLogo', vbsPath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+    } catch {
+      // Fallback: direct hidden PowerShell spawn (no cmd.exe wrapper)
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', script],
+        { detached: true, stdio: 'ignore', windowsHide: true }
+      );
+      child.unref();
+    }
     return {
       ok: true,
       started: true,

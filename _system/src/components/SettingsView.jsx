@@ -557,23 +557,36 @@ export default function SettingsView({ onSaved }) {
 
   const updateAccounts = (nextAccounts) => {
     const def = nextAccounts.find(a => a.isDefault) || nextAccounts[0];
-    setProfile(prev => {
-      const next = {
-        ...prev,
-        paymentAccounts: nextAccounts,
-        ...(def ? {
-          bankName: def.bankName || '',
-          accountNumber: def.accountNumber || '',
-          ifsc: def.ifsc || '',
-          swift: def.swift || '',
-          upiId: def.upiId || '',
-        } : {}),
-      };
-      saveProfile(next)
-        .then(() => markProfileSaved(next))
-        .catch(() => {});
-      return next;
-    });
+    const next = {
+      ...profile,
+      paymentAccounts: nextAccounts,
+      ...(def ? {
+        bankName: def.bankName || '',
+        accountNumber: def.accountNumber || '',
+        ifsc: def.ifsc || '',
+        swift: def.swift || '',
+        upiId: def.upiId || '',
+      } : {
+        bankName: '',
+        accountNumber: '',
+        ifsc: '',
+        swift: '',
+        upiId: '',
+      }),
+    };
+    setProfile(next);
+    const bizId = next.id && next.id !== 'active_profile' ? next.id : (next.profileId || '');
+    Promise.all([
+      saveProfile(next),
+      bizId ? saveBusinessProfile({ ...next, id: bizId }) : Promise.resolve(),
+    ])
+      .then(() => {
+        markProfileSaved(next);
+        if (onSaved) onSaved(next);
+      })
+      .catch((e) => {
+        toast('Failed to save payment account: ' + (e?.message || 'error'), 'error');
+      });
   };
 
   const openAddAccount = () => {

@@ -11,7 +11,7 @@ import {
   getAllPurchases, getAllExpenses, getProfile 
 } from '../store';
 import { formatCurrency, isValidIndianGSTIN } from '../utils';
-import { getPrintSettings } from '../utils/printSettings';
+import { getPrintSettings, drawUniversalDocHeader, drawUniversalSignatureBox, drawUniversalDocFooter } from '../utils/printSettings';
 import { openWhatsAppShare } from '../utils/share';
 import { confirmAction } from './ConfirmModal';
 import { toast } from './Toast';
@@ -335,15 +335,15 @@ export default function VendorsView() {
 
       const fmt = (n) => 'Rs. ' + (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-      // Header Banner
-      doc.setFillColor(...getAccentRGB());
-      doc.rect(0, 0, pageW, 22, 'F');
-      doc.setTextColor(255); doc.setFontSize(16); doc.setFont('helvetica', 'bold');
-      doc.text('VENDOR ACCOUNT STATEMENT', pageW / 2, 12, { align: 'center' });
-      doc.setFontSize(8); doc.setFont('helvetica', 'normal');
-      doc.text(`Generated: ${new Date().toLocaleDateString('en-IN')}  ·  Payables & Purchases`, pageW / 2, 18, { align: 'center' });
-
-      let y = 30;
+      // White-background Universal Company Header with Logo
+      let y = drawUniversalDocHeader(doc, {
+        profile: profile || {},
+        title: 'VENDOR STATEMENT',
+        subtitle: `Generated ${new Date().toLocaleDateString('en-IN')}  ·  Payables & Purchases`,
+        pageW,
+        marginX: marginL,
+        accentRgb: getAccentRGB(),
+      });
       const colL = marginL, colR = marginL + tableW / 2 + 5;
       const colWidth = tableW / 2 - 5;
 
@@ -423,34 +423,36 @@ export default function VendorsView() {
         balEnd: marginR - 2
       };
 
-      doc.setFillColor(...getAccentRGB());
-      doc.rect(marginL, y, tableW, 8, 'F');
-      doc.setTextColor(255); doc.setFontSize(8.5); doc.setFont('helvetica', 'bold');
-      doc.text('Date', marginL + 2, y + 5.5);
-      doc.text('Bill / Ref #', col.dateEnd + 2, y + 5.5);
-      doc.text('Type', col.refEnd + 2, y + 5.5);
-      doc.text('Billed', col.billedEnd, y + 5.5, { align: 'right' });
-      doc.text('Paid', col.paidEnd, y + 5.5, { align: 'right' });
-      doc.text('Balance', col.balEnd, y + 5.5, { align: 'right' });
-      y += 11;
+      doc.setFillColor(241, 245, 249);
+      doc.rect(marginL, y, tableW, 8.5, 'F');
+      doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.3);
+      doc.rect(marginL, y, tableW, 8.5, 'S');
+      doc.setTextColor(15, 23, 42); doc.setFontSize(8.3); doc.setFont('helvetica', 'bold');
+      doc.text('Date', marginL + 2, y + 5.7);
+      doc.text('Bill / Ref #', col.dateEnd + 2, y + 5.7);
+      doc.text('Type', col.refEnd + 2, y + 5.7);
+      doc.text('Billed', col.billedEnd, y + 5.7, { align: 'right' });
+      doc.text('Paid', col.paidEnd, y + 5.7, { align: 'right' });
+      doc.text('Balance', col.balEnd, y + 5.7, { align: 'right' });
+      y += 13;
 
       let runningPayable = 0;
-      const sortedTxs = [...txList].reverse(); // Oldest first for running ledger
+      const sortedTxs = [...txList].sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0)); // Oldest first for running balance
 
       sortedTxs.forEach((tx, i) => {
-        if (y > 270) { doc.addPage(); y = 20; }
+        if (y > 235) { doc.addPage(); y = 20; }
         const rowH = 6.5;
         if (i % 2 === 1) {
           doc.setFillColor(248, 250, 252);
           doc.rect(marginL, y - rowH + 1.5, tableW, rowH, 'F');
         }
-        // Running AP: purchase bills + unpaid expenses only (not paid job-cost lines)
+        // Running AP balance: billed increases AP, paid reduces AP
         if (tx.stream === 'purchase') {
-          runningPayable += (tx.total - tx.paid);
+          runningPayable = Math.max(0, runningPayable + (Number(tx.total) || 0) - (Number(tx.paid) || 0));
         } else if (tx.stream === 'expense' && (tx.outstanding || 0) > 0.01) {
-          runningPayable += tx.outstanding;
+          runningPayable += Number(tx.outstanding) || 0;
         } else if (tx.stream === 'payment') {
-          runningPayable = Math.max(0, runningPayable - (tx.paid || 0));
+          runningPayable = Math.max(0, runningPayable - (Number(tx.paid) || 0));
         }
 
         doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(15, 23, 42);
@@ -500,12 +502,16 @@ export default function VendorsView() {
         doc.text(infoLines, marginL, y);
         y += infoLines.length * 3.6 + 2;
       }
-      // Footer
-      doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.25);
-      doc.line(marginL, 285, marginR, 285);
-      doc.setFontSize(7); doc.setTextColor(120);
-      doc.text('Computer-generated from SD Dynamics · Payables & Purchases', marginL, 290);
-      doc.text(new Date().toLocaleDateString('en-IN'), marginR, 290, { align: 'right' });
+      // Universal monochrome signature box + universal footer
+      drawUniversalSignatureBox(doc, {
+        profile: profile || {},
+        ps: getPrintSettings(),
+        rightX: marginR,
+        topY: Math.max(y + 10, 232),
+        docTitle: 'VENDOR STATEMENT',
+        docNumber: vendorName,
+      });
+      drawUniversalDocFooter(doc, { label: 'Vendor Statement', pageW, marginX: marginL });
 
       doc.save(`Vendor-Statement-${vendorName.replace(/[^\w]+/g, '-')}.pdf`);
       toast('Vendor Statement downloaded', 'success');
@@ -825,7 +831,7 @@ export default function VendorsView() {
                 {/* Card Header */}
                 <div className="client-card-header" onClick={() => setExpandedVendor(isExpanded ? null : vendorName)}>
                   <div className="client-card-info">
-                    <div className="client-avatar" style={{ background: '#ecfdf5', color: '#059669', borderColor: '#a7f3d0' }}>
+                    <div className="client-avatar">
                       {vendorName.charAt(0).toUpperCase()}
                     </div>
                     <div>
@@ -866,6 +872,23 @@ export default function VendorsView() {
                   <div className="client-invoices">
                     {/* Action Bar */}
                     <div style={{ padding: '0.5rem 1.5rem', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <button 
+                        className="btn btn-secondary" 
+                        style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem', background: '#25d366', color: '#fff', borderColor: '#25d366' }}
+                        onClick={() => {
+                          const msg = [
+                            `*Vendor Account Statement*`,
+                            `Vendor: ${vendorName}`,
+                            `Total Billed: ${formatCurrency(stats.purchaseBilled ?? stats.total)}`,
+                            `Paid: ${formatCurrency(stats.paid)}`,
+                            `*Payable Balance: ${formatCurrency(Math.abs(stats.unpaid))}*`,
+                            profile?.businessName ? `\n— ${profile.businessName}` : '',
+                          ].filter(Boolean).join('\n');
+                          openWhatsAppShare(savedVendor?.phone || '', msg);
+                        }}
+                        title="Share vendor statement summary via WhatsApp">
+                        <MessageCircle size={14} /> Share Statement
+                      </button>
                       <button 
                         className="btn btn-secondary" 
                         style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}

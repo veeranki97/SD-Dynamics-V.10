@@ -1548,6 +1548,7 @@ const validateForSave = useCallback(() => {
               showGST: config.showGST !== false,
               showPlaceOfSupply: config.showGST !== false,
               showBankDetails: convertType === 'tax-invoice' || convertType === 'proforma' || convertType === 'proforma-invoice',
+              showUPI: convertType === 'tax-invoice' || convertType === 'proforma' || convertType === 'proforma-invoice',
             }));
           }
         }
@@ -4018,11 +4019,11 @@ const printInvoiceViaIframe = async () => {
       toast(`Invoice downloaded & saved to Saved Invoices/${clientName}/`, 'success');
       uploadToGoogleDrive(pdfBlob, fileName);
 
-      // v1.10.3 — auto-print via the shared printViaIframe helper.
-      // v1.10.5 — also fire when the loaded client has autoPrint=true,
-      // even if the app-wide autoPrintOnSave is off (per-client override).
+      // Only auto-open the print dialog on Save & Download for thermal receipts
+      // (A4/A5 users already clicked "Save & Download" for the PDF file; opening
+      // printViaIframe here caused Edge to pop up a second "Save As (1).pdf" dialog!)
       const ps = getPrintSettings();
-      if (ps.autoPrintOnSave || invoiceOptions.clientAutoPrint) {
+      if (isThermalPaper() && (ps.autoPrintOnSave || invoiceOptions.clientAutoPrint)) {
         try { printViaIframe(pdfBlob); }
         catch { /* non-fatal — user already has the PDF downloaded */ }
       }

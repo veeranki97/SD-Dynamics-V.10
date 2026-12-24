@@ -146,6 +146,20 @@ export default function CustomiseInvoiceModal({
                   <span>{label}</span>
                 </label>
               ))}
+              {tab === 'terms' && previewProps?.profile && (() => {
+                const pr = previewProps.profile || {};
+                const accts = Array.isArray(pr.paymentAccounts) ? pr.paymentAccounts : [];
+                const hasBank = !!(pr.bankName || accts.some(a => a?.bankName || a?.accountNumber));
+                const hasUpi = !!(pr.upiId || accts.some(a => a?.upiId));
+                const isNonPay = /challan|delivery|quotation|estimate|credit/i.test(String(previewProps.invoiceType || ''));
+                if (isNonPay && (isChecked('showUPI') || isChecked('showBankDetails'))) {
+                  return <div style={{ fontSize: 11.5, padding: '7px 10px', borderRadius: 8, background: 'rgba(245,158,11,0.12)', color: '#b45309', border: '1px solid rgba(245,158,11,0.3)' }}>Quotations, Estimates, Delivery Challans &amp; Credit Notes hide Bank/UPI QR automatically per GST practice.</div>;
+                }
+                if ((isChecked('showBankDetails') && !hasBank) || (isChecked('showUPI') && !hasUpi)) {
+                  return <div style={{ fontSize: 11.5, padding: '7px 10px', borderRadius: 8, background: 'rgba(245,158,11,0.12)', color: '#b45309', border: '1px solid rgba(245,158,11,0.3)' }}>No {!hasBank ? 'Bank Details' : ''}{!hasBank && !hasUpi ? ' or ' : ''}{!hasUpi ? 'UPI ID' : ''} found on this invoice&apos;s saved profile. Update Settings → Company Profile or re-select the account to display it.</div>;
+                }
+                return null;
+              })()}
             </div>
           </div>
 

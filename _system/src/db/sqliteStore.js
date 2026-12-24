@@ -25,7 +25,7 @@ const require = createRequire(import.meta.url);
 export const COLLECTIONS = [
   'bills', 'clients', 'templates', 'products', 'expenses', 'recurring', 'receipts',
   'profiles', 'purchases', 'workorders', 'journals', 'purchaseorders', 'costcenters',
-  'accounts', 'budgets',
+  'accounts', 'budgets', 'documents',
   // extended
   'meta', 'master_data', 'activity_logs', 'invoice_revisions', 'trash',
   'hrm/employees', 'hrm/attendance', 'hrm/payroll', 'hrm/minwages', 'hrm/settings',
@@ -463,7 +463,7 @@ function migrateFromDisk(dataDir, { force = false } = {}) {
   for (const col of [
     'bills', 'clients', 'templates', 'products', 'expenses', 'recurring', 'receipts',
     'profiles', 'purchases', 'workorders', 'journals', 'purchaseorders', 'costcenters',
-    'accounts', 'budgets',
+    'accounts', 'budgets', 'documents',
   ]) {
     migrated += maybeImportCollection(col, col);
   }
@@ -562,7 +562,7 @@ export function verifyParity() {
   for (const col of [
     'bills', 'clients', 'templates', 'products', 'expenses', 'recurring', 'receipts',
     'profiles', 'purchases', 'workorders', 'journals', 'purchaseorders', 'costcenters',
-    'accounts', 'budgets',
+    'accounts', 'budgets', 'documents',
   ]) {
     check(col, countJsonFiles(path.join(_dataDir, col)));
   }

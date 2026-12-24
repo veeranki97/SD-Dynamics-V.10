@@ -38,6 +38,7 @@ const PurchaseBills = lazy(() => import('./components/PurchaseBills'));
 const UserGuideView = lazy(() => import('./components/UserGuideView'));
 const ControlPanel = lazy(() => import('./components/ControlPanel'));
 const WorkOrdersView = lazy(() => import('./components/WorkOrdersView'));
+const DocumentsView = lazy(() => import('./components/DocumentsView'));
 const PurchaseOrdersView = lazy(() => import('./components/PurchaseOrdersView'));
 const CashBookView = lazy(() => import('./components/CashBookView'));
 const VendorsView = lazy(() => import('./components/VendorsView'));
@@ -283,7 +284,7 @@ function App() {
       }
     } catch {}
     const saved = sessionStorage.getItem('gst_currentView') || 'dashboard';
-    const known = new Set(['dashboard','invoices','new','recurring','clients','vendors','inventory','expenses','purchases','workorders','purchaseorders','cashbook','costcenters','coa','generalledger','servicerev','finbooks','payrecon','bankfeed','vouchers','workflows','receipts','reports','filing','incometax','guide','settings','controlpanel','activity-log','system-health','payment-reminders','einvoice','budgets','dataexport','tasks','hrm','chart-settings','analytics']);
+    const known = new Set(['dashboard','invoices','new','recurring','clients','vendors','inventory','expenses','purchases','workorders','documents','purchaseorders','cashbook','costcenters','coa','generalledger','servicerev','finbooks','payrecon','bankfeed','vouchers','workflows','receipts','reports','filing','incometax','guide','settings','controlpanel','activity-log','system-health','payment-reminders','einvoice','budgets','dataexport','tasks','hrm','chart-settings','analytics']);
     return known.has(saved) ? saved : 'dashboard';
   });
   const [profile, setProfile] = useState(null);
@@ -602,6 +603,7 @@ function App() {
     { id: 'purchases', icon: ShoppingCart, label: 'Purchase Bills', module: 'purchases', group: 'Purchases & Expenses' },
     { id: 'expenses', icon: Wallet, label: 'Expenses', module: 'expenses', group: 'Purchases & Expenses' },
     { id: 'workorders', icon: ClipboardList, label: 'Work Orders', module: 'workorders', group: 'Operations' },
+    { id: 'documents', icon: ScrollText, label: 'Letters & BDV', group: 'Operations' },
     { id: 'costcenters', icon: Database, label: 'Master data', module: 'settings', group: 'Operations' },
     // Services catalog lives inside Master data → Services tab (single source of truth; 'inventory' route kept as alias)
     { id: 'receipts', icon: Receipt, label: 'Receipts', module: 'receipts', group: 'Cash & Banking' },
@@ -1444,6 +1446,9 @@ function App() {
         )}
         {currentView === 'workorders' && (
           <WorkOrdersView key={businessKey} onConvertToInvoice={handleWoConvertToInvoice} onOpenInvoice={handleEditInvoice} />
+        )}
+        {currentView === 'documents' && (
+          <Suspense fallback={<ViewLoading />}><DocumentsView key={businessKey} /></Suspense>
         )}
         {currentView === 'purchaseorders' && (
           <PurchaseOrdersView key={businessKey} />

@@ -101,7 +101,16 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
   // Settings after the invoice was made no longer rewrites the invoice's
   // displayed bank. Old invoices without the snapshot (pre-v1.10.18) fall
   // through to the live profile lookup — legacy behaviour preserved.
-  const account = options.paymentAccountSnapshot || getAccountById(profile, options.selectedAccountId);
+  const snapAcct = options.paymentAccountSnapshot;
+  const hasSnap = !!(snapAcct && (snapAcct.bankName || snapAcct.accountNumber || snapAcct.upiId));
+  const paList = Array.isArray(profile?.paymentAccounts) ? profile.paymentAccounts : [];
+  const hasAcctFields = (a) => !!(a && (a.bankName || a.accountNumber || a.upiId));
+  const account = hasSnap
+    ? snapAcct
+    : (paList.find(a => a.id === options.selectedAccountId && hasAcctFields(a))
+      || paList.find(a => a.isDefault && hasAcctFields(a))
+      || paList.find(hasAcctFields)
+      || getAccountById(profile, options.selectedAccountId));
   const showAccountLabel = options.showAccountLabel === true;
 
   // Options with defaults. Each toggle defaults to ON so old invoices keep rendering as
@@ -1433,9 +1442,9 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
                     {showSignature && (profile?.signature || _ps.signatureImage) && (
                       <img src={profile?.signature || _ps.signatureImage} alt="Sign" style={{ maxHeight: 36, margin: '4px auto 2px', display: 'block' }} />
                     )}
-                    <div style={{ marginTop: 8, fontSize: 7, color: '#166534', lineHeight: 1.25 }}>
-                      ✔ Signature Valid<br />
-                      Digitally signed by: {profile?.businessName || 'Authorised'}<br />
+                    <div style={{ marginTop: 8, fontSize: 7, color: '#111827', lineHeight: 1.25 }}>
+                      ✓ Digitally Signed<br />
+                      Signed by: {profile?.businessName || 'Authorised'}<br />
                       Date: {new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST<br />
                       Location: {profile?.state || 'India'}
                     </div>
@@ -1853,7 +1862,7 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
               {showSignatoryText && (
                 <p className="inv-sig-label">
                   Authorized Signatory
-                  <span style={{ display: 'block', color: '#16a34a', fontSize: '0.72rem', fontWeight: 600, marginTop: 4 }}>✓ Signature Valid</span>
+                  <span style={{ display: 'block', color: '#111827', fontSize: '0.72rem', fontWeight: 600, marginTop: 4 }}>✓ Digitally Signed</span>
                 </p>
               )}
               <img src={sigImg} alt="Signature" style={{
