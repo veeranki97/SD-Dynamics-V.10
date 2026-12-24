@@ -445,6 +445,7 @@ export default function SettingsView({ onSaved }) {
   const saveBarRef = useRef(null);
   const [saveBarH, setSaveBarH] = useState(48);
   const [updatingNow, setUpdatingNow] = useState(false);
+  const [actProg, setActProg] = useState({ open: false, title: '', message: '', subNote: '', progress: 0, indeterminate: false, state: 'running' });
 
   useEffect(() => {
     const el = saveBarRef.current;
@@ -802,25 +803,37 @@ export default function SettingsView({ onSaved }) {
 
   const handleSettingsUpdateNow = async () => {
     setUpdatingNow(true);
-    toast('Starting updater… your data is backed up first.', 'info', 6000);
+    setActProg({
+      open: true,
+      title: 'Updating SD Dynamics…',
+      message: 'Installing the new version. The app closes and opens again by itself in about a minute.',
+      subNote: 'Please do not close this window. Your books are kept as they are.',
+      progress: 50,
+      indeterminate: true,
+      state: 'running',
+    });
     try {
       const fn = storeApi.runUpdateNow;
       if (typeof fn === 'function') {
         const result = await fn();
-        if (result?.ok) {
-          toast(result.message || 'Updater window opened — wait a few seconds and SD Dynamics will restart automatically.', 'success', 10000);
-        } else {
+        if (!result?.ok) {
+          setActProg({ open: true, title: 'Update Failed', message: result?.error || 'Could not start updater.', progress: 100, indeterminate: false, state: 'error' });
           toast(`Update failed — ${result?.error || 'unknown'}`, 'error', 10000);
+          setUpdatingNow(false);
+          return;
         }
+        // Keep the silent sliding blue bar visible while the updater swaps files and restarts the app automatically
+        return;
+      }
+      setActProg(p => ({ ...p, open: false }));
+      const data = await storeApi.apiFetch('/api/check-update');
+      if (data.updateAvailable) {
+        toast(`v${data.latest} available — open Control Panel → Update Now.`, 'info', 10000);
       } else {
-        const data = await storeApi.apiFetch('/api/check-update');
-        if (data.updateAvailable) {
-          toast(`v${data.latest} available — open Control Panel → Update Now.`, 'info', 10000);
-        } else {
-          toast(data.error || 'No auto-updater in this build. Use Control Panel → Update Now.', 'warning', 8000);
-        }
+        toast(data.error || 'No auto-updater in this build. Use Control Panel → Update Now.', 'warning', 8000);
       }
     } catch (e) {
+      setActProg({ open: true, title: 'Update Failed', message: e.message || 'error', progress: 100, indeterminate: false, state: 'error' });
       toast('Update failed: ' + (e.message || 'error'), 'error');
     }
     setUpdatingNow(false);
@@ -2237,6 +2250,7 @@ export default function SettingsView({ onSaved }) {
           </div>
         </div>
       )}
+      <ActionProgressModal {...actProg} onClose={() => setActProg(p => ({ ...p, open: false }))} />
     </div>
   );
 }

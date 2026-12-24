@@ -1648,6 +1648,7 @@ export const FEATURE_GROUPS = [
       { id: 'workorders', label: 'Work orders', nav: 'workorders', defaultOn: true },
       { id: 'hrm', label: 'HRMS / payroll', nav: 'hrm', defaultOn: true },
       { id: 'tasks', label: 'Tasks & SES follow-ups', nav: 'tasks', defaultOn: true },
+      { id: 'systemHealth', label: 'System Health diagnostics', nav: 'system-health', defaultOn: true },
     ],
   },
   {

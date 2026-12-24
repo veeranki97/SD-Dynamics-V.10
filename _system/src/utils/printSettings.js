@@ -2119,7 +2119,7 @@ export async function buildVectorInvoicePdf({
     const footAnchorY = pageH - Math.max(10.5, marginBottom + 4);
     setStroke(0.22, ruleRgb);
     doc.line(marginX, footAnchorY - 3.6, marginX + boxW, footAnchorY - 3.6);
-    cellText(`Computer-generated ${typeConfig?.label || 'Document'} · Generated ${genTimestamp}`, marginX, footAnchorY - 0.5, { size: 6.2, color: MUTED, align: 'left' });
+    cellText(`Computer-generated ${typeConfig?.label || 'Document'} · SD Dynamics v2.5.11 · Generated ${genTimestamp}`, marginX, footAnchorY - 0.5, { size: 6.0, color: MUTED, align: 'left' });
     if (ps.pageNumbersEnabled && totalPages > 1) {
       cellText(`Page ${p - startPage + 1} of ${totalPages}`, marginX + boxW, footAnchorY - 0.5, { bold: true, size: 6.4, color: INK, align: 'right' });
     } else {

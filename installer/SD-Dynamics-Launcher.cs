@@ -394,8 +394,32 @@ namespace SDDynamicsLauncher
             }
         }
 
+        private void CloseAppWindows()
+        {
+            // Close Edge/Chrome --app windows pointing at THIS port OR titled "SD Dynamics"
+            try
+            {
+                string urlNeedle = "127.0.0.1:" + _port;
+                string psCmd =
+                    "$procs = Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" -ErrorAction SilentlyContinue; " +
+                    "foreach ($bp in $procs) { if ([string]$bp.CommandLine -match '--app=' -and ([string]$bp.CommandLine).Contains('" + urlNeedle + "')) { Stop-Process -Id $bp.ProcessId -Force -ErrorAction SilentlyContinue } }; " +
+                    "Get-Process -Name msedge,chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*SD Dynamics*' } | ForEach-Object { try { $_.CloseMainWindow() | Out-Null } catch {} }";
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -WindowStyle Hidden -Command \"" + psCmd + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                using (var p = Process.Start(psi)) { p.WaitForExit(4000); }
+            }
+            catch { }
+        }
+
         private void ExitApp()
         {
+            CloseAppWindows();
             StopOwnServer();
             _tray.Visible = false;
             _tray.Dispose();

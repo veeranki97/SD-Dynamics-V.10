@@ -281,38 +281,32 @@ export default function ReportsView({ initialTab = 'pl' }) {
 
       {activeTab === 'pl' && (
         <>
-          <div className="glass-panel" style={{ padding: '0.85rem 1.15rem', marginBottom: '1rem', borderLeft: '4px solid var(--primary, #2563eb)' }}>
-            <div style={{ fontSize: '0.82rem', fontWeight: 700 }}>Management P&L — Invoice & Expense Register Basis</div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: 2 }}>
-              Calculated directly from tax invoices, credit notes, and recorded expenses (ex-GST). For double-entry General Ledger statements, use <strong>Financial Books → P&L</strong>.
-            </div>
-          </div>
-
-          <div className="glass-panel" style={{ padding: '1.25rem', marginBottom: '1.5rem' }}>
-            <div style={{ display: 'flex', gap: '1rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-              <div className="form-group" style={{ margin: 0 }}>
-                <label className="form-label">Filter By</label>
-                <select className="form-input" value={filterMode} onChange={e => setFilterMode(e.target.value)}>
-                  <option value="fy">Fiscal Year</option>
-                  <option value="month">Month / Year</option>
-                </select>
-              </div>
-              {filterMode === 'fy' ? (
+          <div className="glass-panel" style={{ padding: '0.9rem 1.15rem', marginBottom: '1rem' }}>
+            <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: '1rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
                 <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label">Fiscal Year</label>
-                  <select className="form-input" value={fyFilter} onChange={e => setFyFilter(e.target.value)}>
-                    {fyOptions.map(fy => <option key={fy.value} value={fy.value}>{fy.label}</option>)}
+                  <label className="form-label">Filter By</label>
+                  <select className="form-input" value={filterMode} onChange={e => setFilterMode(e.target.value)}>
+                    <option value="fy">Fiscal Year</option>
+                    <option value="month">Month / Year</option>
                   </select>
                 </div>
-              ) : (
-                <>
+                {filterMode === 'fy' ? (
                   <div className="form-group" style={{ margin: 0 }}>
-                    <label className="form-label">Month</label>
-                    <select className="form-input" value={monthFilter} onChange={e => setMonthFilter(e.target.value)}>
-                      {MONTHS.map((m, i) => <option key={i} value={i}>{m}</option>)}
+                    <label className="form-label">Fiscal Year</label>
+                    <select className="form-input" value={fyFilter} onChange={e => setFyFilter(e.target.value)}>
+                      {fyOptions.map(fy => <option key={fy.value} value={fy.value}>{fy.label}</option>)}
                     </select>
                   </div>
-                  <div className="form-group" style={{ margin: 0 }}>
+                ) : (
+                  <>
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label className="form-label">Month</label>
+                      <select className="form-input" value={monthFilter} onChange={e => setMonthFilter(e.target.value)}>
+                        {MONTHS.map((m, i) => <option key={i} value={i}>{m}</option>)}
+                      </select>
+                    </div>
+                    <div className="form-group" style={{ margin: 0 }}>
                     <label className="form-label">Year</label>
                     <select className="form-input" value={yearFilter} onChange={e => setYearFilter(e.target.value)}>
                       {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
@@ -320,14 +314,26 @@ export default function ReportsView({ initialTab = 'pl' }) {
                   </div>
                 </>
               )}
-              {allCurrencies.length > 1 && (
-                <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label">Currency</label>
-                  <select className="form-input" value={currencyFilter} onChange={e => setCurrencyFilter(e.target.value)}>
-                    {allCurrencies.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
+                {allCurrencies.length > 1 && (
+                  <div className="form-group" style={{ margin: 0 }}>
+                    <label className="form-label">Currency</label>
+                    <select className="form-input" value={currencyFilter} onChange={e => setCurrencyFilter(e.target.value)}>
+                      {allCurrencies.map(c => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  </div>
+                )}
+              </div>
+              <div style={{
+                flex: '1 1 300px', maxWidth: 520,
+                padding: '0.6rem 0.9rem', borderRadius: 10,
+                borderLeft: '3px solid var(--primary, #2563eb)',
+                background: 'var(--bg-secondary, rgba(248,250,252,0.8))',
+              }}>
+                <div style={{ fontSize: '0.78rem', fontWeight: 700 }}>Management P&amp;L — Invoice &amp; Expense Register Basis</div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 2, lineHeight: 1.4 }}>
+                  Calculated from tax invoices, credit notes &amp; expenses (ex-GST). For double-entry GL statements, use <strong>Financial Books → P&amp;L</strong>.
                 </div>
-              )}
+              </div>
             </div>
           </div>
 

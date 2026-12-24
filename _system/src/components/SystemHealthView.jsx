@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { Activity, RefreshCw, Server, Database } from 'lucide-react';
+import { Activity, RefreshCw, Server, Database, ShieldCheck } from 'lucide-react';
 import { toast } from './Toast';
 import { confirmAction } from './ConfirmModal';
+import { getAllBills } from '../store';
 
 export default function SystemHealthView() {
   const [data, setData] = useState(null);
@@ -9,6 +10,43 @@ export default function SystemHealthView() {
   const [loading, setLoading] = useState(true);
   const [reimporting, setReimporting] = useState(false);
   const [err, setErr] = useState('');
+  const [shaInput, setShaInput] = useState('');
+  const [shaResult, setShaResult] = useState(null);
+  const [verifyingSha, setVerifyingSha] = useState(false);
+
+  const verifySha256 = async () => {
+    const q = shaInput.trim().toLowerCase();
+    if (q.length < 8) { toast.warning('Paste at least 8 characters of the SHA-256 fingerprint'); return; }
+    setVerifyingSha(true);
+    setShaResult(null);
+    try {
+      const bills = (await getAllBills()) || [];
+      let matched = null;
+      for (const b of bills) {
+        const stored = String(b.fingerprint || b.data?.fingerprint || b.data?.documentFingerprint || '').trim().toLowerCase();
+        if (stored && (stored === q || stored.startsWith(q))) { matched = b; break; }
+        // Also recompute Preview & PDF SHA-256 formats
+        const d = b.data?.details || {};
+        const items = b.data?.items || [];
+        const payloads = [
+          JSON.stringify({ inv: b.invoiceNumber || d.invoiceNumber, date: b.invoiceDate || d.invoiceDate, client: b.clientName || b.data?.client?.name, gstin: b.data?.client?.gstin, total: b.totalAmount ?? b.data?.totals?.total, items: items.map(i => [i.name, i.quantity, i.rate, i.hsn]) }),
+          JSON.stringify({ inv: b.invoiceNumber || d.invoiceNumber, date: b.invoiceDate || d.invoiceDate, client: b.clientName || b.data?.client?.name, total: Number(b.totalAmount ?? b.data?.totals?.total ?? 0).toFixed(2) }),
+        ];
+        for (const p of payloads) {
+          const buf = new TextEncoder().encode(p);
+          const hash = await crypto.subtle.digest('SHA-256', buf);
+          const hex = Array.from(new Uint8Array(hash)).map(x => x.toString(16).padStart(2, '0')).join('');
+          if (hex === q || hex.startsWith(q)) { matched = b; break; }
+        }
+        if (matched) break;
+      }
+      setShaResult(matched ? { ok: true, bill: matched } : { ok: false });
+    } catch (e) {
+      setShaResult({ ok: false, error: e.message || 'Verification failed' });
+    } finally {
+      setVerifyingSha(false);
+    }
+  };
 
   const load = async () => {
     setLoading(true);
@@ -173,6 +211,44 @@ export default function SystemHealthView() {
           JSON files stay on disk while mirror is ON. For SQLite-only later, start the server with{' '}
           <code>SD_JSON_MIRROR=0</code>.
         </p>
+      </div>
+
+      {/* SHA-256 Invoice Authenticity Verifier */}
+      <div className="glass-panel" style={{ padding: '14px 16px', marginBottom: 16, borderRadius: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+          <ShieldCheck size={17} style={{ color: 'var(--primary, #2563eb)' }} />
+          <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>Verify Invoice SHA-256 Fingerprint</h3>
+        </div>
+        <p style={{ margin: '0 0 10px', fontSize: 12.5, color: 'var(--text-muted)' }}>
+          Paste the <strong>SHA-256</strong> hash printed at the bottom of any SD Dynamics PDF to confirm it matches a saved invoice without tampering.
+        </p>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <input
+            type="text"
+            className="form-input"
+            value={shaInput}
+            onChange={(e) => setShaInput(e.target.value)}
+            placeholder="Paste SHA-256 hex (full or first 12+ chars)…"
+            style={{ flex: 1, minWidth: 260, fontFamily: 'ui-monospace, monospace', fontSize: 12 }}
+          />
+          <button type="button" className="btn btn-primary btn-sm" onClick={verifySha256} disabled={verifyingSha}>
+            {verifyingSha ? 'Checking…' : 'Verify Hash'}
+          </button>
+        </div>
+        {shaResult && (
+          <div style={{
+            marginTop: 10, padding: '8px 12px', borderRadius: 8, fontSize: 12.5,
+            background: shaResult.ok ? 'rgba(16,185,129,0.12)' : 'rgba(220,38,38,0.10)',
+            color: shaResult.ok ? '#047857' : '#b91c1c',
+            border: `1px solid ${shaResult.ok ? 'rgba(16,185,129,0.35)' : 'rgba(220,38,38,0.3)'}`,
+          }}>
+            {shaResult.ok ? (
+              <>✓ <strong>Authentic Match:</strong> {shaResult.bill.invoiceNumber || shaResult.bill.id} · {shaResult.bill.clientName || 'Client'} · ₹{Number(shaResult.bill.totalAmount || 0).toLocaleString('en-IN')} ({shaResult.bill.status || 'saved'})</>
+            ) : (
+              <>✗ <strong>No matching invoice found.</strong> Check the hash or make sure the PDF belongs to this company profile.</>
+            )}
+          </div>
+        )}
       </div>
 
       <details style={{

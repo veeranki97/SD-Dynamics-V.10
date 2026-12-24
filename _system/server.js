@@ -3511,15 +3511,18 @@ app.post('/api/control-panel/export-move', async (req, res) => {
 
 function launchUpdaterDetached(script) {
   if (isWindows) {
-    // Use cmd /c start so a visible PowerShell progress window ALWAYS opens,
-    // even when node.exe was spawned hidden (CreateNoWindow) by SD-Dynamics.exe
+    // Run silently (no black CMD / PowerShell window!) while the in-app sliding blue progress modal displays status
     const child = spawn(
       'cmd.exe',
-      ['/c', 'start', 'SD Dynamics Updater', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
+      ['/c', 'start', '', '/B', 'powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', script],
       { detached: true, stdio: 'ignore', windowsHide: true }
     );
     child.unref();
-    return { ok: true, started: true, message: 'Updater window opened — wait a few seconds and SD Dynamics will restart automatically.' };
+    return {
+      ok: true,
+      started: true,
+      message: 'Installing the new version. The app closes and opens again by itself in about a minute.',
+    };
   }
   return null;
 }

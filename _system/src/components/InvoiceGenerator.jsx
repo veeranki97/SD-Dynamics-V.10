@@ -2855,6 +2855,40 @@ const validateForSave = useCallback(() => {
         toast(warning, 'warning');
       }
     }
+
+    // Auto-add any brand-new line item service/product to Master data → Services (non-blocking)
+    try {
+      const existingList = await getAllProducts();
+      const existingNames = new Set((existingList || []).map(p => String(p?.name || '').trim().toLowerCase()).filter(Boolean));
+      let addedCount = 0;
+      for (const item of (items || [])) {
+        const nm = String(item?.name || '').trim();
+        if (!nm || nm.length < 2) continue;
+        const key = nm.toLowerCase();
+        if (existingNames.has(key)) continue;
+        existingNames.add(key);
+        await saveProduct({
+          id: 'srv_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+          name: nm,
+          description: item.description || '',
+          hsn: item.hsn || item.sac || '',
+          unit: item.unit || 'Nos',
+          price: Number(item.rate) || 0,
+          rate: Number(item.rate) || 0,
+          taxPercent: Number(item.taxPercent) || 0,
+          type: 'service',
+          stock: 0,
+        });
+        addedCount++;
+      }
+      if (addedCount > 0) {
+        const nextProds = await getAllProducts();
+        setProducts(nextProds);
+        toast(`Added ${addedCount} new item${addedCount === 1 ? '' : 's'} to Master data → Services`, 'info');
+      }
+    } catch (syncErr) {
+      console.warn('[auto-service sync]', syncErr);
+    }
   };
 
   // Upload PDF to Google Drive if configured

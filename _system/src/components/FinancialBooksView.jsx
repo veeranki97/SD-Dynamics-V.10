@@ -502,41 +502,45 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}td,th{border:1px so
       )}
 
       {tab === 'pnl' && (
-        <>
-          <div className="glass-panel" style={{ padding: '0.75rem 1rem', marginBottom: 12, borderLeft: '4px solid #059669' }}>
-            <div style={{ fontSize: '0.82rem', fontWeight: 700 }}>Accounting P&L — General Ledger Basis</div>
-            <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: 2 }}>
-              Computed from posted General Ledger journals (`computeTradingPnL`). Differences vs. Management P&L reflect unposted drafts, opening balances, or manual journal adjustments.
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(340px, 480px) minmax(260px, 1fr)', gap: 16, alignItems: 'start' }}>
+          <div>
+            <div style={{ marginBottom: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={exportTradingCapitalPdf}>Print Trading / P&L / Capital</button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={async () => {
+                try {
+                  const { isConnected, uploadJSON } = await import('../services/googleDrive');
+                  if (!isConnected?.()) { toast('Connect Google Drive in Settings first', 'warning'); return; }
+                  const payload = { type: 'trading-pl-capital', from, asOf, pnl, generatedAt: new Date().toISOString() };
+                  delete payload.smtp; delete payload.pinHash;
+                  await uploadJSON(payload, `Trading-PL-${from || 'start'}-${asOf || 'end'}.json`);
+                  toast('Archived summary JSON to Google Drive', 'success');
+                } catch (e) { toast(e.message || 'Drive archive failed', 'error'); }
+              }}>Archive to Drive</button>
+            </div>
+            <div className="glass-panel p-4">
+              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0' }}><span>Sales</span><strong>{formatCurrency(pnl.sales)}</strong></div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0' }}><span>Direct costs / purchases</span><span>{formatCurrency(pnl.purchases)}</span></div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #e2e8f0', marginTop: 8, paddingTop: 8 }}>
+                <span>Gross profit</span><strong>{formatCurrency(pnl.grossProfit)}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0' }}><span>Indirect expenses</span><span>{formatCurrency(pnl.expenses)}</span></div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '2px solid #0f172a', marginTop: 8, paddingTop: 8, fontSize: '1.1rem' }}>
+                <span>Net profit</span><strong style={{ color: pnl.netProfit >= 0 ? '#059669' : '#dc2626' }}>{formatCurrency(pnl.netProfit)}</strong>
+              </div>
+              <button type="button" className="btn btn-primary" style={{ marginTop: 16 }} onClick={runPeriodClose}>
+                Period close → Retained Earnings
+              </button>
             </div>
           </div>
-          <div style={{ marginBottom: 8 }}>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={exportTradingCapitalPdf}>Print Trading / P&L / Capital</button>
-            <button type="button" className="btn btn-secondary btn-sm" style={{ marginLeft: 8 }} onClick={async () => {
-              try {
-                const { isConnected, uploadJSON } = await import('../services/googleDrive');
-                if (!isConnected?.()) { toast('Connect Google Drive in Settings first', 'warning'); return; }
-                const payload = { type: 'trading-pl-capital', from, asOf, pnl, generatedAt: new Date().toISOString() };
-                delete payload.smtp; delete payload.pinHash;
-                await uploadJSON(payload, `Trading-PL-${from || 'start'}-${asOf || 'end'}.json`);
-                toast('Archived summary JSON to Google Drive', 'success');
-              } catch (e) { toast(e.message || 'Drive archive failed', 'error'); }
-            }}>Archive to Drive</button>
-          </div>
-          <div className="glass-panel p-4" style={{ maxWidth: 480 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Sales</span><strong>{formatCurrency(pnl.sales)}</strong></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Direct costs / purchases</span><span>{formatCurrency(pnl.purchases)}</span></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #e2e8f0', marginTop: 8, paddingTop: 8 }}>
-              <span>Gross profit</span><strong>{formatCurrency(pnl.grossProfit)}</strong>
+
+          <div className="glass-panel" style={{ padding: '1rem 1.15rem', borderLeft: '4px solid #059669', marginTop: 38 }}>
+            <div style={{ fontSize: '0.86rem', fontWeight: 700, marginBottom: 6 }}>Accounting P&amp;L — General Ledger Basis</div>
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted, #64748b)', lineHeight: 1.55 }}>
+              Computed strictly from posted General Ledger journals (<code>computeTradingPnL</code>).
+              Differences vs. Management P&amp;L reflect unposted drafts, opening balances, or manual journal adjustments.
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Indirect expenses</span><span>{formatCurrency(pnl.expenses)}</span></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '2px solid #0f172a', marginTop: 8, paddingTop: 8, fontSize: '1.1rem' }}>
-              <span>Net profit</span><strong style={{ color: pnl.netProfit >= 0 ? '#059669' : '#dc2626' }}>{formatCurrency(pnl.netProfit)}</strong>
-            </div>
-            <button type="button" className="btn btn-primary" style={{ marginTop: 16 }} onClick={runPeriodClose}>
-              Period close → Retained Earnings
-            </button>
           </div>
-        </>
+        </div>
       )}
 
       {tab === 'site' && (

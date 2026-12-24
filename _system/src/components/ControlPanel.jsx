@@ -12,11 +12,11 @@ export default function ControlPanel() {
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState(null);
   const [lastResult, setLastResult] = useState(null);
-  const [prog, setProg] = useState({ open: false, title: '', message: '', progress: 0, state: 'running' });
+  const [prog, setProg] = useState({ open: false, title: '', message: '', subNote: '', progress: 0, indeterminate: false, state: 'running' });
 
-  const startProg = (title, message, progress = 25) => setProg({ open: true, title, message, progress, state: 'running' });
-  const doneProg = (title, message) => setProg({ open: true, title, message, progress: 100, state: 'done' });
-  const failProg = (title, message) => setProg({ open: true, title, message, progress: 100, state: 'error' });
+  const startProg = (title, message, progress = 25) => setProg({ open: true, title, message, subNote: '', progress, indeterminate: false, state: 'running' });
+  const doneProg = (title, message) => setProg({ open: true, title, message, subNote: '', progress: 100, indeterminate: false, state: 'done' });
+  const failProg = (title, message) => setProg({ open: true, title, message, subNote: '', progress: 100, indeterminate: false, state: 'error' });
 
   useEffect(() => {
     fetch('/api/control-panel/status')
@@ -195,11 +195,19 @@ export default function ControlPanel() {
 
     setBusy(action);
     setLastResult(null);
-    startProg(
-      action === 'update' ? 'Updating Software…' : `Running ${prettyAction(action)}…`,
-      action === 'update' ? 'Backing up your data first and pulling the latest GitHub Release…' : 'Please wait while the action completes…',
-      35
-    );
+    if (action === 'update') {
+      setProg({
+        open: true,
+        title: 'Updating SD Dynamics…',
+        message: 'Installing the new version. The app closes and opens again by itself in about a minute.',
+        subNote: 'Please do not close this window. Your books are kept as they are.',
+        progress: 40,
+        indeterminate: true,
+        state: 'running',
+      });
+    } else {
+      startProg(`Running ${prettyAction(action)}…`, 'Please wait while the action completes…', 35);
+    }
     try {
       const r = await fetch('/api/control-panel/launch-script', {
         method: 'POST',
@@ -210,8 +218,16 @@ export default function ControlPanel() {
       setLastResult({ action, ...data });
       if (data.ok) {
         if (action === 'update') {
-          doneProg('Updater Started', data.message || 'A PowerShell updater window opened. Wait for it to back up data, apply the update, and restart SD Dynamics automatically.');
-          toast('Updater window opened — SD Dynamics will restart automatically.', 'success', 8000);
+          // Keep the sliding blue progress bar visible silently while PowerShell backs up, downloads, swaps files & restarts SD Dynamics
+          setProg({
+            open: true,
+            title: 'Updating SD Dynamics…',
+            message: 'Installing the new version. The app closes and opens again by itself in about a minute.',
+            subNote: 'Please do not close this window. Your books are kept as they are.',
+            progress: 70,
+            indeterminate: true,
+            state: 'running',
+          });
         } else {
           doneProg(`${prettyAction(action)} Completed`, 'Completed successfully.');
           toast(`${prettyAction(action)} completed.`, 'success');

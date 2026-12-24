@@ -231,6 +231,9 @@ function PinLockGate({ onUnlock, autoLockMinutes, autoLockEnabled }) {
           Screen lock only — data files on disk are not encrypted.
           {autoLockEnabled ? ` Auto-locks after ${autoLockMinutes || 15} min idle.` : ''}
         </p>
+        <p style={{ margin: '0.65rem 0 0', fontSize: 11.5, color: '#94a3b8' }}>
+          App developed by <strong style={{ color: '#475569' }}>Bharat</strong>
+        </p>
       </div>
     </div>
   );
@@ -616,10 +619,9 @@ function App() {
     // Workflow rules: keep route, open from Settings → Modules (reduces Administration clutter)
     // { id: 'workflows', icon: CheckSquare, label: 'Workflow rules', module: 'dashboard', group: 'Administration' },
     { id: 'activity-log', icon: History, label: 'Activity & Audit', module: 'dashboard', group: 'Administration' },
-    { id: 'system-health', icon: HeartPulse, label: 'System Health', module: 'dashboard', group: 'Administration' },
+    { id: 'system-health', icon: HeartPulse, label: 'System Health', module: 'systemHealth', group: 'Administration' },
     { id: 'guide', icon: HelpCircle, label: 'User Guide', module: 'dashboard', group: 'Administration' },
     { id: 'notifications', icon: Bell, label: 'Notifications', module: 'dashboard', group: 'Administration', onClick: () => setShowNotifs(true) },
-    { id: 'darkmode', icon: Moon, label: 'Dark Mode', module: 'dashboard', group: 'Administration', onClick: () => setDarkMode(d => !d) },
     { id: 'controlpanel', icon: SlidersHorizontal, label: 'Control Panel', module: 'settings', group: 'Administration' },
     { id: 'settings', icon: Settings, label: 'Settings', module: 'settings', group: 'Administration' },
   ].filter(item => showIfModule(item.module));
@@ -1367,6 +1369,19 @@ function App() {
                 }} />
               </button>
             )}
+            {!(sidebarCollapsed && !sidebarHovered) && (
+              <div style={{
+                padding: '6px 10px 4px',
+                fontSize: '0.68rem',
+                color: 'var(--text-muted, #94a3b8)',
+                textAlign: 'center',
+                borderTop: '1px solid var(--border, rgba(148,163,184,0.18))',
+                letterSpacing: '0.01em',
+                userSelect: 'none',
+              }}>
+                App developed by <strong style={{ color: 'var(--text-secondary, #475569)' }}>Bharat</strong>
+              </div>
+            )}
           </div>
         </nav>
       </div>
@@ -1595,6 +1610,19 @@ function App() {
                     </div>
                   </button>
                 )}
+              </div>
+            )}
+            {!(sidebarCollapsed && !sidebarHovered) && (
+              <div style={{
+                padding: '6px 10px 4px',
+                fontSize: '0.68rem',
+                color: 'var(--text-muted, #94a3b8)',
+                textAlign: 'center',
+                borderTop: '1px solid var(--border, rgba(148,163,184,0.18))',
+                letterSpacing: '0.01em',
+                userSelect: 'none',
+              }}>
+                App developed by <strong style={{ color: 'var(--text-secondary, #475569)' }}>Bharat</strong>
               </div>
             )}
           </div>

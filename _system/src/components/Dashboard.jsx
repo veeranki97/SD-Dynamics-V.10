@@ -631,11 +631,27 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
   useEffect(() => {
     let result = bills;
     if (search.trim()) {
-      const q = search.toLowerCase();
-      result = result.filter(b =>
-        (b.clientName || '').toLowerCase().includes(q) ||
-        (b.invoiceNumber || '').toLowerCase().includes(q)
-      );
+      const q = search.trim().toLowerCase();
+      const qNum = q.replace(/[,₹\s]/g, '');
+      result = result.filter(b => {
+        const items = Array.isArray(b.data?.items) ? b.data.items : [];
+        const itemHay = items.map(it => `${it.name || ''} ${it.description || ''} ${it.hsn || it.sac || ''}`).join(' ');
+        const hay = [
+          b.clientName, b.data?.client?.name,
+          b.invoiceNumber, b.id,
+          b.clientGstin, b.data?.client?.gstin,
+          b.data?.client?.phone, b.data?.client?.email, b.data?.client?.state,
+          b.status, b.invoiceType,
+          b.site, b.data?.details?.site,
+          b.workOrderNo, b.data?.details?.workOrderNo, b.data?.details?.poNumber,
+          b.invoiceDate, b.data?.details?.dueDate,
+          b.data?.customNotes, b.data?.internalNote,
+          String(b.totalAmount ?? ''),
+          String(b.paidAmount ?? ''),
+          itemHay,
+        ].map(x => String(x || '').toLowerCase()).join(' ');
+        return hay.includes(q) || (qNum.length >= 2 && /^\d+(\.\d+)?$/.test(qNum) && hay.replace(/[,₹\s]/g, '').includes(qNum));
+      });
     }
     if (typeFilter !== 'all' && typeFilter !== 'receivable') {
       result = result.filter(b => (b.invoiceType || 'tax-invoice') === typeFilter);
@@ -1893,40 +1909,47 @@ const openPaymentModal = (bill) => {
 
   return (
         <div className={`dashboard-container${listMode ? " dashboard-list-mode" : " dashboard-home"}`}>
-      {/* Home: brand bar with Search / Create / Bell / Theme (yesterday restore) */}
+      {/* Home: sleek single-line brand bar with Search / Create / Status / Period / Theme */}
       {!listMode && (
         <div className="sd-dash-brand-bar dash-brand-bar" style={{
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12,
-          marginBottom: 16, padding: '12px 16px', borderRadius: 12,
-          background: 'var(--surface, #fff)', border: '1px solid var(--border, #e2e8f0)'
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+          marginBottom: 14, padding: '9px 14px', borderRadius: 14,
+          background: 'var(--surface, #fff)', border: '1px solid var(--border, #e2e8f0)',
+          position: 'relative', zIndex: 40, overflow: 'visible',
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 1, minWidth: 0 }}>
             <div style={{
-              width: 40, height: 40, borderRadius: 10, display: 'flex', alignItems: 'center', justifyContent: 'center',
-              background: 'linear-gradient(135deg, #4F46E5, #2563EB)', color: '#fff', fontWeight: 800, fontSize: 13
+              width: 34, height: 34, borderRadius: 10, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+              background: 'linear-gradient(135deg, #4F46E5, #2563EB)', color: '#fff', fontWeight: 800, fontSize: 12,
+              boxShadow: '0 2px 8px rgba(37, 99, 235, 0.28)',
             }}>SD</div>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 16 }}>{(activeProfile && activeProfile.businessName) || 'SD Dynamics'}</div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted, #64748b)' }}>Service ERP</div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 220 }} title={(activeProfile && activeProfile.businessName) || 'SD Dynamics'}>
+                {(activeProfile && activeProfile.businessName) || 'SD Dynamics'}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted, #64748b)', whiteSpace: 'nowrap' }}>Service ERP</div>
             </div>
           </div>
-          <div className="sd-dash-brand-actions" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div className="sd-dash-brand-actions" style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'nowrap' }}>
             {typeof onOpenSearch === 'function' && (
-              <button type="button" className="btn btn-secondary" style={{ fontSize: '0.8rem' }}
+              <button type="button" className="btn btn-secondary"
+                style={{ fontSize: '0.76rem', padding: '5px 10px', borderRadius: 10, minWidth: 128, justifyContent: 'flex-start', color: 'var(--text-muted)' }}
                 onClick={onOpenSearch} title="Search (Ctrl+K)">
-                <Search size={14} style={{ marginRight: 4, verticalAlign: 'middle' }} />
-                Search… Ctrl+K
+                <Search size={13} style={{ marginRight: 5, flexShrink: 0 }} />
+                <span>Search</span>
+                <span style={{ marginLeft: 'auto', fontSize: 10, opacity: 0.7, paddingLeft: 6 }}>⌘K</span>
               </button>
             )}
             <TopCreateMenu onNewInvoice={onNew} />
             {typeof onOpenNotifs === 'function' && (
-              <button type="button" className="icon-btn" title={notifCount > 0 ? `Notifications (${notifCount})` : 'Notifications'} onClick={onOpenNotifs} aria-label="Notifications" style={{ position: 'relative' }}>
-                <Bell size={18} />
+              <button type="button" className="icon-btn" title={notifCount > 0 ? `Notifications (${notifCount})` : 'Notifications'} onClick={onOpenNotifs} aria-label="Notifications"
+                style={{ position: 'relative', width: 32, height: 32, borderRadius: 10, border: '1px solid var(--border)', background: 'var(--bg-secondary)' }}>
+                <Bell size={15} />
                 {notifCount > 0 && (
                   <span style={{
-                    position: 'absolute', top: -4, right: -4, minWidth: 18, height: 18, padding: '0 5px',
+                    position: 'absolute', top: -4, right: -4, minWidth: 16, height: 16, padding: '0 4px',
                     borderRadius: 9, background: 'var(--danger, #dc2626)', color: '#fff',
-                    fontSize: '0.65rem', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    fontSize: '0.62rem', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center',
                     lineHeight: 1, boxShadow: '0 0 0 2px var(--surface, #fff)',
                   }}>{notifCount > 99 ? '99+' : notifCount}</span>
                 )}
@@ -1934,18 +1957,20 @@ const openPaymentModal = (bill) => {
             )}
             {typeof onToggleTheme === 'function' && (
               <button type="button" className="icon-btn" title={darkMode ? 'Light mode' : 'Dark mode'}
-                onClick={onToggleTheme} aria-label="Toggle theme">
-                {darkMode ? <Sun size={18} /> : <Moon size={18} />}
+                onClick={onToggleTheme} aria-label="Toggle theme"
+                style={{ width: 32, height: 32, borderRadius: 10, border: '1px solid var(--border)', background: 'var(--bg-secondary)' }}>
+                {darkMode ? <Sun size={15} /> : <Moon size={15} />}
               </button>
             )}
             {typeof onLogout === 'function' && (
               <button type="button" className="icon-btn" title="Lock / Logout"
-                onClick={onLogout} aria-label="Logout">
-                <LogOut size={18} />
+                onClick={onLogout} aria-label="Logout"
+                style={{ width: 32, height: 32, borderRadius: 10, border: '1px solid var(--border)', background: 'var(--bg-secondary)' }}>
+                <LogOut size={15} />
               </button>
             )}
             <span style={{
-              fontSize: 12, fontWeight: 600, padding: '4px 10px', borderRadius: 999,
+              fontSize: 11, fontWeight: 700, padding: '4px 8px', borderRadius: 999, whiteSpace: 'nowrap',
               background: 'var(--primary-light)', color: 'var(--primary)', border: '1px solid var(--border)'
             }}>{(() => {
               const d = new Date();
@@ -1962,7 +1987,7 @@ const openPaymentModal = (bill) => {
               }}
             />
             <OnlineStatusDot status="online" />
-            <div style={{ display: 'inline-flex', gap: 2, padding: 2, borderRadius: 999, background: 'var(--bg-secondary)', border: '1px solid var(--border)' }} title="Dashboard chart period">
+            <div style={{ display: 'inline-flex', gap: 1, padding: 2, borderRadius: 999, background: 'var(--bg-secondary)', border: '1px solid var(--border)', flexShrink: 0 }} title="Dashboard chart period">
               {[['3M', '3M'], ['6M', '6M'], ['FY', 'FY'], ['12M', '12M']].map(([val, lbl]) => {
                 const active = dashRange === val;
                 return (
@@ -1976,7 +2001,7 @@ const openPaymentModal = (bill) => {
                     }}
                     style={{
                       border: 'none', borderRadius: 999, cursor: 'pointer',
-                      fontSize: 11, fontWeight: active ? 700 : 500, padding: '3px 8px',
+                      fontSize: 10.5, fontWeight: active ? 700 : 500, padding: '3px 7px',
                       background: active ? 'var(--primary)' : 'transparent',
                       color: active ? '#fff' : 'var(--text-muted)',
                     }}
@@ -1986,9 +2011,6 @@ const openPaymentModal = (bill) => {
                 );
               })}
             </div>
-            <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
-              {new Date().toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'medium' })}
-            </span>
             <HelpButton title="Dashboard — how to use">
               <ul style={{ paddingLeft: '1.1rem', margin: 0 }}>
                 <li><strong>KPI cards</strong> — tax invoices only (excl. quotation, proforma, DC; CN reduces).</li>

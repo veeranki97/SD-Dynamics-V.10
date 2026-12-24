@@ -147,6 +147,10 @@ try {
           Stop-Process -Id $bp.ProcessId -Force -ErrorAction SilentlyContinue
         }
       }
+      # Also close any merged Edge/Chrome window whose title belongs to SD Dynamics
+      Get-Process -Name msedge,chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*SD Dynamics*' } | ForEach-Object {
+        try { $_.CloseMainWindow() | Out-Null } catch {}
+      }
     }
   }
 } catch {}
