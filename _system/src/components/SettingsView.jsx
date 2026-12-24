@@ -2539,6 +2539,24 @@ function BackupAndTrashPanel() {
 
   useEffect(() => { loadAll(); }, []);
 
+  const handleVerifyBackup = async (date) => {
+    try {
+      setProg({ open: true, title: `Verifying backup ${date}…`, message: 'Checking SQLite header & JSON integrity…', progress: 45, state: 'running' });
+      const r = await storeApi.apiFetch(`/api/backups/${encodeURIComponent(date)}/verify`);
+      if (r?.healthy) {
+        const sqText = r.sqlitePresent ? `SQLite OK (${Math.round((r.sqliteSizeBytes || 0) / 1024)} KB)` : 'JSON-only backup';
+        setProg({ open: true, title: `Backup ${date} Verified`, message: `${sqText} · ${r.jsonValid}/${r.jsonFilesChecked} JSON files valid · ${r.billCount || 0} bill files.`, progress: 100, state: 'done' });
+        toast(`Backup ${date} is healthy and restorable.`, 'success');
+      } else {
+        setProg({ open: true, title: `Backup ${date} Has Issues`, message: `SQLite valid: ${r?.sqliteValid ? 'yes' : 'no'} · Corrupt JSON: ${r?.jsonCorrupt || 0}`, progress: 100, state: 'error' });
+        toast(`Backup ${date} failed verification (${r?.jsonCorrupt || 0} corrupt files).`, 'error');
+      }
+    } catch (err) {
+      setProg({ open: true, title: 'Verify failed', message: err.message || 'Could not verify backup', progress: 100, state: 'error' });
+      toast('Verify failed: ' + err.message, 'error');
+    }
+  };
+
   const handleRestoreBackup = async (date) => {
     if (!await confirmAction({
       title: `Restore all data from backup ${date}?`,
@@ -2647,8 +2665,44 @@ function BackupAndTrashPanel() {
             Daily snapshots kept 30 days · Deleted invoices soft-trash 30 days.
           </p>
         </div>
-        <button className="btn btn-secondary btn-sm"
-          onClick={async () => {
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button className="btn btn-secondary btn-sm"
+            onClick={async () => {
+              const pw = window.prompt('Set an encryption password (min 6 characters) for this AES-256-GCM backup.\nKeep this password safe — it cannot be recovered:');
+              if (!pw) return;
+              if (pw.length < 6) { toast('Password must be at least 6 characters.', 'warning'); return; }
+              try {
+                setProg({ open: true, title: 'Encrypting backup…', message: 'Encrypting snapshot with AES-256-GCM…', progress: 50, state: 'running' });
+                const r = await fetch('/api/backups/export-encrypted', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    ...(sessionStorage.getItem('sd_session_token') ? { 'X-SD-Session': sessionStorage.getItem('sd_session_token') } : {}),
+                  },
+                  body: JSON.stringify({ password: pw }),
+                });
+                if (!r.ok) {
+                  const err = await r.json().catch(() => ({}));
+                  throw new Error(err.error || 'Encrypted export failed');
+                }
+                const blob = await r.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `SD-Dynamics-Backup-${new Date().toISOString().slice(0, 10)}.sdbak.enc`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                setProg({ open: true, title: 'Encrypted Backup Saved', message: 'AES-256-GCM backup downloaded safely.', progress: 100, state: 'done' });
+                toast('Encrypted backup downloaded.', 'success');
+              } catch (e) {
+                setProg({ open: true, title: 'Encryption Failed', message: e?.message || 'Could not export encrypted backup', progress: 100, state: 'error' });
+                toast('Encrypted backup failed: ' + (e?.message || 'error'), 'error');
+              }
+            }}>
+            Encrypted Export
+          </button>
+          <button className="btn btn-secondary btn-sm"
+            onClick={async () => {
             try {
               setProg({ open: true, title: 'Creating backup…', message: 'Snapshotting SQLite & data files to your backup folder…', progress: 45, state: 'running' });
               await triggerBackup();
@@ -2661,6 +2715,7 @@ function BackupAndTrashPanel() {
           }}>
           <SaveIcon size={13} /> Backup now
         </button>
+        </div>
       </div>
       <ActionProgressModal {...prog} onClose={() => setProg(p => ({ ...p, open: false }))} />
 
@@ -2683,6 +2738,8 @@ function BackupAndTrashPanel() {
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 4 }}>
+                  <button className="btn btn-secondary btn-sm" style={{ fontSize: '0.68rem', padding: '0.15rem 0.4rem' }}
+                    onClick={() => handleVerifyBackup(b.date)} title="Verify backup integrity without modifying live data">Verify</button>
                   <button className="btn btn-secondary btn-sm" style={{ fontSize: '0.68rem', padding: '0.15rem 0.4rem' }}
                     onClick={() => handleRestoreBackup(b.date)}>Restore</button>
                   <button className="btn btn-secondary btn-sm" style={{ fontSize: '0.68rem', padding: '0.15rem 0.4rem', color: '#dc2626', borderColor: '#fca5a5' }}

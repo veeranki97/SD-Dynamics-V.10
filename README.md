@@ -104,6 +104,16 @@ SD Dynamics is designed to keep that workflow together while remaining local-fir
 
 ## Latest release
 
+### v2.5.15
+
+| Area | Highlights |
+| --- | --- |
+| **P0 Books & Data Safety** | Atomic SQLite `IMMEDIATE` transactions on bill saves/reversals, exact integer-paise balance check on `/api/journals`, duplicate `invoiceNumber` collision guard across different bill IDs, and server-side Viewer read-only (`403`) guard |
+| **P0 Backups & Encryption** | Non-destructive `GET /api/backups/:date/verify` + UI **Verify** button, plus optional **AES-256-GCM password-encrypted backup export** (`.sdbak.enc`) & decrypt-verify endpoints |
+| **Quotation Revisions** | Automatic `R0` / `R1` / `R2` revision tracking on Quotations / Estimates / Proformas (base number unchanged) across server snapshots, PDF, on-screen Preview, and invoice list badges |
+| **P1 Compliance** | Fixed SQLite + company-scoped HRMS registers (Form T, XVII, XX–XXIII, ECR, ESIC), added statutory 24-hour IRN / e-Way Bill cancellation window checks, and Indian state-wise PT + Full-and-Final settlement (incl. Gratuity 15/26 rule) |
+| **P2 ERP & Updater** | Added PO–GRN–Bill 3-way match helper, 30/60/90-day cash-flow forecast engine, silent no-CMD updater with sliding blue progress modal, and aligned all app/installer/PDF version stamps to `v2.5.15` |
+
 ### v2.5.11
 
 | Area | Highlights |

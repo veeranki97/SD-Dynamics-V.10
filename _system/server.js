@@ -15,7 +15,7 @@ import { fileURLToPath } from 'url';
 // v1.10.1 extraction fixed. Same source of truth now.
 import { computeInvoiceTotals, isValidIndianGSTIN, getStateCode } from './src/utils.js';
 import {
-  initSqliteStore, closeSqliteStore, sqliteBackupTo, isSqliteReady, sqliteList, sqliteGet, sqliteUpsert, sqliteRemove, sqliteStats,
+  initSqliteStore, closeSqliteStore, sqliteBackupTo, withSqliteTransaction, isSqliteReady, sqliteList, sqliteGet, sqliteUpsert, sqliteRemove, sqliteStats,
   sqliteCount, verifyParity, pathToCollectionId, sqliteUpsertMany,
 } from './src/db/sqliteStore.js';
 import { filterActiveRecords, softDeleteRecord, restoreSoftDeletedRecord, isSoftDeleted, isSubmitted } from './src/utils/softDelete.js';
@@ -936,6 +936,29 @@ app.post('/api/bills', (req, res) => {
       invoiceNumber: bill.id,
     });
   }
+  // P0: Prevent duplicate invoiceNumber across DIFFERENT bill IDs (same active company)
+  if (!overwrite && !existingOnSave && bill.invoiceNumber) {
+    try {
+      const targetNum = String(bill.invoiceNumber).trim().toLowerCase();
+      const targetId = String(bill.id).trim();
+      const activeBills = filterByActiveCompany(readAllFromDir('bills') || [], req);
+      const conflict = activeBills.find((b) =>
+        b && !b.deleted && !b.isDeleted && !b.is_deleted
+        && String(b.id || '').trim() !== targetId
+        && String(b.invoiceNumber || '').trim().toLowerCase() === targetNum
+      );
+      if (conflict) {
+        return res.status(409).json({
+          error: `Duplicate invoice number "${bill.invoiceNumber}" is already used by another active document.`,
+          code: 'duplicate-invoice-number',
+          existingId: conflict.id,
+          invoiceNumber: bill.invoiceNumber,
+        });
+      }
+    } catch (dupErr) {
+      console.warn('[bills] duplicate invoiceNumber check', dupErr.message);
+    }
+  }
 
   // Finding 12 / 18: server-side GST recompute (never trust browser-only tax)
   let taxWarnings = [];
@@ -956,6 +979,46 @@ app.post('/api/bills', (req, res) => {
   let beforeBill = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
   if (!beforeBill && typeof sqliteGet === 'function' && isSqliteReady && isSqliteReady()) {
     try { beforeBill = sqliteGet('bills', bill.id) || null; } catch { /* */ }
+  }
+  // Industry-standard quotation / estimate / proforma revision numbering (R0, R1, R2...)
+  // Keeps base document number intact (e.g. QUO/2026-27/006) and increments revision ONLY on meaningful edits.
+  {
+    const revDocType = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
+    const isRevisableQuote = /quotation|estimate|proforma/.test(revDocType);
+    if (isRevisableQuote) {
+      const commercialSig = (b) => JSON.stringify({
+        client: b?.clientName || b?.data?.client?.name || '',
+        gstin: b?.data?.client?.gstin || '',
+        items: (b?.data?.items || b?.items || []).map(it => [it?.name || it?.description || '', Number(it?.quantity) || 0, Number(it?.rate) || 0, Number(it?.taxRate || it?.gstRate) || 0, it?.hsn || '']),
+        total: Math.round((Number(b?.totalAmount ?? b?.data?.totals?.total) || 0) * 100),
+        notes: b?.data?.notes || '',
+        terms: b?.data?.terms || '',
+        invDate: b?.invoiceDate || b?.data?.details?.invoiceDate || '',
+        validUntil: b?.data?.details?.validUntil || b?.data?.details?.dueDate || '',
+      });
+      if (!beforeBill) {
+        const initRev = Number.isFinite(Number(bill.revisionNumber)) ? Math.max(0, Math.floor(Number(bill.revisionNumber))) : 0;
+        bill.revisionNumber = initRev;
+        bill.revisionCode = `R${initRev}`;
+      } else {
+        const prevRev = Number.isFinite(Number(beforeBill.revisionNumber)) ? Math.max(0, Math.floor(Number(beforeBill.revisionNumber))) : 0;
+        const statusOnly = String(bill.status || '').toLowerCase() === 'cancelled' || String(bill.status || '').toLowerCase() === 'converted';
+        const changed = !statusOnly && commercialSig(beforeBill) !== commercialSig(bill);
+        const nextRev = changed ? prevRev + 1 : prevRev;
+        bill.revisionNumber = nextRev;
+        bill.revisionCode = `R${nextRev}`;
+        if (changed) bill.revisedAt = new Date().toISOString();
+        else if (beforeBill.revisedAt) bill.revisedAt = beforeBill.revisedAt;
+      }
+      if (bill.data && typeof bill.data === 'object') {
+        bill.data.revisionNumber = bill.revisionNumber;
+        bill.data.revisionCode = bill.revisionCode;
+        if (bill.data.details && typeof bill.data.details === 'object') {
+          bill.data.details.revisionNumber = bill.revisionNumber;
+          bill.data.details.revisionCode = bill.revisionCode;
+        }
+      }
+    }
   }
   // Period lock: block if NEW or EXISTING invoice date falls in a locked month
   try {
@@ -1090,38 +1153,41 @@ app.post('/api/bills', (req, res) => {
     bill = { ...beforeBill, ...bill, status: 'cancelled', cancelledAt: bill.cancelledAt || new Date().toISOString() };
   }
   stampActiveCompany(bill);
-  writeJSON(filePath, bill);
-  // Sync CN parent settlement AFTER final bill status is settled (recomputes cleanly, handles cancel rollback too)
-  if (isCnSave && cnParentAgainst) {
-    try {
-      const cancelledNow = String(bill.status || '').toLowerCase() === 'cancelled';
-      syncParentCnSettlement(cnParentAgainst, cancelledNow ? null : bill, cancelledNow ? { excludeCnId: bill.id } : {});
-    } catch (pe) { console.warn('[cn] parent settlement sync', pe.message); }
-  }
-  // Reverse sales GL for cancelled bills (idempotent). Covers first cancel + re-save of stuck cancelled docs.
-  if (String(bill.status || '').toLowerCase() === 'cancelled') {
-    try {
-      const cancelReason = 'invoice cancelled ' + (bill.invoiceNumber || bill.id || '');
-      const idKey = (beforeBill && beforeBill.id) || bill.id;
-      let rev = afterBillDeleted(glCtx, idKey, cancelReason);
-      if (rev && (rev.skipped || !rev.reversed) && bill.invoiceNumber) {
-        const rev2 = afterBillDeleted(glCtx, bill.invoiceNumber, cancelReason);
-        if (rev2 && rev2.ok && rev2.reversed) rev = rev2;
-      }
-      if (rev && rev.ok && rev.reversed) {
-        bill.glStatus = 'reversed';
-        bill.glCancelledAt = bill.glCancelledAt || new Date().toISOString();
-        try { writeJSON(filePath, bill); } catch { /* */ }
-        console.log('[gl] cancelled invoice reversed', bill.invoiceNumber || bill.id, rev);
-      } else if (rev && rev.skipped) {
-        console.log('[gl] cancel reverse skip', rev.reason, bill.invoiceNumber || bill.id);
-      } else if (rev && rev.ok === false) {
-        console.warn('[gl] cancel reverse incomplete', rev);
-      }
-    } catch (e) {
-      console.warn('[gl] cancel reverse', e.message);
+  // P0: Atomic SQLite transaction for bill save + CN parent sync + cancel GL reversal
+  withSqliteTransaction(() => {
+    writeJSON(filePath, bill);
+    // Sync CN parent settlement AFTER final bill status is settled (recomputes cleanly, handles cancel rollback too)
+    if (isCnSave && cnParentAgainst) {
+      try {
+        const cancelledNow = String(bill.status || '').toLowerCase() === 'cancelled';
+        syncParentCnSettlement(cnParentAgainst, cancelledNow ? null : bill, cancelledNow ? { excludeCnId: bill.id } : {});
+      } catch (pe) { console.warn('[cn] parent settlement sync', pe.message); }
     }
-  }
+    // Reverse sales GL for cancelled bills (idempotent). Covers first cancel + re-save of stuck cancelled docs.
+    if (String(bill.status || '').toLowerCase() === 'cancelled') {
+      try {
+        const cancelReason = 'invoice cancelled ' + (bill.invoiceNumber || bill.id || '');
+        const idKey = (beforeBill && beforeBill.id) || bill.id;
+        let rev = afterBillDeleted(glCtx, idKey, cancelReason);
+        if (rev && (rev.skipped || !rev.reversed) && bill.invoiceNumber) {
+          const rev2 = afterBillDeleted(glCtx, bill.invoiceNumber, cancelReason);
+          if (rev2 && rev2.ok && rev2.reversed) rev = rev2;
+        }
+        if (rev && rev.ok && rev.reversed) {
+          bill.glStatus = 'reversed';
+          bill.glCancelledAt = bill.glCancelledAt || new Date().toISOString();
+          try { writeJSON(filePath, bill); } catch { /* */ }
+          console.log('[gl] cancelled invoice reversed', bill.invoiceNumber || bill.id, rev);
+        } else if (rev && rev.skipped) {
+          console.log('[gl] cancel reverse skip', rev.reason, bill.invoiceNumber || bill.id);
+        } else if (rev && rev.ok === false) {
+          console.warn('[gl] cancel reverse incomplete', rev);
+        }
+      } catch (e) {
+        console.warn('[gl] cancel reverse', e.message);
+      }
+    }
+  });
   // Invoice revision history (GAS InvoiceRevisions equivalent)
   try {
     const revDir = path.join(DATA_DIR, 'invoice-revisions');
@@ -1134,6 +1200,8 @@ app.post('/api/bills', (req, res) => {
       timestamp: new Date().toISOString(),
       action: beforeBill ? 'EDIT' : 'CREATE',
       invoiceNumber: bill.invoiceNumber || bill.id,
+      revisionNumber: bill.revisionNumber != null ? bill.revisionNumber : null,
+      revisionCode: bill.revisionCode || null,
       snapshot: bill,
       previous: beforeBill || null,
     };
@@ -2185,13 +2253,27 @@ app.post('/api/journals', (req, res) => {
       return res.status(400).json({ error: ge.code || 'gl_error', message: ge.message });
     }
 
-    // P0: reject unbalanced journals
+    // P0: reject unbalanced journals (exact integer-paise equality — zero tolerance slop)
     {
       const entries = j.entries || [];
-      const dr = entries.reduce((s, e) => s + (Number(e.debit) || 0), 0);
-      const cr = entries.reduce((s, e) => s + (Number(e.credit) || 0), 0);
-      if (entries.length && Math.abs(dr - cr) > 0.5) {
-        return res.status(400).json({ error: 'unbalanced_journal', debit: dr, credit: cr });
+      let drPaise = 0;
+      let crPaise = 0;
+      for (const e of entries) {
+        const d = Math.round((Number(e.debit) || 0) * 100);
+        const c = Math.round((Number(e.credit) || 0) * 100);
+        if (d < 0 || c < 0) {
+          return res.status(400).json({ error: 'negative_journal_amount', message: 'Journal line amounts cannot be negative.' });
+        }
+        drPaise += d;
+        crPaise += c;
+      }
+      if (entries.length && drPaise !== crPaise) {
+        return res.status(400).json({
+          error: 'unbalanced_journal',
+          message: `Unbalanced journal: Dr ₹${(drPaise / 100).toFixed(2)} ≠ Cr ₹${(crPaise / 100).toFixed(2)}`,
+          debit: drPaise / 100,
+          credit: crPaise / 100,
+        });
       }
     }
     if (!j.id) {
@@ -2904,6 +2986,25 @@ globalThis.__sdEnforceAppLock = function sdEnforceAppLock(req, res, next) {
   )) {
     return next();
   }
+  // P0: Enforce read-only Viewer role on mutating API routes when active
+  try {
+    const isWriteMethod = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE';
+    if (isWriteMethod && !p.startsWith('/api/app-lock/') && p !== '/api/control-panel/open-backups-folder' && p !== '/api/control-panel/open-data-folder') {
+      const hdrRole = String(req.headers['x-sd-role'] || '').toLowerCase();
+      const metaRole = (() => {
+        try {
+          const m = readJSON(META_PATH, {}) || {};
+          return m.enforceServerRole === true ? String(m.localRole || '').toLowerCase() : '';
+        } catch { return ''; }
+      })();
+      if (hdrRole === 'viewer' || metaRole === 'viewer') {
+        return res.status(403).json({
+          error: 'Viewer role is read-only — switch to Accountant or Owner to save changes.',
+          code: 'role-readonly',
+        });
+      }
+    }
+  } catch { /* non-fatal */ }
   if (!isAppLockActive()) return next();
   const token = readSessionToken(req);
   if (token && touchSession(token)) return next();
@@ -3917,6 +4018,163 @@ app.delete('/api/backups/:date', (req, res) => {
   } catch (err) { errRes(res, 500, 'server-error', err); }
 });
 
+// P0: Optional AES-256-GCM password-encrypted backup export & verify (zero extra deps)
+function encryptBackupPayload(obj, password) {
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = crypto.scryptSync(String(password), salt, 32);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plain = Buffer.from(JSON.stringify(obj), 'utf8');
+  const ct = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    format: 'SD-DYNAMICS-ENC-BACKUP',
+    version: 1,
+    cipher: 'aes-256-gcm',
+    kdf: 'scrypt',
+    createdAt: new Date().toISOString(),
+    salt: salt.toString('base64'),
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    data: ct.toString('base64'),
+  };
+}
+
+function decryptBackupPayload(envelope, password) {
+  if (!envelope || envelope.format !== 'SD-DYNAMICS-ENC-BACKUP' || envelope.cipher !== 'aes-256-gcm') {
+    throw new Error('Invalid encrypted backup format');
+  }
+  const salt = Buffer.from(envelope.salt, 'base64');
+  const iv = Buffer.from(envelope.iv, 'base64');
+  const tag = Buffer.from(envelope.tag, 'base64');
+  const ct = Buffer.from(envelope.data, 'base64');
+  const key = crypto.scryptSync(String(password), salt, 32);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  const plain = Buffer.concat([decipher.update(ct), decipher.final()]);
+  return JSON.parse(plain.toString('utf8'));
+}
+
+app.post('/api/backups/export-encrypted', (req, res) => {
+  try {
+    const password = String(req.body?.password || '');
+    if (password.length < 6) {
+      return res.status(400).json({ ok: false, error: 'Password must be at least 6 characters.' });
+    }
+    const collections = ['bills', 'clients', 'products', 'expenses', 'recurring', 'receipts', 'purchases', 'workorders', 'purchaseorders', 'journals', 'accounts', 'costcenters', 'budgets', 'profiles', 'templates'];
+    const snapshot = {
+      exportedAt: new Date().toISOString(),
+      appVersion: (() => { try { return readJSON(path.join(__dirname, 'package.json'), {}).version || '2.5.15'; } catch { return '2.5.15'; } })(),
+      meta: scrubMetaValueForGet('meta', readJSON(META_PATH, {}) || {}),
+      collections: {},
+    };
+    for (const c of collections) {
+      try { snapshot.collections[c] = readAllFromDir(c, { includeDeleted: true }) || []; } catch { snapshot.collections[c] = []; }
+    }
+    const envelope = encryptBackupPayload(snapshot, password);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="SD-Dynamics-Backup-${stamp}.sdbak.enc"`);
+    res.send(JSON.stringify(envelope));
+  } catch (err) {
+    errRes(res, 500, 'server-error', err);
+  }
+});
+
+app.post('/api/backups/verify-encrypted', (req, res) => {
+  try {
+    const password = String(req.body?.password || '');
+    const envelope = req.body?.envelope;
+    if (!password || !envelope) return res.status(400).json({ ok: false, error: 'Password and encrypted backup envelope required.' });
+    const data = decryptBackupPayload(envelope, password);
+    const counts = {};
+    for (const [k, v] of Object.entries(data.collections || {})) {
+      counts[k] = Array.isArray(v) ? v.length : 0;
+    }
+    res.json({ ok: true, valid: true, exportedAt: data.exportedAt, appVersion: data.appVersion, counts });
+  } catch (err) {
+    res.status(400).json({ ok: false, valid: false, error: 'Wrong password or corrupted backup file.' });
+  }
+});
+
+app.get('/api/backups/:date/verify', (req, res) => {
+  try {
+    const date = req.params.date;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return errRes(res, 400, 'bad-request');
+    const [y, m, d] = date.split('-').map(Number);
+    if (m < 1 || m > 12 || d < 1 || d > 31 || y < 2000 || y > 2100) {
+      return errRes(res, 400, 'bad-request');
+    }
+    const backupsDir = getBackupsDir();
+    const backupDir = path.join(backupsDir, date);
+    if (!isPathInside(backupDir, backupsDir)) return errRes(res, 400, 'invalid-path');
+    if (!fs.existsSync(backupDir)) return errRes(res, 404, 'not-found');
+
+    const sqliteFile = path.join(backupDir, 'sd-dynamics.sqlite');
+    let sqlitePresent = false;
+    let sqliteValid = false;
+    let sqliteSizeBytes = 0;
+    if (fs.existsSync(sqliteFile)) {
+      sqlitePresent = true;
+      const st = fs.statSync(sqliteFile);
+      sqliteSizeBytes = st.size;
+      if (st.size >= 100) {
+        const fd = fs.openSync(sqliteFile, 'r');
+        const buf = Buffer.alloc(16);
+        fs.readSync(fd, buf, 0, 16, 0);
+        fs.closeSync(fd);
+        sqliteValid = buf.toString('utf8', 0, 15) === 'SQLite format 3';
+      }
+    }
+
+    let jsonFilesChecked = 0;
+    let jsonValid = 0;
+    let jsonCorrupt = 0;
+    const corruptSamples = [];
+    let billCount = 0;
+    const walkJson = (dir, rel = '') => {
+      let entries = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const ent of entries) {
+        const full = path.join(dir, ent.name);
+        const r = rel ? `${rel}/${ent.name}` : ent.name;
+        if (ent.isDirectory()) {
+          if (ent.name === 'backups') continue;
+          walkJson(full, r);
+        } else if (ent.name.endsWith('.json')) {
+          jsonFilesChecked++;
+          try {
+            JSON.parse(fs.readFileSync(full, 'utf8'));
+            jsonValid++;
+            if (rel === 'bills') billCount++;
+          } catch {
+            jsonCorrupt++;
+            if (corruptSamples.length < 5) corruptSamples.push(r);
+          }
+        }
+      }
+    };
+    walkJson(backupDir);
+
+    const healthy = jsonCorrupt === 0 && (!sqlitePresent || sqliteValid) && (sqliteValid || jsonValid > 0);
+    res.json({
+      ok: true,
+      date,
+      healthy,
+      sqlitePresent,
+      sqliteValid,
+      sqliteSizeBytes,
+      jsonFilesChecked,
+      jsonValid,
+      jsonCorrupt,
+      corruptSamples,
+      billCount,
+    });
+  } catch (err) {
+    errRes(res, 500, 'server-error', err);
+  }
+});
+
 app.post('/api/backups/:date/restore', (req, res) => {
   // v1.10.0 — Transactional restore. Prior implementation
   // `fs.rmSync(dst)` -> `copyDirRecursive(src, dst)`. If copy threw
@@ -4456,6 +4714,21 @@ function hrmReadAll(subdir) {
   hrmEnsure();
   return readAllFromDir(hrmRel(subdir));
 }
+/** Read a single HRM doc via SQLite-first readJSON with JSON file fallback. */
+function hrmReadDoc(subdir, key) {
+  hrmEnsure();
+  const file = path.join(HRM_DIR, subdir, safeFileName(key) + '.json');
+  return readJSON(file, null);
+}
+/** Read a company-scoped month doc (hrmPeriodKey first, legacy YYYY_M fallback). */
+function hrmReadPeriodDoc(subdir, year, month, req) {
+  const scopedKey = hrmPeriodKey(year, month, req);
+  const legacyKey = `${year}_${month}`;
+  const doc = hrmReadDoc(subdir, scopedKey);
+  if (doc) return doc;
+  if (legacyKey !== scopedKey) return hrmReadDoc(subdir, legacyKey);
+  return null;
+}
 function hrmInvalidate(subdir) {
   invalidateCache(hrmRel(subdir));
   try { invalidateCache(path.join('hrm', subdir)); } catch { /* ignore */ }
@@ -4623,16 +4896,14 @@ app.post('/api/hrm/payroll/process', (req, res) => {
   const year = Number(req.body.year);
   if (!month || !year) return res.status(400).json({ error: 'month and year required' });
   const key = hrmPeriodKey(year, month, req);
-  const existingFile = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
-  if (fs.existsSync(existingFile)) {
-    const ex = JSON.parse(fs.readFileSync(existingFile, 'utf8'));
-    if (ex.locked) return res.status(400).json({ error: 'Payroll locked for this month' });
+  const existingPay = hrmReadDoc('payroll', key);
+  if (existingPay && existingPay.locked) {
+    return res.status(400).json({ error: 'Payroll locked for this month' });
   }
   const cfg = hrmGetConfig();
   const employees = filterByActiveCompany(hrmReadAll('employees'), req).filter(e => !e.deleted && e.isActive !== false);
-  const attFile = path.join(HRM_DIR, 'attendance', safeFileName(key) + '.json');
-  let attRows = [];
-  if (fs.existsSync(attFile)) attRows = (JSON.parse(fs.readFileSync(attFile, 'utf8')).rows) || [];
+  const attDoc = hrmReadPeriodDoc('attendance', year, month, req);
+  const attRows = (attDoc && attDoc.rows) || [];
   const attMap = {};
   attRows.forEach(r => { attMap[r.empId] = r; });
   const totalDays = new Date(year, month, 0).getDate();
@@ -4768,12 +5039,11 @@ app.get('/api/hrm/dashboard', (req, res) => {
   const month = Number(req.query.month) || (new Date().getMonth() + 1);
   const year = Number(req.query.year) || new Date().getFullYear();
   const emps = filterByActiveCompany(hrmReadAll('employees'), req).filter(e => !e.deleted && e.isActive !== false);
-  const key = hrmPeriodKey(year, month, req);
-  const payFile = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
+  const payDoc = hrmReadPeriodDoc('payroll', year, month, req);
   let monthlyCost = 0, pfLiab = 0, esiLiab = 0, missingSal = 0;
   let payRows = [];
-  if (fs.existsSync(payFile)) {
-    payRows = (JSON.parse(fs.readFileSync(payFile, 'utf8')).rows) || [];
+  if (payDoc) {
+    payRows = payDoc.rows || [];
     payRows.forEach(r => {
       monthlyCost += Number(r.grossEarnings) || 0;
       pfLiab += (Number(r.pfEE) || 0) + (Number(r.pfER) || 0) + (Number(r.eps) || 0);
@@ -4876,10 +5146,8 @@ app.post('/api/hrm/leave/:id/decide', (req, res) => {
 app.get('/api/hrm/reports/ecr', (req, res) => {
   const month = Number(req.query.month);
   const year = Number(req.query.year);
-  const key = `${year}_${month}`;
-  const file = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
-  if (!fs.existsSync(file)) return res.status(404).send('No payroll');
-  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const data = hrmReadPeriodDoc('payroll', year, month, req);
+  if (!data) return res.status(404).send('No payroll');
   const emps = {};
   hrmReadAll('employees').forEach(e => { emps[e.id] = e; });
   const lines = [];
@@ -4900,14 +5168,12 @@ app.get('/api/hrm/reports/ecr', (req, res) => {
 app.get('/api/hrm/reports/esic', (req, res) => {
   const month = Number(req.query.month);
   const year = Number(req.query.year);
-  const key = `${year}_${month}`;
-  const file = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
-  const attFile = path.join(HRM_DIR, 'attendance', safeFileName(key) + '.json');
-  if (!fs.existsSync(file)) return res.status(404).send('No payroll');
-  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const data = hrmReadPeriodDoc('payroll', year, month, req);
+  if (!data) return res.status(404).send('No payroll');
+  const attDoc = hrmReadPeriodDoc('attendance', year, month, req);
   let attMap = {};
-  if (fs.existsSync(attFile)) {
-    ((JSON.parse(fs.readFileSync(attFile, 'utf8')).rows) || []).forEach(r => { attMap[r.empId] = r; });
+  if (attDoc) {
+    (attDoc.rows || []).forEach(r => { attMap[r.empId] = r; });
   }
   const emps = {};
   hrmReadAll('employees').forEach(e => { emps[e.id] = e; });
@@ -4928,11 +5194,9 @@ app.get('/api/hrm/reports/attendance', (req, res) => {
   const month = Number(req.query.month);
   const year = Number(req.query.year);
   if (!month || !year) return res.status(400).send('month and year required');
-  const key = `${year}_${month}`;
-  const file = path.join(HRM_DIR, 'attendance', safeFileName(key) + '.json');
   const totalDays = new Date(year, month, 0).getDate();
-  let rows = [];
-  if (fs.existsSync(file)) rows = (JSON.parse(fs.readFileSync(file, 'utf8')).rows) || [];
+  const attDoc = hrmReadPeriodDoc('attendance', year, month, req);
+  const rows = (attDoc && attDoc.rows) || [];
   const dayHeaders = [];
   for (let d = 1; d <= totalDays; d++) dayHeaders.push('D' + d);
   const header = ['Emp Code', 'Employee Name', ...dayHeaders, 'Payable Days'].join(',');
@@ -4953,10 +5217,8 @@ app.get('/api/hrm/reports/wages', (req, res) => {
   const month = Number(req.query.month);
   const year = Number(req.query.year);
   if (!month || !year) return res.status(400).send('month and year required');
-  const key = `${year}_${month}`;
-  const file = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
-  if (!fs.existsSync(file)) return res.status(404).send('No payroll for this month — Process payroll first');
-  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const data = hrmReadPeriodDoc('payroll', year, month, req);
+  if (!data) return res.status(404).send('No payroll for this month — Process payroll first');
   const header = [
     'Emp Code', 'Name', 'Payable Days', 'Basic', 'HRA', 'DA', 'Allowances',
     'Gross', 'PF Wages', 'PF EE', 'EPS', 'PF ER', 'ESI Wages', 'ESI EE', 'ESI ER', 'Net Salary',
@@ -4989,10 +5251,8 @@ app.get('/api/hrm/reports/form-t', (req, res) => {
     const cfg = hrmGetConfig();
     const site = hrmResolveSite(cfg, req.query.siteId);
     const hdr = hrmSiteHeader(cfg, site);
-    const key = year + '_' + month;
-    const attFile = path.join(HRM_DIR, 'attendance', safeFileName(key) + '.json');
-    if (!fs.existsSync(attFile)) return res.status(404).send('No attendance for this month — save attendance first');
-    const att = JSON.parse(fs.readFileSync(attFile, 'utf8'));
+    const att = hrmReadPeriodDoc('attendance', year, month, req);
+    if (!att) return res.status(404).send('No attendance for this month — save attendance first');
     const emps = {};
     hrmReadAll('employees').forEach(e => { emps[e.id] = e; });
     const days = new Date(year, month, 0).getDate();
@@ -5047,10 +5307,8 @@ app.get('/api/hrm/reports/form-xvii', (req, res) => {
     const cfg = hrmGetConfig();
     const site = hrmResolveSite(cfg, req.query.siteId);
     const hdr = hrmSiteHeader(cfg, site);
-    const key = year + '_' + month;
-    const file = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
-    if (!fs.existsSync(file)) return res.status(404).send('Process payroll first');
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const data = hrmReadPeriodDoc('payroll', year, month, req);
+    if (!data) return res.status(404).send('Process payroll first');
     const emps = {};
     hrmReadAll('employees').forEach(e => { emps[e.id] = e; });
     const rows = [
@@ -5171,9 +5429,7 @@ app.get('/api/hrm/reports/form-xxiii', (req, res) => {
     const cfg = hrmGetConfig();
     const site = hrmResolveSite(cfg, req.query.siteId);
     const hdr = hrmSiteHeader(cfg, site);
-    const key = year + '_' + month;
-    const attFile = path.join(HRM_DIR, 'attendance', safeFileName(key) + '.json');
-    const att = fs.existsSync(attFile) ? JSON.parse(fs.readFileSync(attFile, 'utf8')) : { rows: [] };
+    const att = hrmReadPeriodDoc('attendance', year, month, req) || { rows: [] };
     const emps = {};
     hrmReadAll('employees').forEach(e => { emps[e.id] = e; });
     const rows = [

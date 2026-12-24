@@ -626,11 +626,24 @@ export async function sqliteBackupTo(destDbPath) {
   return { ok: true, path: destDbPath };
 }
 
+/**
+ * Run a synchronous function inside a real SQLite IMMEDIATE transaction.
+ * Rolls back automatically if `fn` throws. Falls back to running directly
+ * when SQLite is unavailable (JSON-only fallback mode).
+ */
+export function withSqliteTransaction(fn) {
+  if (!_db || !_ready) return fn();
+  if (_db.inTransaction) return fn();
+  const tx = _db.transaction(fn);
+  return tx.immediate();
+}
+
 export default {
   COLLECTIONS,
   initSqliteStore,
   closeSqliteStore,
   sqliteBackupTo,
+  withSqliteTransaction,
   isSqliteReady,
   sqliteList,
   sqliteGet,

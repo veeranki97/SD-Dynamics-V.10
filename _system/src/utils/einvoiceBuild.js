@@ -97,3 +97,43 @@ export function buildEinvoiceJson(bill, profile) {
   };
   return { json: doc, validation: v };
 }
+
+/**
+ * Statutory GST Rule: an e-Invoice IRN can ONLY be cancelled on the IRP
+ * within 24 hours of its AckDt (acknowledgement timestamp). After 24 hours,
+ * cancel is blocked — issue a Credit Note instead.
+ */
+export function checkIrnCancellationWindow(ackDt, now = new Date()) {
+  if (!ackDt) return { allowed: false, reason: 'missing-ack-dt', hoursElapsed: null };
+  const ack = ackDt instanceof Date ? ackDt : new Date(ackDt);
+  const ref = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(ack.getTime()) || Number.isNaN(ref.getTime())) {
+    return { allowed: false, reason: 'invalid-ack-dt', hoursElapsed: null };
+  }
+  const hoursElapsed = (ref.getTime() - ack.getTime()) / 3600000;
+  if (hoursElapsed < 0) {
+    return { allowed: false, reason: 'future-ack-dt', hoursElapsed: Math.round(hoursElapsed * 100) / 100 };
+  }
+  const remaining = Math.max(0, 24 - hoursElapsed);
+  return {
+    allowed: hoursElapsed <= 24,
+    hoursElapsed: Math.round(hoursElapsed * 100) / 100,
+    hoursRemaining: Math.round(remaining * 100) / 100,
+    reason: hoursElapsed <= 24 ? 'within-24h-window' : 'window-expired-issue-credit-note',
+  };
+}
+
+/**
+ * e-Way Bill cancellation window: within 24 hours of generation time,
+ * provided goods have not been verified in transit.
+ */
+export function checkEwbCancellationWindow(ewbDate, { verifiedInTransit = false, now = new Date() } = {}) {
+  if (verifiedInTransit) {
+    return { allowed: false, reason: 'goods-verified-in-transit', hoursElapsed: null };
+  }
+  const res = checkIrnCancellationWindow(ewbDate, now);
+  return {
+    ...res,
+    reason: res.allowed ? 'within-24h-window' : (res.reason === 'window-expired-issue-credit-note' ? 'ewb-cancel-window-expired' : res.reason),
+  };
+}

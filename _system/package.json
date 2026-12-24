@@ -1,6 +1,6 @@
 {
   "name": "sd-dynamics",
-  "version": "2.5.13",
+  "version": "2.5.15",
   "description": "SD Dynamics — GST billing & service ERP (Work Orders, PO, ledgers, Cost Centers, Sai Durga/Tally PDF). Built on Free GST Billing Software (MIT).",
   "author": "Bharat <saidurga>",
   "license": "MIT",
@@ -91,7 +91,7 @@
     "bundle:tesseract": "node scripts/bundle-tesseract-assets.mjs",
     "release:zip": "npm run build && node scripts/build-release-zip.mjs && node scripts/verify-release.mjs",
     "test": "npm run test:unit && node tests/smoke.mjs",
-    "test:unit": "node scripts/tax-test.mjs && node scripts/discount-modes-test.mjs && node scripts/csv-test.mjs && node scripts/enterprise-features-test.mjs && node scripts/ca-integrity-test.mjs && node scripts/payment-guard-test.mjs && node scripts/itc-setoff-test.mjs",
+    "test:unit": "node scripts/tax-test.mjs && node scripts/discount-modes-test.mjs && node scripts/csv-test.mjs && node scripts/enterprise-features-test.mjs && node scripts/ca-integrity-test.mjs && node scripts/payment-guard-test.mjs && node scripts/itc-setoff-test.mjs && node scripts/p0-p2-test.mjs",
     "test:install": "playwright install firefox",
     "test:update-unix": "node scripts/test-update-unix.mjs",
     "verify:release": "node scripts/verify-release.mjs",

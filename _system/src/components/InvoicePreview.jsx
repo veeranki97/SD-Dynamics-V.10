@@ -145,6 +145,11 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
   const showClientEmail = opt('showClientEmail');
   const showInvoiceNumber = opt('showInvoiceNumber');
   const showInvoiceDate = opt('showInvoiceDate');
+  const isQuoteRevDoc = /quotation|estimate|proforma/i.test(String(invoiceType || ''));
+  const revCodeRaw = details?.revisionCode || options?.revisionCode
+    || (details?.revisionNumber != null ? `R${details.revisionNumber}` : '');
+  const displayDocNumber = (details?.invoiceNumber || '')
+    + (isQuoteRevDoc && revCodeRaw ? ` (${revCodeRaw})` : '');
   const customTitle = options.customTitle || typeConfig.title;
   // v1.10.66 (#62) — Rule 46(p) of the CGST Rules: a tax invoice has to state
   // whether tax is payable on reverse charge. The notice under the totals only
@@ -292,7 +297,7 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
       </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.75rem 2rem', background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
         <div style={{ display: 'flex', gap: '1.5rem', fontSize: '0.78rem' }}>
-          {showInvoiceNumber && <span><strong style={{ color: '#64748b' }}>No.</strong> {details?.invoiceNumber}</span>}
+          {showInvoiceNumber && <span><strong style={{ color: '#64748b' }}>No.</strong> {displayDocNumber}</span>}
           {showInvoiceDate && <span><strong style={{ color: '#64748b' }}>Date</strong> {details?.invoiceDate ? new Date(details.invoiceDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}</span>}
           {(details?.periodStart || details?.periodEnd) && (
             <span><strong style={{ color: '#64748b' }}>Bill Period</strong> {details.periodStart || '—'} to {details.periodEnd || '—'}</span>
@@ -336,7 +341,7 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
         <div style={{ textAlign: 'right' }}>
           <h1 style={{ fontSize: '1.1rem', fontWeight: 700, color: accent, margin: '0 0 0.5rem', letterSpacing: '0.05em' }}>{customTitle}</h1>
           <div style={{ fontSize: '0.78rem', color: '#64748b', lineHeight: 1.8 }}>
-            {showInvoiceNumber && <p style={{ margin: 0 }}>{details?.invoiceNumber}</p>}
+            {showInvoiceNumber && <p style={{ margin: 0 }}>{displayDocNumber}</p>}
             {showInvoiceDate && <p style={{ margin: 0 }}>{details?.invoiceDate ? new Date(details.invoiceDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}</p>}
             {showDueDate && details?.dueDate && <p style={{ margin: 0 }}>Due: {new Date(details.dueDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</p>}
             {showReverseChargeLine && <p style={{ margin: 0 }}>Reverse Charge: {reverseChargeText}</p>}
@@ -366,7 +371,7 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
             <p style={{ fontSize: '0.75rem', color: '#475569', marginBottom: '0.75rem' }}>Against Invoice: <strong style={{ color: '#334155' }}>{details.originalInvoiceRef}</strong></p>
           )}
           <div className="inv-meta">
-            {showInvoiceNumber && <div className="inv-meta-row"><span className="inv-meta-label">No.</span><span className="inv-meta-value">{details?.invoiceNumber}</span></div>}
+            {showInvoiceNumber && <div className="inv-meta-row"><span className="inv-meta-label">No.</span><span className="inv-meta-value">{displayDocNumber}</span></div>}
             {showInvoiceDate && <div className="inv-meta-row"><span className="inv-meta-label">Date</span><span className="inv-meta-value">{details?.invoiceDate ? new Date(details.invoiceDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}</span></div>}
             {showDueDate && details?.dueDate && (
               <div className="inv-meta-row"><span className="inv-meta-label">Due Date</span><span className="inv-meta-value">{new Date(details.dueDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span></div>
@@ -1156,7 +1161,7 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
                     </div>
                   </td>
                   <td style={{ width: '34%', padding: 8, verticalAlign: 'top', fontSize: '10px' }}>
-                    <div><strong>Invoice No:</strong> {details?.invoiceNumber}</div>
+                    <div><strong>Invoice No:</strong> {displayDocNumber}</div>
                     <div><strong>Date:</strong> {details?.invoiceDate}</div>
                     <div><strong>Place of Supply:</strong> {details?.placeOfSupply || client?.state || '—'}</div>
                     {(details?.periodStart || details?.periodEnd) && (
@@ -1202,7 +1207,7 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
                   <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                     <tbody>
                       <tr><td style={{ borderBottom: '1px solid #111', padding: '4px 8px' }}><strong>Date:</strong> {details?.invoiceDate || ''}</td></tr>
-                      <tr><td style={{ borderBottom: '1px solid #111', padding: '4px 8px' }}><strong>{invoiceType?.includes('credit') ? 'No' : 'Invoice No'}:</strong> {details?.invoiceNumber}</td></tr>
+                      <tr><td style={{ borderBottom: '1px solid #111', padding: '4px 8px' }}><strong>{invoiceType?.includes('credit') ? 'No' : 'Invoice No'}:</strong> {displayDocNumber}</td></tr>
                       {(details?.periodStart || details?.periodEnd) && (
                         <tr><td style={{ borderBottom: '1px solid #111', padding: '4px 8px' }}><strong>Bill Period:</strong> {details.periodStart || '—'} to {details.periodEnd || '—'}</td></tr>
                       )}

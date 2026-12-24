@@ -760,6 +760,11 @@ export async function buildVectorInvoicePdf({
     'delivery-challan': 'DELIVERY CHALLAN',
   };
   const docTitle = (invoiceOptions.customTitle || titleMap[invoiceType] || 'TAX INVOICE').toUpperCase();
+  const isQuoteRevDoc = /quotation|estimate|proforma/i.test(String(invoiceType || ''));
+  const revCodeRaw = details?.revisionCode || invoiceOptions?.revisionCode
+    || (details?.revisionNumber != null ? `R${details.revisionNumber}` : '');
+  const displayDocNumber = (details?.invoiceNumber || '')
+    + (isQuoteRevDoc && revCodeRaw ? ` (${revCodeRaw})` : '');
 
   const acct = invoiceOptions.paymentAccountSnapshot
     || (Array.isArray(profile.paymentAccounts)
@@ -1138,7 +1143,7 @@ export async function buildVectorInvoicePdf({
     const leftTopH = sellerLines.length * 3.4 + 4;
 
     const metaRows = [];
-    if (showInvoiceNumber && details.invoiceNumber) metaRows.push([`${typeConfig?.label || 'Invoice'} No`, details.invoiceNumber]);
+    if (showInvoiceNumber && details.invoiceNumber) metaRows.push([`${typeConfig?.label || 'Invoice'} No`, displayDocNumber]);
     if (showInvoiceDate && details.invoiceDate) metaRows.push(['Invoice Date', shortDate(details.invoiceDate)]);
     if (showDueDate && details.dueDate) metaRows.push(['Due Date', shortDate(details.dueDate)]);
     const woNo = details.workOrderNo || details.workOrderNumber || details.buyerOrderNo || details.woNumber || '';
@@ -1474,7 +1479,7 @@ export async function buildVectorInvoicePdf({
     const delivNoteDate = details.deliveryNoteDate ? shortDate(details.deliveryNoteDate) : '';
 
     const topRightRows = [
-      ['Invoice No.', details.invoiceNumber || '', 'Invoice Date', shortDate(details.invoiceDate)],
+      ['Invoice No.', displayDocNumber, 'Invoice Date', shortDate(details.invoiceDate)],
       ['Service Period', servicePeriodText, "Buyer's Order No.", woNo],
       ['Delivery Note', delivNote, 'Delivery Note Date', delivNoteDate],
       ['Due Date', showDueDate && details.dueDate ? shortDate(details.dueDate) : '', 'Reverse Charge', (isIndia && showGST && (invoiceType === 'tax-invoice' || invoiceType === 'credit-note')) ? (invoiceOptions.reverseCharge ? 'Yes' : 'No') : ''],
@@ -1749,7 +1754,7 @@ export async function buildVectorInvoicePdf({
       setStroke(0.24, ruleRgb);
       doc.line(marginX, y + 6.2, marginX + boxW, y + 6.2);
       const barBits = [];
-      if (showInvoiceNumber && details.invoiceNumber) barBits.push(`No: ${details.invoiceNumber}`);
+      if (showInvoiceNumber && details.invoiceNumber) barBits.push(`No: ${displayDocNumber}`);
       if (showInvoiceDate && details.invoiceDate) barBits.push(`Date: ${shortDate(details.invoiceDate)}`);
       if (details.periodStart || details.periodEnd) barBits.push(`Bill Period: ${details.periodStart || '—'} to ${details.periodEnd || '—'}`);
       const wo = details.workOrderNo || details.orderNo || invoiceOptions?.workOrderNo;
@@ -1794,7 +1799,7 @@ export async function buildVectorInvoicePdf({
       if (showBusinessName) cellText(profile.businessName || 'Your Business', marginX + boxW, y + 3.5, { bold: true, size: 11.0, color: accentRgb, align: 'right' });
       y += 7.2;
       if (showBusinessAddress) { cellText([profile.address, [profile.city, profile.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', '), marginX + boxW, y, { size: 7.3, color: MUTED, align: 'right' }); }
-      if (showInvoiceNumber && details.invoiceNumber) cellText(`No: ${details.invoiceNumber}`, marginX, y, { bold: true, size: 7.5, color: INK });
+      if (showInvoiceNumber && details.invoiceNumber) cellText(`No: ${displayDocNumber}`, marginX, y, { bold: true, size: 7.5, color: INK });
       y += 3.5;
       if (showState && profile.state) { cellText(profile.state, marginX + boxW, y, { size: 7.3, color: MUTED, align: 'right' }); }
       if (showInvoiceDate && details.invoiceDate) cellText(`Date: ${shortDate(details.invoiceDate)}`, marginX, y, { bold: true, size: 7.5, color: INK });
@@ -1815,7 +1820,7 @@ export async function buildVectorInvoicePdf({
 
     if (!isModern) {
       const metaBits = [];
-      if (isMinimal && showInvoiceNumber && details.invoiceNumber) metaBits.push(`No: ${details.invoiceNumber}`);
+      if (isMinimal && showInvoiceNumber && details.invoiceNumber) metaBits.push(`No: ${displayDocNumber}`);
       if (isMinimal && showInvoiceDate && details.invoiceDate) metaBits.push(`Date: ${shortDate(details.invoiceDate)}`);
       if (isMinimal && showDueDate && details.dueDate) metaBits.push(`Due: ${shortDate(details.dueDate)}`);
       if (details.periodStart || details.periodEnd) metaBits.push(`Period: ${details.periodStart || '—'} to ${details.periodEnd || '—'}`);
@@ -2119,7 +2124,7 @@ export async function buildVectorInvoicePdf({
     const footAnchorY = pageH - Math.max(10.5, marginBottom + 4);
     setStroke(0.22, ruleRgb);
     doc.line(marginX, footAnchorY - 3.6, marginX + boxW, footAnchorY - 3.6);
-    cellText(`Computer-generated ${typeConfig?.label || 'Document'} · SD Dynamics v2.5.11 · Generated ${genTimestamp}`, marginX, footAnchorY - 0.5, { size: 6.0, color: MUTED, align: 'left' });
+    cellText(`Computer-generated ${typeConfig?.label || 'Document'} · SD Dynamics v2.5.15 · Generated ${genTimestamp}`, marginX, footAnchorY - 0.5, { size: 6.0, color: MUTED, align: 'left' });
     if (ps.pageNumbersEnabled && totalPages > 1) {
       cellText(`Page ${p - startPage + 1} of ${totalPages}`, marginX + boxW, footAnchorY - 0.5, { bold: true, size: 6.4, color: INK, align: 'right' });
     } else {

@@ -9,10 +9,12 @@ export async function apiFetch(url, options = {}) {
   let sessionToken = '';
   let activeProfId = '';
   let activeProfGstin = '';
+  let activeRole = '';
   try {
     sessionToken = sessionStorage.getItem('sd_session_token') || '';
     activeProfId = sessionStorage.getItem('sd_active_profile_id') || '';
     activeProfGstin = sessionStorage.getItem('sd_active_profile_gstin') || '';
+    activeRole = sessionStorage.getItem('sd_local_role') || localStorage.getItem('sd_local_role') || '';
   } catch (_) {}
   const headers = {
     'Content-Type': 'application/json',
@@ -24,6 +26,7 @@ export async function apiFetch(url, options = {}) {
   }
   if (activeProfId) headers['X-Company-Profile-Id'] = activeProfId;
   if (activeProfGstin) headers['X-Company-Gstin'] = activeProfGstin;
+  if (activeRole) headers['X-SD-Role'] = activeRole;
   const res = await fetch(url, {
     credentials: 'same-origin',
     cache: 'no-store',

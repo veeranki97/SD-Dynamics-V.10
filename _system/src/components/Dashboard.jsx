@@ -2575,7 +2575,31 @@ const openPaymentModal = (bill) => {
                           style={{ width: 15, height: 15, accentColor: 'var(--primary)', cursor: 'pointer' }} />
                       </td>
                       {visibleColumns.date && <td className="text-muted">{new Date(bill.invoiceDate).toLocaleDateString('en-IN')}</td>}
-                      {visibleColumns.invoice && <td><span className="invoice-badge">{bill.invoiceNumber}</span></td>}
+                      {visibleColumns.invoice && <td>
+                        <span className="invoice-badge">{bill.invoiceNumber}</span>
+                        {(() => {
+                          const t = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
+                          const rev = bill.revisionCode || bill.data?.revisionCode
+                            || (bill.revisionNumber != null ? `R${bill.revisionNumber}` : '');
+                          if (!/quotation|estimate|proforma/.test(t) || !rev) return null;
+                          const isRevised = rev !== 'R0';
+                          return (
+                            <span
+                              title={`Revision ${rev}${bill.revisedAt ? ' — ' + new Date(bill.revisedAt).toLocaleString('en-IN') : ''}`}
+                              style={{
+                                marginLeft: 5, fontSize: 10, fontWeight: 700,
+                                padding: '1px 6px', borderRadius: 999,
+                                background: isRevised ? '#dbeafe' : '#f1f5f9',
+                                color: isRevised ? '#1d4ed8' : '#64748b',
+                                border: isRevised ? '1px solid #93c5fd' : '1px solid #e2e8f0',
+                                verticalAlign: 'middle',
+                              }}
+                            >
+                              {rev}
+                            </span>
+                          );
+                        })()}
+                      </td>}
                       {visibleColumns.type && <td><span className="type-badge">{(INVOICE_TYPES[bill.invoiceType || 'tax-invoice'])?.label}</span></td>}
                       {visibleColumns.client && <td className="font-medium td-client" title={bill.clientName}>
                         {bill.clientName}
@@ -2768,6 +2792,15 @@ const openPaymentModal = (bill) => {
                   fontSize: 13,
                 }}>
                   <strong>{r.action || 'SAVE'}</strong>
+                  {(r.revisionCode || r.snapshot?.revisionCode) && (
+                    <span style={{
+                      marginLeft: 6, fontSize: 11, fontWeight: 700,
+                      padding: '1px 7px', borderRadius: 999,
+                      background: '#dbeafe', color: '#1d4ed8',
+                    }}>
+                      {r.revisionCode || r.snapshot?.revisionCode}
+                    </span>
+                  )}
                   <span style={{ color: 'var(--text-muted)', marginLeft: 8 }}>
                     {r.timestamp ? new Date(r.timestamp).toLocaleString('en-IN') : ''}
                   </span>

@@ -6,7 +6,7 @@
 ;   3. Compile installer:    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\SD-Dynamics-Setup.iss
 
 #define MyAppName "SD Dynamics"
-#define MyAppVersion "2.5.11"
+#define MyAppVersion "2.5.15"
 #define MyAppPublisher "SD Dynamics"
 #define MyAppLauncher "SD-Dynamics.exe"
 

@@ -122,7 +122,7 @@ export function downloadVoucherPdf({ voucher = {}, profile = {} }) {
 
   doc.setFontSize(7.2);
   doc.setTextColor(100, 116, 139);
-  doc.text('Computer-generated Accounting Voucher · SD Dynamics v2.5.11 · Subject to local jurisdiction', W / 2, 287, { align: 'center' });
+  doc.text('Computer-generated Accounting Voucher · SD Dynamics v2.5.15 · Subject to local jurisdiction', W / 2, 287, { align: 'center' });
 
   const fileSafe = String(voucher.id || voucher.sourceId || 'voucher').replace(/[^a-zA-Z0-9_-]/g, '_');
   doc.save(`Voucher_${fileSafe}.pdf`);

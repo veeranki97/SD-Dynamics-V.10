@@ -66,8 +66,15 @@ export function reconcileDocumentsToJournals(journals, docs = {}) {
     if (e.id) known.add(norm(e.id));
     if (e.expenseNumber) known.add(norm(e.expenseNumber));
   }
+  for (const r of docs.receipts || []) {
+    if (r.id) known.add(norm(r.id));
+    if (r.receiptNo) known.add(norm(r.receiptNo));
+    if (r.receiptNumber) known.add(norm(r.receiptNumber));
+    if (r.againstInvoice) known.add(norm(r.againstInvoice));
+  }
 
   const orphanJournals = active
+    .filter((j) => !j.isReversal && !j.reversesId)
     .filter((j) => ['invoice', 'tax_invoice', 'credit_note', 'debit_note', 'expense', 'payment', 'receipt'].includes(String(j.refType || j.sourceType || '')) && (j.refId || j.sourceId) && !known.has(norm(j.refId)) && !known.has(norm(j.sourceId)))
     .map((j) => ({ id: j.id, refType: j.refType || j.sourceType, refId: j.refId || j.sourceId, narration: j.narration }));
 
