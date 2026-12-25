@@ -3,6 +3,7 @@ import { Calculator, Landmark, FileText, TrendingUp, Upload, Info, Check, X, Che
 import { getAllBills, getAllExpenses, getAllPurchases, getProfile } from '../store';
 import { formatCurrency } from '../utils';
 import { getPrintSettings } from '../utils/printSettings';
+import { parseBankStatementFile } from '../utils/excelImport';
 
 // v1.10.31 — Parse the user's chosen PDF accent (hex like "#1e40af") into
 // a [r, g, b] tuple for jsPDF's setFillColor / setDrawColor. Falls back to
@@ -699,22 +700,86 @@ function NumberInput({ label, hint, value, onChange }) {
 // ============================================================================
 // Bank Statement Import sub-tab
 // ============================================================================
+// Smart Indian narration classifier for Income Tax Bank Statement Import
+function classifyItTxn(description, debit, credit) {
+  const n = String(description || '').toLowerCase();
+  if (credit > 0) {
+    if (/\b(int(?:erest)?\s*(?:pd|paid|cr|credit)|sb\s*int|fd\s*int|dividend)\b/.test(n)) return 'interest';
+    if (/\b(salary|sal\s*cr|payroll)\b/.test(n)) return 'salary';
+    if (/\b(rent)\b/.test(n)) return 'rent_received';
+    if (/\b(neft|rtgs|imps|upi|clg|cheque|chq)\b/.test(n)) return 'business_in';
+    return 'transfer';
+  }
+  if (/\b(gst|cgst|sgst|igst|cbic|gstn|cpin)\b/.test(n)) return 'gst_paid';
+  if (/\b(lic\b|ppf|elss|nps|ssy|life\s*ins|80c)\b/.test(n)) return 'deduction_80C';
+  if (/\b(mediclaim|health\s*ins|star\s*health|niva\s*bupa|hdfc\s*ergo|80d)\b/.test(n)) return 'deduction_80D';
+  if (/\b(mutual\s*fund|zerodha|groww|upstox|sip|fd\s*open|investment|cams|kfintech)\b/.test(n)) return 'investment';
+  if (/\b(swiggy|zomato|amazon|flipkart|myntra|blinkit|zepto|bigbasket|netflix|bookmyshow|hospital|pharmacy|apollo)\b/.test(n)) return 'personal';
+  if (/\b(tds|bank\s*ch|sms\s*ch|fuel|diesel|petrol|hpcl|bpcl|iocl|salary|wages|electric|airtel|jio|bsnl|rent|paint|cement|polymer|hardware|freight|toll|fastag|audit|legal|repair)\b/.test(n)) return 'business_out';
+  if (debit > 0 && /\b(neft|rtgs|imps|upi)\b/.test(n)) return 'business_out';
+  return 'transfer';
+}
+
 function BankImportTab({ bankImport, setBankImport, onCommit }) {
   const [dragActive, setDragActive] = useState(false);
+  const [search, setSearch] = useState('');
+  const [catFilter, setCatFilter] = useState('all');
 
   const handleFile = async (file) => {
     if (!file) return;
     try {
-      const text = await file.text();
-      const parsed = parseBankStatement(text);
-      if (!parsed.transactions.length) {
-        toast('No transactions found. Try uploading a raw CSV from your bank\'s statement download.', 'warning');
+      const ext = String(file.name || '').toLowerCase();
+      let parsed = null;
+      if (ext.endsWith('.xls') || ext.endsWith('.xlsx')) {
+        const rows = await parseBankStatementFile(file);
+        parsed = {
+          bankName: file.name.replace(/\.[^.]+$/, ''),
+          transactions: (rows || []).map(r => ({
+            date: r.date || '',
+            description: r.narration || r.refNo || '',
+            debit: Number(r.debit) || 0,
+            credit: Number(r.credit) || 0,
+            category: classifyItTxn(r.narration || '', Number(r.debit) || 0, Number(r.credit) || 0),
+          })),
+        };
+      } else {
+        const text = await file.text();
+        const csvParsed = parseBankStatement(text);
+        if (csvParsed?.transactions?.length) {
+          parsed = {
+            ...csvParsed,
+            transactions: csvParsed.transactions.map(t => ({
+              ...t,
+              category: (!t.category || t.category === 'transfer')
+                ? classifyItTxn(t.description, Number(t.debit) || 0, Number(t.credit) || 0)
+                : t.category,
+            })),
+          };
+        } else {
+          // Fallback to universal SheetJS parser for unusual CSV headers (Bank of Baroda, etc.)
+          const rows = await parseBankStatementFile(file);
+          parsed = {
+            bankName: file.name.replace(/\.[^.]+$/, ''),
+            transactions: (rows || []).map(r => ({
+              date: r.date || '',
+              description: r.narration || r.refNo || '',
+              debit: Number(r.debit) || 0,
+              credit: Number(r.credit) || 0,
+              category: classifyItTxn(r.narration || '', Number(r.debit) || 0, Number(r.credit) || 0),
+            })),
+          };
+        }
+      }
+      if (!parsed?.transactions?.length) {
+        toast('No transactions found. Upload a raw .xls, .xlsx, or .csv bank statement.', 'warning');
         return;
       }
       setBankImport(parsed);
+      setSearch('');
+      setCatFilter('all');
       toast(`Parsed ${parsed.transactions.length} transactions from ${parsed.bankName}`, 'success');
     } catch (e) {
-      toast('Could not parse this CSV. Supported banks: SBI, HDFC, ICICI, Axis, Kotak, PNB, Yes Bank.', 'error');
+      toast('Could not parse this file. Supports .xls, .xlsx, and .csv from Bank of Baroda, SBI, HDFC, ICICI, Axis, Kotak, PNB, Yes Bank.', 'error');
     }
   };
 
@@ -733,6 +798,24 @@ function BankImportTab({ bankImport, setBankImport, onCommit }) {
     });
     return t;
   }, [bankImport]);
+
+  const summary = useMemo(() => {
+    let totalCredit = 0, totalDebit = 0;
+    for (const r of (bankImport.transactions || [])) {
+      totalCredit += Number(r.credit) || 0;
+      totalDebit += Number(r.debit) || 0;
+    }
+    return { totalCredit, totalDebit, net: totalCredit - totalDebit };
+  }, [bankImport]);
+
+  const visibleTxns = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (bankImport.transactions || []).map((row, idx) => ({ row, idx })).filter(({ row }) => {
+      if (catFilter !== 'all' && row.category !== catFilter) return false;
+      if (q && !`${row.date || ''} ${row.description || ''} ${row.debit || ''} ${row.credit || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [bankImport, search, catFilter]);
 
   if (!bankImport.transactions.length) {
     return (
@@ -756,21 +839,21 @@ function BankImportTab({ bankImport, setBankImport, onCommit }) {
           }}
           onClick={() => document.getElementById('bank-csv-input')?.click()}>
           <Upload size={40} style={{ opacity: 0.5, marginBottom: '0.5rem' }} />
-          <p style={{ margin: 0, fontSize: '1rem', fontWeight: 600 }}>Drop a bank-statement CSV here or click to select</p>
+          <p style={{ margin: 0, fontSize: '1rem', fontWeight: 600 }}>Drop a bank statement (.xls, .xlsx, or .csv) here or click to select</p>
           <p style={{ margin: '0.5rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-            Auto-detects: SBI · HDFC · ICICI · Axis · Kotak · PNB · Yes Bank
+            Auto-detects: Bank of Baroda · SBI · HDFC · ICICI · Axis · Kotak · PNB · Yes Bank
           </p>
-          <input id="bank-csv-input" type="file" accept=".csv,text/csv" style={{ display: 'none' }}
+          <input id="bank-csv-input" type="file" accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style={{ display: 'none' }}
             onChange={e => handleFile(e.target.files?.[0])} />
         </div>
 
         <div style={{ marginTop: '1.5rem' }}>
-          <h4 style={{ fontSize: '0.9rem', marginBottom: '0.5rem' }}>How to get the CSV</h4>
+          <h4 style={{ fontSize: '0.9rem', marginBottom: '0.5rem' }}>How to get your bank statement</h4>
           <ul style={{ fontSize: '0.82rem', color: 'var(--text-muted)', lineHeight: 1.7, margin: 0, paddingLeft: '1.2rem' }}>
-            <li><strong>Net-banking</strong> → Accounts → Statements → Download as CSV / Excel (save as CSV)</li>
-            <li><strong>Mobile app</strong> → Account statement → Share → Export CSV</li>
-            <li>Choose a date range covering the current FY (1 Apr {parseInt(CURRENT_FY.split('-')[0], 10)} onwards)</li>
-            <li>Your data is parsed in-browser — nothing is uploaded to a server</li>
+            <li><strong>Net-banking</strong> → Accounts → Statements → Download directly as <strong>.xls / .xlsx / .csv</strong> (no conversion needed!)</li>
+            <li><strong>Mobile app</strong> → Account statement → Share → Export CSV / Excel</li>
+            <li>Smart auto-categorizes GST, TDS, Bank Charges, Salary, Fuel, Interest, 80C/80D, Personal &amp; Business flows</li>
+            <li>For invoice/bill/ledger reconciliation, use <strong>Financial Books → Cash &amp; Bank → Bank Feed</strong></li>
           </ul>
         </div>
       </div>
@@ -779,11 +862,11 @@ function BankImportTab({ bankImport, setBankImport, onCommit }) {
 
   return (
     <>
-      <div className="glass-panel p-4" style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div className="glass-panel p-4" style={{ marginBottom: '0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
         <div>
           <h3 className="section-title" style={{ margin: 0 }}>{bankImport.bankName} — {bankImport.transactions.length} transactions</h3>
           <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-            Review each row's category. Auto-categorised — override any you disagree with.
+            Auto-categorised with Indian bank rules. Review or override any row before pushing to Calculator.
           </p>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem' }}>
@@ -796,18 +879,53 @@ function BankImportTab({ bankImport, setBankImport, onCommit }) {
         </div>
       </div>
 
-      {/* Category totals strip */}
-      <div className="glass-panel p-3" style={{ marginBottom: '1rem', display: 'flex', gap: '1rem', flexWrap: 'wrap', fontSize: '0.82rem' }}>
-        {Object.entries(totals).sort((a, b) => b[1] - a[1]).map(([cat, amt]) => (
-          <span key={cat} style={{ background: CATEGORY_COLORS[cat] || '#e2e8f0', padding: '0.25rem 0.6rem', borderRadius: 4 }}>
-            <strong>{CATEGORY_LABELS[cat] || cat}:</strong> {formatCurrency(amt)}
-          </span>
-        ))}
+      {/* KPI Summary Strip */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.75rem', marginBottom: '0.85rem' }}>
+        <div className="glass-panel p-3"><div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Total Credits</div><div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#059669' }}>{formatCurrency(summary.totalCredit)}</div></div>
+        <div className="glass-panel p-3"><div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Total Debits</div><div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#dc2626' }}>{formatCurrency(summary.totalDebit)}</div></div>
+        <div className="glass-panel p-3"><div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Net Cash Flow</div><div style={{ fontSize: '1.15rem', fontWeight: 800, color: summary.net >= 0 ? '#1d4ed8' : '#dc2626' }}>{formatCurrency(summary.net)}</div></div>
+        <div className="glass-panel p-3"><div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Showing Rows</div><div style={{ fontSize: '1.15rem', fontWeight: 800 }}>{visibleTxns.length} / {bankImport.transactions.length}</div></div>
       </div>
 
-      {/* Transactions grid */}
+      {/* Category totals pills (click to filter) + Search */}
+      <div className="glass-panel p-3" style={{ marginBottom: '0.85rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.8rem' }}>
+        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+          <button type="button" onClick={() => setCatFilter('all')} className={`btn btn-sm ${catFilter === 'all' ? 'btn-primary' : 'btn-secondary'}`} style={{ fontSize: 11.5, padding: '2px 8px' }}>All</button>
+          {Object.entries(totals).sort((a, b) => b[1] - a[1]).map(([cat, amt]) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setCatFilter(catFilter === cat ? 'all' : cat)}
+              style={{
+                background: CATEGORY_COLORS[cat] || '#e2e8f0',
+                border: catFilter === cat ? '2px solid #1d4ed8' : '1px solid transparent',
+                padding: '0.2rem 0.55rem', borderRadius: 6, cursor: 'pointer', fontSize: 11.5,
+              }}
+            >
+              <strong>{CATEGORY_LABELS[cat] || cat}:</strong> {formatCurrency(amt)}
+            </button>
+          ))}
+        </div>
+        <input
+          type="search"
+          className="form-input"
+          placeholder="Search description or amount…"
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          style={{ maxWidth: 230, height: 30, fontSize: 12, padding: '3px 9px' }}
+        />
+      </div>
+
+      {/* Transactions grid (fixed layout prevents overlap) */}
       <div className="glass-panel" style={{ overflow: 'auto', maxHeight: '60vh' }}>
-        <table className="data-table" style={{ minWidth: '900px' }}>
+        <table className="data-table" style={{ width: '100%', minWidth: 860, tableLayout: 'fixed' }}>
+          <colgroup>
+            <col style={{ width: 96 }} />
+            <col style={{ width: '44%' }} />
+            <col style={{ width: 116 }} />
+            <col style={{ width: 116 }} />
+            <col style={{ width: 185 }} />
+          </colgroup>
           <thead>
             <tr>
               <th>Date</th>
@@ -818,19 +936,19 @@ function BankImportTab({ bankImport, setBankImport, onCommit }) {
             </tr>
           </thead>
           <tbody>
-            {bankImport.transactions.map((row, idx) => (
+            {visibleTxns.map(({ row, idx }) => (
               <tr key={idx}>
-                <td className="text-muted" style={{ fontSize: '0.78rem' }}>{row.date}</td>
-                <td style={{ maxWidth: '350px', fontSize: '0.78rem' }} title={row.description}>{row.description}</td>
-                <td style={{ textAlign: 'right', color: '#dc2626', fontFamily: 'monospace', fontSize: '0.78rem' }}>
+                <td className="text-muted" style={{ fontSize: '0.78rem', whiteSpace: 'nowrap' }}>{row.date}</td>
+                <td style={{ fontSize: '0.78rem', overflowWrap: 'anywhere', wordBreak: 'break-word', overflow: 'hidden' }} title={row.description}>{row.description}</td>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap', color: '#dc2626', fontFamily: 'monospace', fontSize: '0.78rem' }}>
                   {row.debit ? formatCurrency(row.debit) : '-'}
                 </td>
-                <td style={{ textAlign: 'right', color: '#059669', fontFamily: 'monospace', fontSize: '0.78rem' }}>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap', color: '#059669', fontFamily: 'monospace', fontSize: '0.78rem' }}>
                   {row.credit ? formatCurrency(row.credit) : '-'}
                 </td>
                 <td>
                   <select value={row.category} onChange={e => changeCategory(idx, e.target.value)}
-                    className="form-input" style={{ padding: '0.2rem 0.4rem', fontSize: '0.75rem', width: 'auto' }}>
+                    className="form-input" style={{ padding: '0.2rem 0.4rem', fontSize: '0.75rem', width: '100%' }}>
                     {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
                       <option key={k} value={k}>{v}</option>
                     ))}

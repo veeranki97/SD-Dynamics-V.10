@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
-import { FileText, ArrowLeft, Plus, Trash2, Download, UserPlus, Pencil, Settings, ChevronUp, ChevronDown, MessageCircle, Check, Loader, Truck, Printer, Eye, EyeOff, Copy, ArrowDown, Layers, Link2 } from 'lucide-react';
+import { FileText, ArrowLeft, Plus, Trash2, Download, UserPlus, Pencil, Settings, SlidersHorizontal, Package, Clock, Lightbulb, Share2, Search, ChevronUp, ChevronDown, MessageCircle, Check, Loader, Truck, Printer, Eye, EyeOff, Copy, ArrowDown, Layers, Link2 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
 import { saveBill, getNextInvoiceNumber, getTermsTemplates, getAllClients, saveClient, getProfile, getAllProducts, saveProduct, getInvoiceDisplayOptions, saveInvoiceDisplayOptions, getAllProfiles, getRegionMode, saveRecurring, getAllBills, getAllWorkOrders, saveJournal, getAllCostCenters, getEnabledModules } from '../store';
@@ -24,6 +24,8 @@ import { getClientCredit, planCreditApplication } from '../utils/clientCredit';
 import ClientModal from './ClientModal';
 import { toast } from './Toast';
 import CustomiseInvoiceModal from './CustomiseInvoiceModal';
+import ShareDocumentModal from './ShareDocumentModal';
+import { sendMailSmart } from '../utils/openMail';
 import DocumentActivityTimeline from './DocumentActivityTimeline';
 import DocumentFlowRibbon from './DocumentFlowRibbon';
 import { findLastClientItemRate } from '../utils/clientHistory';
@@ -938,7 +940,7 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
       return seed;
     } catch { return draft?.invoiceOptions || { ...DEFAULT_OPTIONS }; }
   });
-  const [showOptions, setShowOptions] = useState(false);
+  // Single unified Customise modal replaces the old inline showOptions panel.
   // v1.10.36 — Portal-based print preview modal state. Only opens for
   // thermal receipts; A4 users hit Print → OS dialog directly since the
   // OS dialog already shows a preview. See directPrint + executePrint.
@@ -1016,6 +1018,8 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
   });
   const [showChecklist, setShowChecklist] = useState(false);
   const [showCustomise, setShowCustomise] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [clientDropOpen, setClientDropOpen] = useState(false);
   const [pendingSaveKind, setPendingSaveKind] = useState(null); // 'save' | 'pdf' | 'print'
 
 
@@ -2605,8 +2609,16 @@ const validateForSave = useCallback(() => {
             excludeSourceDocNumber: editingBill?._sourceDocNumber || editingBill?._sourceProformaNumber || null,
           });
           if (!check.ok) {
-            toast(check.reason, 'error');
-            return;
+            const proceedOverride = await confirmAction({
+              title: 'Work Order value exceeded',
+              message: `${check.reason}\n\nStandard ERP practice is to amend the Work Order first (Variation Order). Do you still want to override and save this invoice? (Override will be logged in the audit trail.)`,
+              confirmLabel: 'Override & Save',
+              cancelLabel: 'Cancel & Edit',
+              tone: 'warning',
+            });
+            if (!proceedOverride) return false;
+            bill.woBudgetOverride = true;
+            bill.woBudgetOverrideReason = check.reason;
           }
         }
       } catch (woErr) {
@@ -3981,98 +3993,123 @@ const printInvoiceViaIframe = async () => {
     // Save & Download always writes a real file named {invoiceNumber}.pdf (not only print dialog).
     // Print button still uses printInvoiceViaIframe / executePrint for vector print.
     if (!printRef.current) return;
-    // v1.10.58 (#47) — same gate as Save: printing persists the bill and
-    // reserves an invoice number, so a blank one must not get through here
-    // either.
     const problem = validateForSave();
     if (problem) { toast(problem, 'warning'); return; }
     try {
       setSaving(true);
-      // v1.10.26 — force preview on-screen so html2canvas can snapshot it.
-      // Wrapped around buildPDF only (the rest of the flow can happen with
-      // preview back to collapsed state).
-      const pdf = await withPreviewOnScreen(() => buildPDF());
-      const fileName = `${String(details.invoiceNumber || typeConfig.prefix || 'invoice').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`;
-      pdf.save(fileName);
+      // Step 1: Build PDF in memory FIRST (verify rendering succeeds before reserving/saving)
+      let pdf;
+      try {
+        pdf = await withPreviewOnScreen(() => buildPDF());
+      } catch (buildErr) {
+        console.error('[generatePDF] buildPDF failed:', buildErr);
+        toast(buildErr?.message || 'Failed to generate PDF — open Preview first, then try again. If it still fails, switch Template to Classic in Print Settings.', 'error');
+        return;
+      }
 
-      // v1.9.0 — bump print history + save. Both the local bill record and
-      // the server copy get updated so the reprint indicator + history
-      // views stay accurate. printedCount defaults to 0 and increments
-      // once per PDF generated.
+      // Step 2: Persist invoice to DB BEFORE triggering download (prevents downloading an unsaved/blocked bill!)
       const prevPrinted = Number(editingBill?.printedCount) || 0;
       const printedPatch = {
         printedCount: prevPrinted + 1,
         lastPrintedAt: new Date().toISOString(),
       };
-      await saveInvoiceToDB(false, printedPatch);
+      const saveResult = await saveInvoiceToDB(false, printedPatch);
+      if (saveResult === false) return; // Validation / WO block cancelled save — do not download orphan PDF
       clearDraft();
 
-      const pdfBlob = pdf.output('blob');
+      // Step 3: Trigger real file download
+      const fileName = `${String(details.invoiceNumber || typeConfig.prefix || 'invoice').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`;
+      pdf.save(fileName);
 
-      // Save to local "Saved Invoices" folder (Client Name / Month / file.pdf)
-      const invoiceDate = details.invoiceDate ? new Date(details.invoiceDate) : new Date();
-      const monthName = invoiceDate.toLocaleString('en-IN', { month: 'long', year: 'numeric' });
+      // Step 4: Non-fatal post-download archival (never shows misleading "Failed to generate PDF"!)
+      let pdfBlob = null;
+      try { pdfBlob = pdf.output('blob'); } catch (blobErr) { console.warn('[generatePDF] blob output:', blobErr); }
       const clientName = client?.name || 'General';
-      const params = new URLSearchParams({ name: fileName, client: clientName, month: monthName });
-      fetch(`/api/save-pdf?${params}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: pdfBlob }).catch(() => {});
+      if (pdfBlob) {
+        const invoiceDate = details.invoiceDate ? new Date(details.invoiceDate) : new Date();
+        const monthName = invoiceDate.toLocaleString('en-IN', { month: 'long', year: 'numeric' });
+        const params = new URLSearchParams({ name: fileName, client: clientName, month: monthName });
+        fetch(`/api/save-pdf?${params}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: pdfBlob }).catch(() => {});
+        try { uploadToGoogleDrive(pdfBlob, fileName); } catch (gdErr) { console.warn('[generatePDF] gdrive:', gdErr); }
+      }
 
       toast(`Invoice downloaded & saved to Saved Invoices/${clientName}/`, 'success');
-      uploadToGoogleDrive(pdfBlob, fileName);
 
       // Only auto-open the print dialog on Save & Download for thermal receipts
-      // (A4/A5 users already clicked "Save & Download" for the PDF file; opening
-      // printViaIframe here caused Edge to pop up a second "Save As (1).pdf" dialog!)
       const ps = getPrintSettings();
-      if (isThermalPaper() && (ps.autoPrintOnSave || invoiceOptions.clientAutoPrint)) {
+      if (pdfBlob && isThermalPaper() && (ps.autoPrintOnSave || invoiceOptions.clientAutoPrint)) {
         try { printViaIframe(pdfBlob); }
         catch { /* non-fatal — user already has the PDF downloaded */ }
       }
     } catch (err) {
-      console.error(err);
-      toast('Failed to generate PDF — open Preview first, then try again. If it still fails, switch Template to Classic in Print Settings.', 'error');
+      console.error('[generatePDF] unexpected error:', err);
+      toast(err?.message || 'Could not complete Save & Download', 'error');
     } finally {
       setSaving(false);
     }
   };
 
-  const shareWhatsApp = async () => {
-    const cur = invoiceOptions.currency || 'INR';
-    const total = formatCurrency(Number(totals.total) || 0, cur);
-    const subtotal = formatCurrency(Number(totals.subtotal) || 0, cur);
-    const dateStr = details.invoiceDate ? new Date(details.invoiceDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
-    const businessName = profile?.businessName || '';
-    const lines = [
-      `*Invoice: ${details.invoiceNumber}*`,
-      `Date: ${dateStr}`,
-      `Client: ${client?.name || ''}`,
-      `Subtotal: ${subtotal}`,
-      `*Total: ${total}*`,
-    ];
-    if (businessName) lines.push('', `— ${businessName}`);
+  const shareWhatsApp = () => {
+    setShowShareModal(true);
+  };
+
+  const buildCurrentPdfDoc = async () => {
+    const ps = getPrintSettings();
+    return buildVectorInvoicePdf({
+      profile,
+      client,
+      details,
+      items,
+      totals,
+      invoiceType,
+      customTerms,
+      customNotes,
+      extraSections,
+      invoiceOptions: { pdfStyle: ps.pdfTemplate || 'classic', accentColor: ps.accentColor, ...invoiceOptions },
+      printSettings: ps,
+    });
+  };
+
+  const sendShareWhatsApp = async ({ phone, message, attachPdf }) => {
     await sharePdfOnWhatsApp({
-      phone: client?.phone || '',
-      message: lines.join('\n'),
-      title: `Invoice ${details.invoiceNumber}`,
+      phone,
+      message,
+      title: `${typeConfig?.label || 'Invoice'} ${details.invoiceNumber}`,
       filename: `${details.invoiceNumber || 'Invoice'}.pdf`,
-      getPdfBlob: async () => {
-        const ps = getPrintSettings();
-        const doc = await buildVectorInvoicePdf({
-          profile,
-          client,
-          details,
-          items,
-          totals,
-          invoiceType,
-          customTerms,
-          customNotes,
-          extraSections,
-          invoiceOptions: { pdfStyle: ps.pdfTemplate || 'classic', accentColor: ps.accentColor, ...invoiceOptions },
-          printSettings: ps,
-        });
-        return doc.output('blob');
-      },
+      getPdfBlob: attachPdf ? async () => (await buildCurrentPdfDoc()).output('blob') : undefined,
       toast,
     });
+  };
+
+  const sendShareEmail = async ({ to, subject, body, attachPdf }) => {
+    let attachments = [];
+    if (attachPdf) {
+      try {
+        const doc = await buildCurrentPdfDoc();
+        const bytes = new Uint8Array(doc.output('arraybuffer'));
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        }
+        const b64 = btoa(binary);
+        const fname = String(details.invoiceNumber || 'Invoice').replace(/[\/\\?%*:|"<>]+/g, '-') + '.pdf';
+        if (b64.length > 200) attachments = [{ filename: fname, content: b64, contentType: 'application/pdf' }];
+      } catch (e) {
+        console.warn('[share email] PDF build failed:', e);
+        toast('PDF build failed — sending text only', 'warning');
+      }
+    }
+    const result = await sendMailSmart({
+      to, subject, body, attachments, allowGmailFallback: true,
+      useInvoiceTemplate: true, businessName: profile?.businessName || 'SD Dynamics',
+    });
+    if ((result.method === 'smtp' || result.via === 'smtp') && result.ok) {
+      toast(`Email sent to ${to}${attachments.length ? ' with PDF' : ''}`, 'success');
+    } else if (result.popupBlocked) {
+      toast('Gmail popup blocked — allow pop-ups or configure SMTP in Settings → Mail.', 'warning', 7000);
+    } else {
+      toast(result.smtpError ? `${result.smtpError} — opened Gmail compose.` : 'Opened Gmail compose.', 'info', 6000);
+    }
   };
 
   const exportEWayBill = () => {
@@ -4311,11 +4348,13 @@ const printInvoiceViaIframe = async () => {
             <Printer size={18} /> Print
           </button>
           <button className="btn btn-secondary" onClick={() => setShowCustomise(true)} disabled={saving}
-            title="Customise invoice layout, fields & tax options with live preview">
-            <Settings size={16} /> Customise
+            title="Customise invoice layout, style, paper, taxes, payment account & fields">
+            <SlidersHorizontal size={16} /> Customise
           </button>
-          <button className="btn btn-secondary" onClick={shareWhatsApp} disabled={saving} style={{ background: '#25d366', color: '#fff', borderColor: '#25d366' }}>
-            <MessageCircle size={18} /> WhatsApp
+          <button className="btn btn-secondary" onClick={shareWhatsApp} disabled={saving}
+            title="Share via WhatsApp or Email with live preview & templates"
+            style={{ background: '#16a34a', color: '#fff', borderColor: '#16a34a' }}>
+            <Share2 size={16} /> Share
           </button>
           {(invoiceType === 'tax-invoice' || invoiceType === 'delivery-challan') && isModuleEnabled('ewayBill', getEnabledModules()) && (
             <button className="btn btn-secondary" onClick={exportEWayBill} title="Download E-Way Bill JSON for NIC portal upload">
@@ -4440,9 +4479,10 @@ const printInvoiceViaIframe = async () => {
           <div className="glass-panel ig-panel">
             <div className="flex justify-between items-center">
               <h3 className="section-title" style={{ margin: 0 }}>Document Type · Template</h3>
-              <button type="button" className="btn btn-secondary" style={{ padding: '0.4rem 0.75rem', fontSize: '0.8rem' }}
-                onClick={() => setShowOptions(!showOptions)}>
-                <Settings size={15} /> {showOptions ? 'Hide Options' : 'Customize'}
+              <button type="button" className="btn btn-secondary btn-sm" style={{ padding: '0.32rem 0.65rem', fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                onClick={() => setShowCustomise(true)}
+                title="Open the unified Customise Invoice panel (with live preview)">
+                <SlidersHorizontal size={13} /> Layout &amp; Tax Options
               </button>
             </div>
             <div className="type-selector" style={{ marginTop: '0.75rem' }}>
@@ -4459,501 +4499,26 @@ const printInvoiceViaIframe = async () => {
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.5rem', flexWrap: 'wrap' }}>
               <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginRight: '0.25rem' }}>This invoice is for:</span>
               {[
-                { id: 'goods',    label: '📦 Goods',    desc: 'Physical products — defaults to Nos / Kg / Pcs units' },
-                { id: 'services', label: '⏱ Services', desc: 'Time / work-based — defaults to Hrs and surfaces Session / Visit / Month units' },
-                { id: 'mixed',    label: '🔀 Mixed',   desc: 'Both — full unit list available, no filtering' },
-              ].map(opt => (
-                <button key={opt.id} type="button"
-                  className={`type-chip ${(invoiceOptions.invoiceMode || 'goods') === opt.id ? 'type-chip-active' : ''}`}
-                  onClick={() => setInvoiceOptions(prev => ({ ...prev, invoiceMode: opt.id }))}
-                  title={opt.desc}
-                  style={{ fontSize: '0.78rem', padding: '0.3rem 0.6rem' }}>
-                  {opt.label}
+                { id: 'goods',    label: 'Goods',    Icon: Package, desc: 'Physical products — defaults to Nos / Kg / Pcs units' },
+                { id: 'services', label: 'Services', Icon: Clock,   desc: 'Time / work-based — defaults to Hrs and surfaces Session / Visit / Month units' },
+                { id: 'mixed',    label: 'Mixed',    Icon: Layers,  desc: 'Both — full unit list available, no filtering' },
+              ].map(({ id, label, Icon, desc }) => (
+                <button key={id} type="button"
+                  className={`type-chip ${(invoiceOptions.invoiceMode || 'goods') === id ? 'type-chip-active' : ''}`}
+                  onClick={() => setInvoiceOptions(prev => ({ ...prev, invoiceMode: id }))}
+                  title={desc}
+                  style={{ fontSize: '0.78rem', padding: '0.3rem 0.65rem', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Icon size={13} /> {label}
                 </button>
               ))}
               {invoiceOptions.invoiceMode === 'services' && (
-                <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginLeft: 'auto' }}>
-                  💡 Use a <strong>SAC code</strong> (services accounting code) in the HSN field
+                <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Lightbulb size={12} style={{ color: '#d97706' }} /> Use a <strong>SAC code</strong> in the HSN field
                 </span>
               )}
             </div>
 
-            {/* Customization Options */}
-            {showOptions && (
-              <div className="invoice-options">
-                <div className="form-group" style={{ marginBottom: '0.75rem' }}>
-                  <label className="form-label">Invoice Title</label>
-                  <input type="text" className="form-input" value={invoiceOptions.customTitle}
-                    onChange={(e) => setInvoiceOptions(prev => ({ ...prev, customTitle: e.target.value }))}
-                    placeholder={typeConfig?.title || 'TAX INVOICE'} />
-                </div>
-                <div className="form-group" style={{ marginBottom: '0.75rem' }}>
-                  <label className="form-label">Currency</label>
-                  <select className="form-input" value={invoiceOptions.currency}
-                    onChange={(e) => setInvoiceOptions(prev => ({ ...prev, currency: e.target.value }))}>
-                    {/* Deduped currencies pulled from the region-filtered country list. */}
-                    {Array.from(new Map(getCountriesForRegion(getRegionMode()).map(c => [c.currency, c])).values()).map(c => (
-                      <option key={c.currency} value={c.currency}>{c.currency} ({c.currencySymbol === c.currency ? c.name : c.currencySymbol})</option>
-                    ))}
-                  </select>
-                </div>
-                {invoiceOptions.currency !== 'INR' && (
-                  <div className="form-group" style={{ marginBottom: '0.75rem' }}>
-                    <label className="form-label">Exchange Rate (optional, snapshot)</label>
-                    <input type="number" step="any" min="0" className="form-input"
-                      value={invoiceOptions.exchangeRate}
-                      onChange={(e) => setInvoiceOptions(prev => ({ ...prev, exchangeRate: e.target.value }))}
-                      placeholder={`1 ${invoiceOptions.currency} = ? INR`} />
-                    <small style={{ color: '#94a3b8', fontSize: '0.7rem' }}>Stored on this invoice — historical reports stay accurate even if rates change.</small>
-                  </div>
-                )}
-
-                {/* Inline recurring — turn any invoice into a recurring template
-                    without leaving the form. On save, this writes both the
-                    invoice AND a recurring template the server auto-fires on
-                    schedule. Edit/cancel the template later via the Recurring
-                    Invoices view in the sidebar. */}
-                {(() => {
-                  const rec = invoiceOptions.recurring;
-                  const isOn = !!rec?.enabled;
-                  const toggle = () => {
-                    if (isOn) {
-                      setInvoiceOptions(prev => ({ ...prev, recurring: { ...prev.recurring, enabled: false } }));
-                    } else {
-                      const next = new Date(details.invoiceDate || new Date().toISOString());
-                      next.setMonth(next.getMonth() + 1);
-                      setInvoiceOptions(prev => ({
-                        ...prev,
-                        recurring: {
-                          enabled: true,
-                          frequency: 'monthly',
-                          interval: 1,
-                          nextDate: next.toISOString().split('T')[0],
-                          endMode: 'never',
-                          endDate: '',
-                          maxOccurrences: '',
-                        },
-                      }));
-                    }
-                  };
-                  const set = (key, val) => setInvoiceOptions(prev => ({
-                    ...prev, recurring: { ...prev.recurring, [key]: val },
-                  }));
-                  return (
-                    <div className={`form-group${isOn ? ' notice notice-info' : ''}`} style={{ marginBottom: '0.75rem', padding: '0.6rem', borderRadius: '6px', display: 'block' }}>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', cursor: 'pointer' }}>
-                        <input type="checkbox" checked={isOn} onChange={toggle}
-                          style={{ width: 16, height: 16, accentColor: 'var(--primary)' }} />
-                        <strong>🔁 Make this a recurring invoice</strong>
-                        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                          (auto-generate a new invoice on schedule, same items, new number)
-                        </span>
-                      </label>
-                      {isOn && (
-                        <div style={{ marginTop: '0.6rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-                          <div className="form-group" style={{ margin: 0 }}>
-                            <label className="form-label">Frequency</label>
-                            <select className="form-input" value={rec.frequency}
-                              onChange={e => set('frequency', e.target.value)}>
-                              <option value="weekly">Weekly</option>
-                              <option value="monthly">Monthly</option>
-                              <option value="quarterly">Quarterly</option>
-                              <option value="yearly">Yearly</option>
-                            </select>
-                          </div>
-                          <div className="form-group" style={{ margin: 0 }}>
-                            <label className="form-label">Every N (interval)</label>
-                            <input type="number" min="1" max="12" className="form-input"
-                              value={rec.interval || 1}
-                              onChange={e => set('interval', parseInt(e.target.value) || 1)} />
-                          </div>
-                          <div className="form-group" style={{ margin: 0 }}>
-                            <label className="form-label">Next invoice date</label>
-                            <input type="date" className="form-input" value={rec.nextDate || ''}
-                              onChange={e => set('nextDate', e.target.value)} />
-                          </div>
-                          <div className="form-group" style={{ margin: 0 }}>
-                            <label className="form-label">End condition</label>
-                            <select className="form-input" value={rec.endMode || 'never'}
-                              onChange={e => set('endMode', e.target.value)}>
-                              <option value="never">Never (until I stop it)</option>
-                              <option value="onDate">On a specific date</option>
-                              <option value="afterN">After N invoices</option>
-                            </select>
-                          </div>
-                          {rec.endMode === 'onDate' && (
-                            <div className="form-group" style={{ margin: 0, gridColumn: 'span 2' }}>
-                              <label className="form-label">Stop generating after this date</label>
-                              <input type="date" className="form-input" value={rec.endDate || ''}
-                                onChange={e => set('endDate', e.target.value)} />
-                            </div>
-                          )}
-                          {rec.endMode === 'afterN' && (
-                            <div className="form-group" style={{ margin: 0, gridColumn: 'span 2' }}>
-                              <label className="form-label">Stop after this many invoices have been generated</label>
-                              <input type="number" min="1" className="form-input"
-                                value={rec.maxOccurrences || ''}
-                                onChange={e => set('maxOccurrences', parseInt(e.target.value) || '')}
-                                placeholder="e.g. 12 for a 1-year monthly contract" />
-                            </div>
-                          )}
-                          <div style={{ gridColumn: 'span 2', fontSize: '0.7rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
-                            Auto-generation fires every time you open the app (or daily if it stays running).
-                            Future invoices get fresh sequential numbers, today's date as their invoice date,
-                            and the same client + items + amounts as this one. Edit or pause the template any
-                            time via <strong>Recurring</strong> in the sidebar.
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {/* TCS — collected by seller, ADDS to total (Section 206C, Income Tax Act) */}
-                {(profile?.country || 'India') === 'India' && (
-                  <div className={`form-group${invoiceOptions.showTCS ? ' notice notice-warn' : ''}`} style={{ marginBottom: '0.75rem', padding: '0.6rem', borderRadius: '6px', display: 'block' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', cursor: 'pointer' }}>
-                      <input type="checkbox" checked={!!invoiceOptions.showTCS}
-                        onChange={() => setInvoiceOptions(prev => ({ ...prev, showTCS: !prev.showTCS }))}
-                        style={{ width: 16, height: 16, accentColor: 'var(--primary)' }} />
-                      <strong>TCS — Tax Collected at Source</strong>
-                      <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>(Adds to invoice total)</span>
-                    </label>
-                    {invoiceOptions.showTCS && (
-                      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '0.5rem', marginTop: '0.5rem' }}>
-                        <select className="form-input" value={invoiceOptions.tcsSection || '206C(1H)'}
-                          onChange={(e) => {
-                            const code = e.target.value;
-                            const section = TCS_SECTIONS.find(s => s.code === code);
-                            setInvoiceOptions(prev => ({ ...prev, tcsSection: code, tcsRate: code === 'custom' ? prev.tcsRate : section?.rate ?? prev.tcsRate }));
-                          }}>
-                          {TCS_SECTIONS.map(s => <option key={s.code} value={s.code}>{s.label}</option>)}
-                        </select>
-                        <input type="number" step="any" min="0" max="100" className="form-input"
-                          value={invoiceOptions.tcsRate}
-                          onChange={(e) => setInvoiceOptions(prev => ({ ...prev, tcsRate: e.target.value }))}
-                          placeholder="Rate %" />
                       </div>
-                    )}
-                  </div>
-                )}
-
-                {/* TDS — deducted by buyer from payment, INFORMATIONAL on invoice */}
-                {(profile?.country || 'India') === 'India' && (
-                  <div className={`form-group${invoiceOptions.showTDS ? ' notice notice-info' : ''}`} style={{ marginBottom: '0.75rem', padding: '0.6rem', borderRadius: '6px', display: 'block' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', cursor: 'pointer' }}>
-                      <input type="checkbox" checked={!!invoiceOptions.showTDS}
-                        onChange={() => setInvoiceOptions(prev => ({ ...prev, showTDS: !prev.showTDS }))}
-                        style={{ width: 16, height: 16, accentColor: 'var(--primary)' }} />
-                      <strong>TDS — Tax Deducted at Source</strong>
-                      <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>(Buyer deducts; informational)</span>
-                    </label>
-                    {invoiceOptions.showTDS && (
-                      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '0.5rem', marginTop: '0.5rem' }}>
-                        <select className="form-input" value={invoiceOptions.tdsSection || '194Q'}
-                          onChange={(e) => {
-                            const code = e.target.value;
-                            const section = TDS_SECTIONS.find(s => s.code === code);
-                            setInvoiceOptions(prev => ({ ...prev, tdsSection: code, tdsRate: code === 'custom' ? prev.tdsRate : section?.rate ?? prev.tdsRate }));
-                          }}>
-                          {TDS_SECTIONS.map(s => <option key={s.code} value={s.code}>{s.label}</option>)}
-                        </select>
-                        <input type="number" step="any" min="0" max="100" className="form-input"
-                          value={invoiceOptions.tdsRate}
-                          onChange={(e) => setInvoiceOptions(prev => ({ ...prev, tdsRate: e.target.value }))}
-                          placeholder="Rate %" />
-                      </div>
-                    )}
-                  </div>
-                )}
-                {/* Payment account picker — lists the active business profile's active
-                    accounts. Hidden when the profile has 0 accounts (preserves v1.4.3
-                    "no bank block" behaviour). Stored as invoiceOptions.selectedAccountId
-                    so re-opening the invoice produces the same PDF. */}
-                {(() => {
-                  const accounts = getActiveAccounts(profile);
-                  if (accounts.length === 0) return null;
-                  const resolved = getAccountById(profile, invoiceOptions.selectedAccountId);
-                  return (
-                    <div className="form-group" style={{ marginBottom: '0.75rem' }}>
-                      <label className="form-label">Payment account on this invoice</label>
-                      <select className="form-input" value={resolved?.id || ''}
-                        onChange={(e) => {
-                          // v1.10.21 — reported: "working but on select it is not
-                          // changing have to save and reopen it". Cause: the
-                          // preview reads options.paymentAccountSnapshot first
-                          // (bank frozen at the last save). Picking a new
-                          // account from the dropdown only updated
-                          // selectedAccountId, so the preview kept showing the
-                          // old snapshot until save+reopen re-snapshotted. Fix:
-                          // resnap immediately from the LIVE profile when the
-                          // user picks a different account so the preview
-                          // reflects the new bank without a round trip.
-                          const newId = e.target.value || null;
-                          const newSnap = newId ? getAccountById(profile, newId) : null;
-                          setInvoiceOptions(prev => ({ ...prev, selectedAccountId: newId, paymentAccountSnapshot: newSnap }));
-                        }}>
-                        {accounts.map(a => (
-                          <option key={a.id} value={a.id}>
-                            {a.isDefault ? '⭐ ' : ''}{a.label || a.bankName || 'Untitled account'}
-                            {a.bankName && a.label !== a.bankName ? ` — ${a.bankName}` : ''}
-                          </option>
-                        ))}
-                      </select>
-                      <small style={{ color: 'var(--text-muted)', fontSize: '0.7rem' }}>
-                        Bank details and UPI QR on the PDF come from the selected account.
-                        Manage accounts in Settings → Payment Accounts.
-                      </small>
-                    </div>
-                  );
-                })()}
-                <div className="form-group" style={{ marginBottom: '0.75rem' }}>
-                  <label className="form-label">PDF Style</label>
-                  <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    {PDF_STYLES.map(s => (
-                      <button key={s.id} type="button"
-                        className={`type-chip ${(invoiceOptions.pdfStyle || 'classic') === s.id ? 'type-chip-active' : ''}`}
-                        onClick={() => setInvoiceOptions(prev => ({ ...prev, pdfStyle: s.id }))}
-                        title={s.desc}>{s.label}</button>
-                    ))}
-                  </div>
-                </div>
-                <div className="form-group" style={{ marginBottom: '0.75rem' }}>
-                  <label className="form-label">Accent Color</label>
-                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <button type="button" title="Auto (match invoice type)"
-                      style={{ width: '28px', height: '28px', borderRadius: '50%', border: !invoiceOptions.accentColor ? '2.5px solid #334155' : '2px solid #cbd5e1', background: 'conic-gradient(#1e40af, #7c3aed, #0f766e, #be123c, #1e40af)', cursor: 'pointer', position: 'relative' }}
-                      onClick={() => setInvoiceOptions(prev => ({ ...prev, accentColor: '' }))}>
-                      {!invoiceOptions.accentColor && <span style={{ position: 'absolute', inset: '3px', borderRadius: '50%', border: '2px solid white' }} />}
-                    </button>
-                    {ACCENT_PRESETS.map(p => (
-                      <button key={p.color} type="button" title={p.label}
-                        style={{ width: '28px', height: '28px', borderRadius: '50%', backgroundColor: p.color, border: invoiceOptions.accentColor === p.color ? '2.5px solid #334155' : '2px solid #cbd5e1', cursor: 'pointer', position: 'relative' }}
-                        onClick={() => setInvoiceOptions(prev => ({ ...prev, accentColor: p.color }))}>
-                        {invoiceOptions.accentColor === p.color && <span style={{ position: 'absolute', inset: '3px', borderRadius: '50%', border: '2px solid white' }} />}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {/* Field-level toggles, grouped. Lets the user hide any default field on the
-                    PDF without losing the data on the invoice itself. */}
-                {[
-                  { group: 'Header & branding', items: [
-                    ['showLogo', 'Logo'],
-                    ['showBusinessName', 'Business name'],
-                    ['showBusinessAddress', 'Business address'],
-                    ['showBusinessPhone', 'Business phone'],
-                    ['showBusinessEmail', 'Business email'],
-                    ['showState', 'Business state'],
-                    ['showGSTIN', 'Tax ID (GSTIN/VAT/etc.)'],
-                  ]},
-                  { group: 'Client / Bill-to', items: [
-                    ['showClientAddress', 'Client address'],
-                    ['showClientPhone', 'Client phone'],
-                    ['showClientEmail', 'Client email'],
-                    ['showPlaceOfSupply', 'Place of Supply'],
-                  ]},
-                  { group: 'Invoice meta', items: [
-                    ['showInvoiceNumber', 'Invoice number'],
-                    ['showInvoiceDate', 'Invoice date'],
-                    ['showDueDate', 'Due date'],
-                  ]},
-                  { group: 'Items table', items: [
-                    ['showHSN', 'HSN/SAC column'],
-                    ['showItemQty', 'Qty column'],
-                    // v1.10.33 — Renamed from "Unit column" to match
-                    // reality: InvoicePreview renders the unit INSIDE the
-                    // Qty cell ("5 Nos", not a separate column). Prior
-                    // label misled users into unticking Qty and expecting
-                    // Unit to survive as its own column — it just vanished
-                    // instead. Label now describes what actually happens.
-                    ['showItemUnit', 'Unit suffix (next to Qty)'],
-                    ['showRateColumn', 'Rate column'],
-                    // discount hidden for service ERP
-                    // ['showDiscount', 'Discount column'],
-                    ['showGST', 'Tax % column (GST/VAT/etc.)'],
-                    ['showCess', 'GST Cess % column (India — tobacco/auto/coal)'],
-                  ]},
-                  { group: 'Totals', items: [
-                    ['showSubtotal', 'Subtotal row'],
-                    ['showAmountWords', 'Amount in words'],
-                    ['showRoundOff', 'Round-off line'],
-                    ['hideHsnSummary', 'Hide HSN summary after amount in words'],
-                  ]},
-                  { group: 'Compliance flags (India)', items: [
-                    ['reverseCharge', 'Reverse Charge applies (Section 9(3)/9(4)) — recipient pays GST'],
-                  ]},
-                  // Paper-size selector rendered outside the checkbox-grid pattern
-                  // — see the block below the .map(). Adding a group marker here
-                  // keeps the visual flow but the actual UI is a dropdown.
-                  { group: '__PAPER_SIZE__', items: [] },
-                  { group: 'Footer', items: [
-                    ['showBankDetails', 'Bank details'],
-                    ['showAccountLabel', 'Show "Pay via: <account>" label above bank block'],
-                    ['showUPI', 'UPI QR (India only)'],
-                    ['showSignature', 'Signature block'],
-                    ['showSignatoryText', 'Show "Authorized Signatory" caption'],
-                    ['showTerms', 'Terms & Conditions'],
-                    ['showNotes', 'Notes / Remarks'],
-                  ]},
-                ].map(section => {
-                  if (section.group === '__PAPER_SIZE__') {
-                    return (
-                      <div key="paper-size" style={{ marginBottom: '0.6rem' }}>
-                        <div style={{ fontSize: '0.7rem', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>Paper / print size</div>
-                        <select className="form-input" style={{ fontSize: '0.85rem' }}
-                          value={invoiceOptions.paperSize || 'a4'}
-                          onChange={e => setInvoiceOptions(prev => ({ ...prev, paperSize: e.target.value }))}>
-                          {Object.entries(PAPER_SIZES).map(([key, ps]) => (
-                            <option key={key} value={key}>{ps.label}</option>
-                          ))}
-                        </select>
-                        <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0.3rem 0 0' }}>
-                          {getPaperSize(invoiceOptions.paperSize, invoiceOptions).hint}
-                        </p>
-
-                        {/* Custom size inputs — shown only when Custom preset picked */}
-                        {invoiceOptions.paperSize === 'custom' && (
-                          <div style={{ marginTop: '0.5rem', padding: '0.55rem 0.65rem', background: 'var(--bg-secondary)', borderRadius: 6, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-                            <div>
-                              <label style={{ fontSize: '0.72rem', fontWeight: 600, display: 'block', marginBottom: 3 }}>Width (mm)</label>
-                              <input type="number" min="30" max="500" step="1"
-                                value={invoiceOptions.customPaperWidth || 80}
-                                onChange={e => setInvoiceOptions(prev => ({ ...prev, customPaperWidth: parseInt(e.target.value, 10) || 80 }))}
-                                className="form-input" style={{ fontSize: '0.8rem', padding: '0.35rem' }} />
-                            </div>
-                            <div>
-                              <label style={{ fontSize: '0.72rem', fontWeight: 600, display: 'block', marginBottom: 3 }}>Height (mm)</label>
-                              <input type="number" min="50" max="1200" step="1"
-                                value={invoiceOptions.customPaperHeight || 297}
-                                onChange={e => setInvoiceOptions(prev => ({ ...prev, customPaperHeight: parseInt(e.target.value, 10) || 297 }))}
-                                className="form-input" style={{ fontSize: '0.8rem', padding: '0.35rem' }} />
-                            </div>
-                            <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', gridColumn: 'span 2', margin: 0 }}>
-                              Tip: enter your printer's <strong>printable</strong> width, not the roll width. Most 58mm thermals print at 48mm; 80mm print at 72mm. <strong>Below 100mm width auto-switches to thermal receipt layout</strong> — same rendering as the 58/80mm presets, just at your exact size.
-                            </p>
-                            {/* v1.10.30 — quick-pick chips for uncommon thermal rolls. */}
-                            <div style={{ gridColumn: 'span 2', display: 'flex', gap: '0.35rem', flexWrap: 'wrap', marginTop: 4 }}>
-                              <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', alignSelf: 'center' }}>Quick-pick:</span>
-                              {[
-                                { label: '40mm', w: 32 },
-                                { label: '76mm', w: 68 },
-                                { label: '90mm', w: 80 },
-                                { label: '110mm', w: 102 },
-                              ].map(p => (
-                                <button type="button" key={p.label}
-                                  onClick={() => setInvoiceOptions(prev => ({ ...prev, customPaperWidth: p.w, customPaperHeight: 297 }))}
-                                  className="btn btn-secondary"
-                                  style={{ fontSize: '0.7rem', padding: '0.15rem 0.5rem' }}
-                                  title={`Set to ${p.label} roll (${p.w}mm printable × auto height)`}>
-                                  {p.label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Thermal-only extra settings — only shown when a
-                            thermal paper size is picked. Each control maps
-                            to an invoiceOptions field consumed by the
-                            thermal render path in InvoicePreview. */}
-                        {getPaperSize(invoiceOptions.paperSize, invoiceOptions).kind === 'thermal' && (
-                          <div style={{ marginTop: '0.6rem', padding: '0.6rem', background: 'var(--bg-secondary)', borderRadius: 6 }}>
-                            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.4rem' }}>
-                              Thermal printer settings
-                            </div>
-
-                            <label style={{ display: 'block', fontSize: '0.78rem', marginBottom: '0.35rem' }}>
-                              <span style={{ fontWeight: 600 }}>Font size</span>
-                              <select className="form-input"
-                                style={{ fontSize: '0.78rem', marginTop: 2 }}
-                                value={invoiceOptions.thermalFontSize || 'medium'}
-                                onChange={e => setInvoiceOptions(prev => ({ ...prev, thermalFontSize: e.target.value }))}>
-                                <option value="small">Small (fits more per page)</option>
-                                <option value="medium">Medium (recommended)</option>
-                                <option value="large">Large (easier to read)</option>
-                              </select>
-                            </label>
-
-                            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.4rem', fontSize: '0.78rem', marginTop: '0.5rem', cursor: 'pointer' }}>
-                              <input type="checkbox" checked={!!invoiceOptions.thermalCompact}
-                                onChange={e => setInvoiceOptions(prev => ({ ...prev, thermalCompact: e.target.checked }))}
-                                style={{ marginTop: 2, accentColor: 'var(--primary)' }} />
-                              <span>
-                                <strong>Compact mode</strong>
-                                <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                                  Skip HSN + per-item rate line; use two-line item rows. Saves paper on long orders.
-                                </span>
-                              </span>
-                            </label>
-
-                            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.4rem', fontSize: '0.78rem', marginTop: '0.4rem', cursor: 'pointer' }}>
-                              <input type="checkbox" checked={invoiceOptions.thermalCutMark !== false}
-                                onChange={e => setInvoiceOptions(prev => ({ ...prev, thermalCutMark: e.target.checked }))}
-                                style={{ marginTop: 2, accentColor: 'var(--primary)' }} />
-                              <span>
-                                <strong>Cut mark at bottom</strong>
-                                <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                                  Adds "— cut here —" line for auto-cutter thermal printers. Turn off if your printer feeds paper automatically.
-                                </span>
-                              </span>
-                            </label>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  }
-                  return (
-                    <div key={section.group} style={{ marginBottom: '0.6rem' }}>
-                      <div style={{ fontSize: '0.7rem', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '0.3rem' }}>{section.group}</div>
-                      <div className="options-grid">
-                        {section.items.map(([key, label]) => {
-                          // These default to OFF; everything else defaults to ON.
-                          const offByDefault = key === 'showRoundOff' || key === 'showAccountLabel'
-                            || key === 'showCess' || key === 'reverseCharge';
-                          const checked = offByDefault ? !!invoiceOptions[key] : invoiceOptions[key] !== false;
-                          return (
-                            <label key={key} className="option-toggle">
-                              <input type="checkbox" checked={checked} onChange={() => toggleOption(key)} />
-                              <span>{label}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-                <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.4rem' }}>
-                  <button type="button" className="btn btn-secondary"
-                    onClick={() => {
-                      const allKeys = ['showLogo','showBusinessName','showBusinessAddress','showBusinessPhone','showBusinessEmail','showState','showGSTIN','showClientAddress','showClientPhone','showClientEmail','showPlaceOfSupply','showInvoiceNumber','showInvoiceDate','showDueDate','showHSN','showItemQty','showItemUnit','showRateColumn','showGST','showSubtotal','showAmountWords','showRoundOff','showBankDetails','showAccountLabel','showUPI','showSignature','showSignatoryText','showTerms','showNotes'];
-                      setInvoiceOptions(prev => { const out = { ...prev }; allKeys.forEach(k => { out[k] = false; }); return out; });
-                    }}
-                    style={{ fontSize: '0.72rem', padding: '0.3rem 0.6rem' }}>
-                    Hide all
-                  </button>
-                  <button type="button" className="btn btn-secondary"
-                    onClick={() => setInvoiceOptions(prev => ({
-                      ...DEFAULT_OPTIONS,
-                      // v1.10.33 — Preserve per-bill data that lives inside
-                      // invoiceOptions but is NOT a "display option" the
-                      // reset button should touch. Prior code was a raw
-                      // setInvoiceOptions(DEFAULT_OPTIONS) which nulled
-                      // paymentAccountSnapshot (bank details frozen at save
-                      // time, v1.10.20 invariant) and selectedAccountId
-                      // (the account picked for THIS bill) — so an edit-
-                      // then-reset silently repointed the bank block to the
-                      // legacy profile bank.
-                      paymentAccountSnapshot: prev.paymentAccountSnapshot,
-                      selectedAccountId: prev.selectedAccountId,
-                    }))}
-                    style={{ fontSize: '0.72rem', padding: '0.3rem 0.6rem' }}>
-                    Reset to default
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
 
           {/* Client Modal */}
           <ClientModal show={showClientModal} onClose={() => setShowClientModal(false)} onSave={handleClientModalSave} client={modalClient} isEditing={isEditingClient} defaultCountry={profile?.country} existingClients={savedClients} />
@@ -4974,35 +4539,103 @@ const printInvoiceViaIframe = async () => {
                   {stateOptionsForFilter.map(s => <option key={s} value={s}>{s}</option>)}
                 </select>
               </div>
-              <div className="form-group" style={{ marginBottom: 0 }}>
+              <div className="form-group" style={{ marginBottom: 0, position: 'relative' }}>
                 <label className="form-label">Company / Client *</label>
-                <input
-                  type="text"
-                  className="form-input"
-                  list="inv-client-typeahead"
-                  placeholder="Type client name…"
-                  value={client.name || ''}
-                  onChange={e => {
-                    const name = e.target.value;
-                    setClient(prev => ({ ...prev, name }));
-                    const c = clientOnlyList.find(x => (x.name || '').toLowerCase() === name.toLowerCase());
-                    if (c) {
-                      setSelectedClientId(c.id);
-                      setClient({
-                        name: c.name || '', address: c.address || '', city: c.city || '', pin: c.pin || '',
-                        state: c.state || '', gstin: c.gstin || '', country: c.country || client.country || '',
-                        email: c.email || '', phone: c.phone || '', isSEZ: !!c.isSEZ,
-                        site: siteToLabel(c.site) || siteToLabel(c.sites && c.sites[0]) || 'Main Site', sites: c.sites || [],
-                      });
-                      if (c.state) setFilterState(c.state);
-                    }
-                  }}
-                />
-                <datalist id="inv-client-typeahead">
-                  {clientOnlyList.map(c => (
-                    <option key={c.id || c.name} value={c.name || ''} />
-                  ))}
-                </datalist>
+                <div style={{ position: 'relative' }}>
+                  <Search size={13} style={{ position: 'absolute', left: 9, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />
+                  <input
+                    type="text"
+                    className="form-input"
+                    style={{ paddingLeft: 28 }}
+                    placeholder="Search client by name, GSTIN, city…"
+                    value={client.name || ''}
+                    onFocus={() => setClientDropOpen(true)}
+                    onBlur={() => setTimeout(() => setClientDropOpen(false), 180)}
+                    onChange={e => {
+                      const name = e.target.value;
+                      setClient(prev => ({ ...prev, name }));
+                      setClientDropOpen(true);
+                      const c = clientOnlyList.find(x => (x.name || '').toLowerCase() === name.toLowerCase());
+                      if (c) {
+                        setSelectedClientId(c.id);
+                        setClient({
+                          name: c.name || '', address: c.address || '', city: c.city || '', pin: c.pin || '',
+                          state: c.state || '', gstin: c.gstin || '', country: c.country || client.country || '',
+                          email: c.email || '', phone: c.phone || '', isSEZ: !!c.isSEZ,
+                          site: siteToLabel(c.site) || siteToLabel(c.sites && c.sites[0]) || 'Main Site', sites: c.sites || [],
+                        });
+                        if (c.state) setFilterState(c.state);
+                      }
+                    }}
+                  />
+                  {clientDropOpen && (() => {
+                    const q = String(client.name || '').trim().toLowerCase();
+                    const matches = clientOnlyList.filter(c => {
+                      if (!q) return true;
+                      return [c.name, c.gstin, c.city, c.state, c.phone].some(v => String(v || '').toLowerCase().includes(q));
+                    }).slice(0, 12);
+                    return (
+                      <div
+                        style={{
+                          position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 60,
+                          background: 'var(--card, #fff)', border: '1px solid var(--border)',
+                          borderRadius: 10, boxShadow: '0 10px 28px rgba(15,23,42,0.16)',
+                          maxHeight: 260, overflowY: 'auto', padding: 4,
+                        }}
+                      >
+                        {matches.length === 0 ? (
+                          <div style={{ padding: '8px 10px', fontSize: 12, color: 'var(--text-muted)' }}>No matching clients</div>
+                        ) : matches.map(c => (
+                          <button
+                            key={c.id || c.name}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setSelectedClientId(c.id);
+                              setClient({
+                                name: c.name || '', address: c.address || '', city: c.city || '', pin: c.pin || '',
+                                state: c.state || '', gstin: c.gstin || '', country: c.country || client.country || '',
+                                email: c.email || '', phone: c.phone || '', isSEZ: !!c.isSEZ,
+                                site: siteToLabel(c.site) || siteToLabel(c.sites && c.sites[0]) || 'Main Site', sites: c.sites || [],
+                              });
+                              if (c.state) setFilterState(c.state);
+                              setClientDropOpen(false);
+                            }}
+                            style={{
+                              width: '100%', textAlign: 'left', border: 'none', background: 'transparent',
+                              padding: '7px 10px', borderRadius: 7, cursor: 'pointer', display: 'block',
+                            }}
+                            onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--bg-secondary)'; }}
+                            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+                          >
+                            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text)' }}>{c.name}</div>
+                            <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                              {[c.gstin, c.city, c.state].filter(Boolean).join(' · ') || 'No GSTIN / location'}
+                            </div>
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setClientDropOpen(false);
+                            setModalClient({ name: client.name || '', state: filterState || profile?.state || '', country: profile?.country || 'India' });
+                            setIsEditingClient(false);
+                            setShowClientModal(true);
+                          }}
+                          style={{
+                            width: '100%', textAlign: 'left', border: 'none', borderTop: '1px solid var(--border)',
+                            background: 'transparent', padding: '7px 10px', marginTop: 2,
+                            color: 'var(--primary, #2563eb)', fontSize: 12, fontWeight: 700,
+                            cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6,
+                          }}
+                        >
+                          <UserPlus size={13} /> Add new client{client.name ? ` "${client.name}"` : ''}
+                        </button>
+                      </div>
+                    );
+                  })()}
+                </div>
               </div>
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label">Site *</label>
@@ -6188,6 +5821,19 @@ const printInvoiceViaIframe = async () => {
           showGST={showGST}
           taxInclusive={taxInclusive}
           setTaxInclusive={setTaxInclusive}
+          profile={profile}
+          details={details}
+          typeConfig={typeConfig}
+          defaultOptions={DEFAULT_OPTIONS}
+          accentPresets={ACCENT_PRESETS}
+          pdfStyles={PDF_STYLES}
+          tcsSections={TCS_SECTIONS}
+          tdsSections={TDS_SECTIONS}
+          paperSizes={PAPER_SIZES}
+          getPaperSize={getPaperSize}
+          getActiveAccounts={getActiveAccounts}
+          getAccountById={getAccountById}
+          countries={Array.from(new Map(getCountriesForRegion(getRegionMode()).map(c => [c.currency, c])).values())}
           previewProps={{
             profile,
             client,
@@ -6203,6 +5849,31 @@ const printInvoiceViaIframe = async () => {
           }}
         />
       )}
+      {showShareModal && (() => {
+        const acct = getAccountById(profile, invoiceOptions.selectedAccountId) || getDefaultAccount(profile);
+        return (
+          <ShareDocumentModal
+            open={showShareModal}
+            onClose={() => setShowShareModal(false)}
+            initialChannel="whatsapp"
+            docLabel={typeConfig?.label || 'Invoice'}
+            docNumber={details.invoiceNumber || ''}
+            docDate={details.invoiceDate || ''}
+            dueDate={details.dueDate || ''}
+            clientName={client?.name || ''}
+            clientPhone={client?.phone || ''}
+            clientEmail={client?.email || ''}
+            businessName={profile?.businessName || ''}
+            currency={invoiceOptions.currency || 'INR'}
+            totalAmount={Number(totals?.total) || 0}
+            paidAmount={Number(editingBill?.paidAmount) || 0}
+            upiId={acct?.upiId || profile?.upiId || ''}
+            onSendWhatsApp={sendShareWhatsApp}
+            onSendEmail={sendShareEmail}
+            onDownloadPdf={generatePDF}
+          />
+        );
+      })()}
       {leaveModal && (
         <div className="modal-overlay mac-modal-overlay" onClick={leaveActions.cancel} style={{ zIndex: 10050 }}>
           <div className="modal-content mac-sheet-card" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px', padding: '20px 22px' }}>

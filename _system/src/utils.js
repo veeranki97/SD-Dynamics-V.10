@@ -961,16 +961,17 @@ export const getUpcomingFilings = (today = new Date()) => {
   const t = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   const push = (label, dueDate) => {
     const diff = Math.round((dueDate - t) / 86400000);
-    // Level-1: show upcoming (60d) and slightly overdue (15d) so Dashboard bell stays useful
-    if (diff >= -15 && diff <= 60) out.push({ label, dueDate: dueDate.toISOString().split('T')[0], daysAway: diff });
+    // Use local YYYY-MM-DD (toISOString shifts IST midnight back 1 day, making 11th show as 10th!)
+    const isoLocal = `${dueDate.getFullYear()}-${String(dueDate.getMonth() + 1).padStart(2, '0')}-${String(dueDate.getDate()).padStart(2, '0')}`;
+    if (diff >= -15 && diff <= 60) out.push({ label, dueDate: isoLocal, daysAway: diff });
   };
   // Iterate next 3 months so we catch upcoming month-end deadlines.
   for (let i = 0; i < 3; i++) {
     const nextMonth = new Date(t.getFullYear(), t.getMonth() + i, 1);
     const m = nextMonth.getMonth();
     const y = nextMonth.getFullYear();
-    push(`GSTR-1 (${nextMonth.toLocaleString('en-IN', { month: 'short', year: 'numeric' })})`, new Date(y, m + 1, 11));
-    push(`GSTR-3B (${nextMonth.toLocaleString('en-IN', { month: 'short', year: 'numeric' })})`, new Date(y, m + 1, 20));
+    push(`GSTR-1 Sales Return (${nextMonth.toLocaleString('en-IN', { month: 'short', year: 'numeric' })})`, new Date(y, m + 1, 11));
+    push(`GSTR-3B & Tax Payment (${nextMonth.toLocaleString('en-IN', { month: 'short', year: 'numeric' })})`, new Date(y, m + 1, 20));
     // Quarterly TDS / TCS — applies to the quarter the month falls into.
     const quarterEnd = m % 3 === 2; // Mar / Jun / Sep / Dec
     if (quarterEnd) {
@@ -1646,6 +1647,7 @@ export const FEATURE_GROUPS = [
     description: 'Work orders, projects, payroll and tasks',
     modules: [
       { id: 'workorders', label: 'Work orders', nav: 'workorders', defaultOn: true },
+      { id: 'lettersBdv', label: 'Letters & BDV Reports', nav: 'documents', defaultOn: true },
       { id: 'hrm', label: 'HRMS / payroll', nav: 'hrm', defaultOn: true },
       { id: 'tasks', label: 'Tasks & SES follow-ups', nav: 'tasks', defaultOn: true },
       { id: 'systemHealth', label: 'System Health diagnostics', nav: 'system-health', defaultOn: true },

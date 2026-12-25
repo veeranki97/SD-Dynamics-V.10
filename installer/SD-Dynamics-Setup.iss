@@ -55,3 +55,33 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppLauncher}"; IconFile
 
 [Run]
 Filename: "{app}\{#MyAppLauncher}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function IsNodeInstalled(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result :=
+    FileExists(ExpandConstant('{pf}\nodejs\node.exe')) or
+    FileExists(ExpandConstant('{pf32}\nodejs\node.exe')) or
+    FileExists(ExpandConstant('{localappdata}\Programs\nodejs\node.exe')) or
+    (Exec(ExpandConstant('{cmd}'), '/C where node >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0));
+end;
+
+function InitializeSetup(): Boolean;
+var
+  ErrCode: Integer;
+begin
+  Result := True;
+  if not IsNodeInstalled() then
+  begin
+    if MsgBox(
+      'Node.js (LTS) was not detected on this computer.' + #13#10 + #13#10 +
+      'SD Dynamics requires Node.js LTS to run its local offline server.' + #13#10 +
+      'Click YES to open the official Node.js download page (https://nodejs.org/) now, or NO to finish installing SD Dynamics first.',
+      mbConfirmation, MB_YESNO) = IDYES then
+    begin
+      ShellExec('open', 'https://nodejs.org/', '', '', SW_SHOWNORMAL, ewNoWait, ErrCode);
+    end;
+  end;
+end;

@@ -6,7 +6,7 @@ import SmartInsightsStrip from './SmartInsightsStrip';
 import TopCreateMenu from './TopCreateMenu';
 import { FileText, Trash2, Plus, IndianRupee, Receipt, Edit3, TrendingUp, Search, Copy, X, CheckCircle, Clock, AlertTriangle, MessageCircle, Mail, StickyNote, Send, Package, Download, Printer, Bell, Moon, Sun, LogOut, Calendar, ShoppingCart } from 'lucide-react';
 import HelpButton from './HelpButton';
-import { apiFetch, getAllBills, getAllWorkOrders, deleteBill, saveBill, getAllProducts, saveProduct, getProfile, getAllClients, getStockAlertSettings, saveReceipt, deleteReceipt, reverseReceipt, getAllReceipts, saveJournal, getAllJournals, getNextInvoiceNumber, logActivity, getAllPurchases } from '../store';
+import { apiFetch, getAllBills, getAllBillsSlim, getBillById, getAllWorkOrders, deleteBill, saveBill, getAllProducts, saveProduct, getProfile, getAllClients, getStockAlertSettings, saveReceipt, deleteReceipt, reverseReceipt, getAllReceipts, saveJournal, getAllJournals, getNextInvoiceNumber, logActivity, getAllPurchases } from '../store';
 import { journalFromPayment, journalReversePayment } from '../utils/ledger';
 import { isGlEngineOn } from '../utils/glClient';
 import { formatCurrency, INVOICE_TYPES, getFYOptions, numberToWords, belongsToProfile, parseMoney } from '../utils';
@@ -25,6 +25,7 @@ import { runWorkflowRules } from './WorkflowRulesView';
 import { billsToSdCsv, downloadSdExport } from '../utils/sdExport';
 import { confirmAction, promptAction } from './ConfirmModal';
 import { buildVectorInvoicePdf, getPrintSettings } from '../utils/printSettings';
+import ShareDocumentModal from './ShareDocumentModal';
 
 // v1.10.13 — `bg` values switched from opaque tints (#fffbeb / #f5f3ff /
 // etc.) to translucent alpha versions of the accent color. Reason:
@@ -475,6 +476,7 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
   // recordPayment succeeds; can also be opened via openReceiptFor(...)
   // for reprints.
   const [receiptTarget, setReceiptTarget] = useState(null); // { bill, payment, remaining }
+  const [shareModal, setShareModal] = useState(null); // { bill, channel, template }
 
   // v1.10.13 — full-edit payment modal. { bill, idx, form: { amount, date, mode, note } }
   const [editPaymentModal, setEditPaymentModal] = useState(null);
@@ -491,45 +493,30 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
 
   const loadBills = async () => {
     try {
-      const data = await getAllBills();
-      try {
-        const pur = await getAllPurchases();
-        setPurchasesList(Array.isArray(pur) ? pur : (pur?.items || []));
-      } catch { setPurchasesList([]); }
-      try {
-        const wos = await getAllWorkOrders().catch(() => []);
-        const map = {};
-        (wos || []).forEach(w => {
-          const label = w.woNumber || w.number || w.title || w.id;
-          if (w.id) map[w.id] = label;
-          if (w.woNumber) map[w.woNumber] = w.woNumber;
-        });
-        setWorkOrderMap(map);
-      } catch { /* ignore */ }
+      // Parallel fetch eliminates the old 4-step sequential waterfall on Dashboard boot.
+      const [data, pur, wos, receipts] = await Promise.all([
+        getAllBillsSlim().catch(() => getAllBills()),
+        getAllPurchases().catch(() => []),
+        getAllWorkOrders().catch(() => []),
+        getAllReceipts().catch(() => []),
+      ]);
+      setPurchasesList(Array.isArray(pur) ? pur : (pur?.items || []));
+      const map = {};
+      (wos || []).forEach(w => {
+        const label = w.woNumber || w.number || w.title || w.id;
+        if (w.id) map[w.id] = label;
+        if (w.woNumber) map[w.woNumber] = w.woNumber;
+      });
+      setWorkOrderMap(map);
+
+      // Paint KPIs & invoice list immediately; run reconciliation & overdue flags after.
+      setBills(data);
       const today = new Date().toISOString().split('T')[0];
 
-      // v1.10.41 — Orphaned-payment reconciliation. Reported: user
-      // recorded a payment in an older version — the receipt file
-      // exists on disk (Receipts page shows it) but the bill's
-      // paidAmount stayed at 0 and Dashboard showed the invoice as
-      // Overdue with PAID = "—". Root cause was cross-file data
-      // drift: receipts persist in data/receipts/*.json with a
-      // billId reference; bills persist in data/bills/*.json with
-      // their own payments[] array. If a save regression or stale
-      // editingBill overwrite ever emptied the bill's payments,
-      // the receipt survived but the linkage was lost.
-      //
-      // Reconciliation: for every receipt with a bill reference,
-      // check if the bill's payments array contains a matching
-      // entry (by receiptNo or by amount+date+mode). If not, merge
-      // it back and re-save the bill. Runs once per Dashboard mount,
-      // catches this whole class of orphaned-payment bugs
-      // retroactively, and silently no-ops in the healthy case.
       let reconciled = 0;
       try {
-        const receipts = await getAllReceipts().catch(() => []);
         const receiptsByBillKey = new Map();
-        for (const r of receipts) {
+        for (const r of (receipts || [])) {
           const key = r.billId || r.againstInvoice;
           if (!key) continue;
           if (!receiptsByBillKey.has(key)) receiptsByBillKey.set(key, []);
@@ -538,19 +525,11 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
         const reconcileWrites = [];
         for (const bill of data) {
           if (isCancelled(bill) || bill.is_deleted || bill.deleted) continue;
-          // v1.10.66 (#64) — only a receipt from the business that raised the
-          // invoice may repair it. Two businesses can share an invoice number,
-          // and matching on the number alone posted one company's payment onto
-          // the other company's invoice every time the Dashboard opened.
-          // Receipts saved before businesses were separated carry no business
-          // and still match, as before.
           const rcpts = (receiptsByBillKey.get(bill.id) || receiptsByBillKey.get(bill.invoiceNumber) || [])
             .filter(r => belongsToProfile(bill, { gstin: r.ownerGstin, businessName: r.ownerName }));
           if (!rcpts.length) continue;
           const currentPayments = Array.isArray(bill.payments) ? bill.payments : [];
           const missing = rcpts.filter(r => {
-            // Match by receiptNo (post-v1.10.10 payments store the receipt no),
-            // OR by amount+date signature for pre-v1.10.10 payments.
             return !currentPayments.some(p =>
               (r.receiptNo && p.receiptNo === r.receiptNo)
               || (Math.abs((Number(p.amount) || 0) - (Number(r.amount) || 0)) < 0.005
@@ -574,8 +553,6 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
           const nextStatus = totalPaid >= billTotal && billTotal > 0
             ? 'paid'
             : (totalPaid > 0 ? 'partial' : 'unpaid');
-          // Mutate the in-memory bill so setBills(data) below shows the
-          // reconciled value immediately; also queue the server write.
           bill.payments = merged;
           bill.paidAmount = totalPaid;
           bill.status = nextStatus;
@@ -583,17 +560,8 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
           reconcileWrites.push(saveBill(bill, { overwrite: true }).catch(() => null));
         }
         if (reconcileWrites.length) await Promise.allSettled(reconcileWrites);
-      } catch { /* non-fatal — worst case, user still sees orphaned state */ }
-      if (reconciled > 0) {
-        toast(`Reconciled ${reconciled} orphaned payment${reconciled === 1 ? '' : 's'} against ${reconciled === 1 ? 'its' : 'their'} invoice${reconciled === 1 ? '' : 's'}`, 'success', 6000);
-      }
+      } catch { /* non-fatal */ }
 
-      // Auto-detect overdue: if due date passed and not paid, mark as overdue.
-      // Previously this did sequential `await saveBill(bill)` inside a for-loop,
-      // which (a) made N round-trips serialised and (b) silently stopped on the
-      // first failure. Now we collect dirty bills and save them concurrently via
-      // allSettled so one slow save can't block the rest.
-      // Auto-detect overdue ONLY for receivable invoices (never Quotations, Proformas, DCs, or Credit Notes).
       const dirty = data.filter(bill => {
         if (!isReceivableDueType(bill.invoiceType || bill.data?.invoiceType)) return false;
         const dueDate = bill.data?.details?.dueDate;
@@ -605,8 +573,12 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
         await Promise.allSettled(updates);
       }
 
-      // Headline totals are derived from the business-filtered list (`stats`).
-      setBills(data);
+      if (reconciled > 0 || dirty.length > 0) {
+        setBills([...data]);
+      }
+      if (reconciled > 0) {
+        toast(`Reconciled ${reconciled} orphaned payment${reconciled === 1 ? '' : 's'} against ${reconciled === 1 ? 'its' : 'their'} invoice${reconciled === 1 ? '' : 's'}`, 'success', 6000);
+      }
     } catch {
       toast('Failed to load invoices', 'error');
     }
@@ -1550,21 +1522,28 @@ const openPaymentModal = (bill) => {
   // Replaces the old InvoicePreview -> html2canvas -> addImage pipeline, which produced a PDF that
   // was just one picture of the page. Pass `doc` to append to an existing jsPDF (bulk export).
   const buildBillVectorDoc = async (bill, doc = null) => {
-    const data = bill.data || {};
+    let targetBill = bill;
+    if (bill?._slim && bill?.id) {
+      try {
+        const full = await getBillById(bill.id);
+        if (full?.id) targetBill = full;
+      } catch { /* fallback to slim + live profile */ }
+    }
+    const data = targetBill.data || {};
     const ps = getPrintSettings();
     const opts = {
       pdfStyle: ps.pdfTemplate || 'classic',
       accentColor: ps.accentColor,
       ...(data.invoiceOptions || {}),
-      paidAmount: Number(bill?.paidAmount ?? data.paidAmount ?? 0) || 0,
+      paidAmount: Number(targetBill?.paidAmount ?? data.paidAmount ?? 0) || 0,
     };
     return buildVectorInvoicePdf({
-      profile: data.profile || profile || {},
-      client: data.client || { name: bill.clientName },
-      details: data.details || { invoiceNumber: bill.invoiceNumber },
+      profile: { ...(profile || {}), ...(data.profile || {}) },
+      client: data.client || { name: targetBill.clientName },
+      details: data.details || { invoiceNumber: targetBill.invoiceNumber },
       items: data.items || [],
-      totals: data.totals || { total: bill.totalAmount, grandTotal: bill.totalAmount },
-      invoiceType: data.invoiceType || bill.invoiceType || 'tax-invoice',
+      totals: data.totals || { total: targetBill.totalAmount, grandTotal: targetBill.totalAmount },
+      invoiceType: data.invoiceType || targetBill.invoiceType || 'tax-invoice',
       customTerms: data.customTerms,
       customNotes: data.customNotes,
       extraSections: data.extraSections || [],
@@ -1709,16 +1688,8 @@ const openPaymentModal = (bill) => {
     return lines.join('\n');
   };
 
-  const shareWhatsApp = async (bill) => {
-    const msg = buildShareMessage(bill);
-    await sharePdfOnWhatsApp({
-      phone: bill.clientPhone || bill.data?.client?.phone || '',
-      message: msg,
-      title: `Invoice ${bill.invoiceNumber}`,
-      filename: `${bill.invoiceNumber || 'Invoice'}.pdf`,
-      getPdfBlob: () => generateSingleBillPdfBlob(bill),
-      toast,
-    });
+  const shareWhatsApp = (bill) => {
+    setShareModal({ bill, channel: 'whatsapp', template: bill.status === 'paid' ? 'paid' : (bill.status === 'overdue' ? 'overdue' : (/quotation|estimate/i.test(bill.invoiceType || '') ? 'followup' : 'invoice')) });
   };
 
 
@@ -1738,108 +1709,48 @@ const openPaymentModal = (bill) => {
     return { base64: b64, filename: inv + '.pdf', bytes: bytes.length };
   };
 
-    const shareEmail = async (bill) => {
-    // Resolve email: invoice snapshot → client master (by name/id) → prompt user
-    let to = (
-      bill.clientEmail
-      || bill.data?.client?.email
-      || bill.data?.client?.Email
-      || bill.data?.client?.mail
-      || ''
-    ).trim();
-    if (!to) {
-      const cName = (bill.clientName || bill.data?.client?.name || '').trim().toLowerCase();
-      const cId = bill.clientId || bill.data?.client?.id || bill.data?.clientId || '';
-      const list = Array.isArray(clients) ? clients : [];
-      const match = list.find(c =>
-        (cId && (c.id === cId || String(c.id) === String(cId)))
-        || (cName && String(c.name || '').trim().toLowerCase() === cName)
-        || (cName && String(c.businessName || '').trim().toLowerCase() === cName)
-      );
-      if (match) {
-        to = String(match.email || match.Email || match.mail || match.contactEmail || '').trim();
-      }
-    }
-    if (!to || !to.includes('@')) {
-      try {
-        to = await promptForEmail(to || '');
-      } catch { to = ''; }
-      to = String(to || '').trim();
-    }
-    if (!to || !to.includes('@')) {
-      toast('No client email — add email on Clients master, or enter it when prompted.', 'warning');
-      return;
-    }
-    let companyName = bill.data?.profile?.businessName || '';
-    try {
-      if (!companyName) {
-        const p = await getProfile();
-        companyName = p?.businessName || p?.name || '';
-      }
-    } catch { /* */ }
-    const clientName = bill.clientName || bill.data?.client?.name || 'Sir/Madam';
-    const amount = formatCurrency(
-      Math.max(0, (Number(bill.totalAmount) || 0) - (Number(bill.paidAmount) || 0)),
-      bill.currency
-    );
-    const dueDate = bill.data?.details?.dueDate || bill.dueDate || '';
-    const templates = await loadEmailTemplates();
-    const vars = {
-      clientName,
-      invoiceNumber: bill.invoiceNumber || '',
-      amount,
-      dueDate,
-      companyName: companyName || 'Company',
-      woNumber: bill.workOrderNo || bill.data?.details?.workOrderNo || '',
-      poNumber: '',
+    const shareEmail = (bill) => {
+      setShareModal({ bill, channel: 'email', template: bill.status === 'paid' ? 'paid' : (bill.status === 'overdue' ? 'overdue' : (/quotation|estimate/i.test(bill.invoiceType || '') ? 'followup' : 'invoice')) });
     };
-    let fbBody = 'Dear ' + clientName + ',\n\n';
-    try {
-      fbBody += (buildShareMessage(bill) || '').replace(/\*/g, '');
-    } catch (_) {
-      fbBody += 'Please find invoice ' + (bill.invoiceNumber || '') + ' for ' + formatCurrency(bill.totalAmount, bill.currency) + '.';
-    }
-    fbBody += '\n\nRegards';
-    const resolved = resolveEmailTemplate(templates, 'invoice', vars, {
-      subject: `Invoice ${bill.invoiceNumber || ''} — ${formatCurrency(bill.totalAmount, bill.currency)}`,
-      body: fbBody,
-    });
-    const subject = resolved.subject;
-    const body = resolved.body;
-    toast('Preparing invoice PDF…', 'info', 2000);
-    let attachments = [];
-    try {
-      const pdf = await generateInvoicePdfBase64(bill);
-      if (pdf?.base64) {
-        attachments = [{ filename: pdf.filename, content: pdf.base64, contentType: 'application/pdf' }];
+
+    const sendShareEmailDirect = async (bill, { to, subject, body, attachPdf = true }) => {
+      let companyName = bill.data?.profile?.businessName || profile?.businessName || '';
+      let attachments = [];
+      if (attachPdf) {
+        toast('Preparing invoice PDF…', 'info', 2000);
+        try {
+          const pdf = await generateInvoicePdfBase64(bill);
+          if (pdf?.base64) {
+            attachments = [{ filename: pdf.filename, content: pdf.base64, contentType: 'application/pdf' }];
+          }
+        } catch (e) {
+          console.warn('invoice PDF for email', e);
+          toast('PDF build failed — sending text only', 'warning');
+        }
       }
-    } catch (e) {
-      console.warn('invoice PDF for email', e);
-      toast('PDF build failed — sending text only', 'warning');
-    }
-    toast(attachments.length ? 'Sending email with PDF…' : 'Sending via SMTP…', 'info', 2000);
-    const result = await sendMailSmart({
-      to, subject, body, attachments, allowGmailFallback: true,
-      useInvoiceTemplate: true, businessName: companyName,
-    });
-    if ((result.method === 'smtp' || result.via === 'smtp') && result.ok) {
-      const n = Number(result.attached != null ? result.attached : attachments.length) || 0;
-      if (n > 0) toast(`Email sent to ${to} with PDF attachment`, 'success');
-      else if (attachments.length) toast(`Email sent to ${to}, but server reported 0 attachments — check server console [mail]`, 'warning', 9000);
-      else toast(`Email sent via SMTP to ${to} (no PDF built)`, 'info');
-      return;
-    }
-    const why = result.smtpError || result.error || 'SMTP not available';
-    if (attachments.length && !result.ok) {
-      toast(why + '. Configure SMTP in Settings → Mail to attach PDF. Gmail cannot auto-attach from the app.', 'warning', 9000);
-      return;
-    }
-    if (result.popupBlocked) {
-      toast(`${why}. Gmail popup blocked — allow pop-ups.`, 'warning', 8000);
-    } else {
-      toast(`${why}. Opened Gmail compose (text only — no auto PDF attach).`, 'info', 7000);
-    }
-  };
+      toast(attachments.length ? 'Sending email with PDF…' : 'Sending via SMTP…', 'info', 2000);
+      const result = await sendMailSmart({
+        to, subject, body, attachments, allowGmailFallback: true,
+        useInvoiceTemplate: true, businessName: companyName,
+      });
+      if ((result.method === 'smtp' || result.via === 'smtp') && result.ok) {
+        const n = Number(result.attached != null ? result.attached : attachments.length) || 0;
+        if (n > 0) toast(`Email sent to ${to} with PDF attachment`, 'success');
+        else if (attachments.length) toast(`Email sent to ${to}, but server reported 0 attachments — check server console [mail]`, 'warning', 9000);
+        else toast(`Email sent via SMTP to ${to} (no PDF built)`, 'info');
+        return;
+      }
+      const why = result.smtpError || result.error || 'SMTP not available';
+      if (attachments.length && !result.ok) {
+        toast(why + '. Configure SMTP in Settings → Mail to attach PDF. Gmail cannot auto-attach from the app.', 'warning', 9000);
+        return;
+      }
+      if (result.popupBlocked) {
+        toast(`${why}. Gmail popup blocked — allow pop-ups.`, 'warning', 8000);
+      } else {
+        toast(`${why}. Opened Gmail compose (text only — no auto PDF attach).`, 'info', 7000);
+      }
+    };
 
   const clearFilters = () => {
     setSearch(''); setTypeFilter('all'); setStatusFilter('all'); setFyFilter('all'); setDateFrom(''); setDateTo('');
@@ -1851,31 +1762,13 @@ const openPaymentModal = (bill) => {
     [search, typeFilter, statusFilter, fyFilter, dateFrom, dateTo]);
 
   const sendReminder = (bill) => {
-    const clientPhone = bill.clientPhone || bill.data?.client?.phone || '';
-    const clientName = bill.clientName || 'Sir/Madam';
-    const dueDate = bill.data?.details?.dueDate ? new Date(bill.data.details.dueDate).toLocaleDateString('en-IN') : 'N/A';
-    const businessName = profile?.businessName || 'Our Company';
     const outstanding = (bill.totalAmount || 0) - (bill.paidAmount || 0);
-    // v1.10.23 — don't send a payment reminder for overpaid or already-paid
-    // bills. The old message read "Hi X, kindly arrange the payment of -₹1"
-    // which is obviously wrong.
     if (outstanding <= 0.005) {
       toast('This invoice has no outstanding balance — no reminder to send.', 'info');
       return;
     }
-    const outstandingStr = formatCurrency(outstanding, bill.currency);
-    const totalStr = formatCurrency(bill.totalAmount || 0, bill.currency);
-    // v1.10.12 — Status-aware message. Prior code said "due on X" even
-    // for partial invoices, which read oddly ("paid Rs. 5000 was due
-    // on...") to clients. Now the wording matches the actual state.
-    const isPartial = (bill.paidAmount || 0) > 0.01 && outstanding > 0.01;
     const isOverdueDate = bill.data?.details?.dueDate && new Date(bill.data.details.dueDate) < new Date();
-    const msg = isPartial
-      ? `Hi ${clientName}, this is a gentle reminder that a balance of ${outstandingStr} is pending on Invoice ${bill.invoiceNumber} (total ${totalStr}). Kindly clear the remaining amount at your earliest convenience. Thank you! - ${businessName}`
-      : isOverdueDate
-        ? `Hi ${clientName}, this is a gentle reminder that Invoice ${bill.invoiceNumber} for ${outstandingStr} was due on ${dueDate}. Kindly arrange the payment at your earliest convenience. Thank you! - ${businessName}`
-        : `Hi ${clientName}, this is a gentle reminder about the pending payment of ${outstandingStr} on Invoice ${bill.invoiceNumber}. Kindly arrange the payment at your earliest convenience. Thank you! - ${businessName}`;
-    openWhatsAppShare(clientPhone, msg);
+    setShareModal({ bill, channel: 'whatsapp', template: isOverdueDate ? 'overdue' : 'reminder' });
   };
 
   const getClientPhone = (bill) => {
@@ -3041,6 +2934,57 @@ const openPaymentModal = (bill) => {
       {receiptTarget && (
         <ReceiptModal target={receiptTarget} onClose={() => setReceiptTarget(null)} />
       )}
+
+      {/* Premium WhatsApp & Email Share Modal */}
+      {shareModal?.bill && (() => {
+        const b = shareModal.bill;
+        const paidFromArr = (b.payments || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+        const paidVal = paidFromArr > 0 ? paidFromArr : (Number(b.paidAmount) || 0);
+        const upi = b.data?.invoiceOptions?.paymentAccountSnapshot?.upiId
+          || b.data?.profile?.upiId
+          || profile?.upiId
+          || (Array.isArray(profile?.paymentAccounts) ? (profile.paymentAccounts.find(a => a?.upiId)?.upiId || '') : '');
+        return (
+          <ShareDocumentModal
+            open={!!shareModal}
+            onClose={() => setShareModal(null)}
+            initialChannel={shareModal.channel || 'whatsapp'}
+            initialTemplate={shareModal.template}
+            docLabel={INVOICE_TYPES[b.invoiceType || b.data?.invoiceType]?.label || 'Invoice'}
+            docNumber={b.invoiceNumber || ''}
+            docDate={b.invoiceDate || b.data?.details?.invoiceDate || ''}
+            dueDate={b.data?.details?.dueDate || b.dueDate || ''}
+            clientName={b.clientName || b.data?.client?.name || ''}
+            clientPhone={getClientPhone(b)}
+            clientEmail={getClientEmail(b)}
+            businessName={b.data?.profile?.businessName || profile?.businessName || ''}
+            currency={b.currency || b.data?.invoiceOptions?.currency || 'INR'}
+            totalAmount={Number(b.totalAmount) || 0}
+            paidAmount={paidVal}
+            upiId={upi}
+            onSendWhatsApp={async ({ phone, message, attachPdf }) => {
+              await sharePdfOnWhatsApp({
+                phone,
+                message,
+                title: `Invoice ${b.invoiceNumber}`,
+                filename: `${b.invoiceNumber || 'Invoice'}.pdf`,
+                getPdfBlob: attachPdf ? () => generateSingleBillPdfBlob(b) : undefined,
+                toast,
+              });
+            }}
+            onSendEmail={(opts) => sendShareEmailDirect(b, opts)}
+            onDownloadPdf={async () => {
+              const blob = await generateSingleBillPdfBlob(b);
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `${String(b.invoiceNumber || 'Invoice').replace(/[\\/:*?"<>|]+/g, '-')}.pdf`;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(url), 4000);
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }

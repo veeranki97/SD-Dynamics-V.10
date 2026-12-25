@@ -37,6 +37,34 @@ const EXPENSE_CATEGORIES = [
   'Repairs & Maintenance', 'Office Expenses', 'Professional Fees', 'Taxes & Duties', 'Other',
 ];
 
+// Smart CA-grade narration keyword classifier for Indian bank statements
+const SMART_DEBIT_RULES = [
+  { re: /\b(gst|cgst|sgst|igst|cbic|gstn|cpin)\b/i, category: 'Taxes & Duties', label: 'GST payment' },
+  { re: /\b(tds|income\s*tax|challan\s*28[01]|tin[- ]?nsdl|traces)\b/i, category: 'Taxes & Duties', label: 'Tax / TDS payment' },
+  { re: /\b(epfo|pf\s*pay|esi|esic|provident)\b/i, category: 'Salaries & Wages', label: 'PF / ESI statutory' },
+  { re: /\b(salary|salaries|wages|payroll|stipend)\b/i, category: 'Salaries & Wages', label: 'Salary / Wages' },
+  { re: /\b(bank\s*ch(?:g|arges)|sms\s*ch(?:g|arge)|folio|neft\s*ch|imps\s*ch|rtgs\s*ch|annual\s*fee|service\s*ch|amc\s*ch|penalty|cheque\s*ret|gst\s*on\s*ch)\b/i, category: 'Bank Charges', label: 'Bank charges' },
+  { re: /\b(petrol|diesel|fuel|hpcl|bpcl|iocl|indian\s*oil|bharat\s*petro|shell|fastag|toll|transport|freight|logistics|uber|ola|rapido)\b/i, category: 'Transport & Fuel', label: 'Fuel / Transport' },
+  { re: /\b(electric|bescom|tsspdcl|apspdcl|tgspdcl|mseb|tata\s*power|adani\s*power|eb\s*bill|power\s*bill)\b/i, category: 'Electricity & Utilities', label: 'Electricity / Utility' },
+  { re: /\b(airtel|jio|bsnl|vodafone|vi\b|broadband|internet|act\s*fiber|telecom|recharge)\b/i, category: 'Telephone & Internet', label: 'Telecom / Internet' },
+  { re: /\b(rent|lease|landlord|house\s*rent|godown\s*rent|office\s*rent)\b/i, category: 'Rent', label: 'Rent / Lease' },
+  { re: /\b(paint(?:ing)?|cement|steel|cable|wire|hardware|plumber|welding|civil|labour|labor|crane|jcb|tractor|site\s*adv|advance|material|polymer|transformer)\b/i, category: 'Site Expenses', label: 'Site / Work expense' },
+  { re: /\b(repair|maint|service\s*cent|spare|workshop)\b/i, category: 'Repairs & Maintenance', label: 'Repair / Maintenance' },
+  { re: /\b(ca\s*fee|audit|legal|advocate|consult|professional|architect)\b/i, category: 'Professional Fees', label: 'Professional fee' },
+  { re: /\b(lic\b|insurance|policy|premium|mediclaim)\b/i, category: 'Office Expenses', label: 'Insurance' },
+  { re: /\b(atm|cash\s*wdl|self\s*chq|cash\s*withdraw)\b/i, category: 'Office Expenses', label: 'Cash / ATM withdrawal' },
+];
+
+function extractCounterparty(narration) {
+  const s = String(narration || '');
+  // Common NEFT/RTGS/IMPS/UPI segments (e.g. NEFT-REF-PARTY NAME-BANK)
+  const neft = s.match(/(?:NEFT|RTGS)[-/\s]+[A-Z0-9]+[-/\s]+([A-Z][A-Z0-9\s.&]{2,40}?)(?:[-/]|$)/i);
+  if (neft?.[1]) return neft[1].trim().replace(/\s+/g, ' ');
+  const upi = s.match(/UPI\/[0-9]+\/[^/]+\/([^/]+)\//i);
+  if (upi?.[1] && !/^[0-9]{10}$/.test(upi[1])) return upi[1].trim();
+  return '';
+}
+
 export default function BankFeedView({ embedded = false } = {}) {
   const [profile, setProfile] = useState(null);
   const [rows, setRows] = useState([]);
@@ -49,7 +77,8 @@ export default function BankFeedView({ embedded = false } = {}) {
   const [busy, setBusy] = useState(false);
   const [fileError, setFileError] = useState('');
   const [fileName, setFileName] = useState('');
-  const [filter, setFilter] = useState('all'); // all | unmatched | matched | duplicate
+  const [filter, setFilter] = useState('all'); // all | suggested | unmatched | matched | duplicate
+  const [searchQuery, setSearchQuery] = useState('');
   const [mappingRow, setMappingRow] = useState(null);
   const [mapType, setMapType] = useState('invoice'); // invoice | purchase | expense | new-expense
   const [mapTargetId, setMapTargetId] = useState('');
@@ -149,28 +178,58 @@ export default function BankFeedView({ embedded = false } = {}) {
       const scored = openInvoices.map(b => {
         let score = 0;
         const reasons = [];
-        const due = (Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0);
+        const due = Math.round(((Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0)) * 100) / 100;
         const invNo = String(b.invoiceNumber || '').toLowerCase();
-        if (invNo && invNo.length >= 4 && narr.includes(invNo.replace(/[^a-z0-9]/g, ''))) {
-          score += 60; reasons.push('Invoice # match');
+        const invClean = invNo.replace(/[^a-z0-9]/g, '');
+        const narrClean = narr.replace(/[^a-z0-9]/g, '');
+        if (invClean.length >= 4 && narrClean.includes(invClean)) {
+          score += 65; reasons.push('Invoice # match');
         } else if (invNo && narr.includes(invNo)) {
-          score += 60; reasons.push('Invoice # match');
+          score += 65; reasons.push('Invoice # match');
         }
+        let suggestedTds = 0;
         if (Math.abs(due - row.credit) <= 1) {
-          score += 45; reasons.push('Exact due');
+          score += 50; reasons.push('Exact due');
         } else if (Math.abs((Number(b.totalAmount) || 0) - row.credit) <= 1) {
-          score += 35; reasons.push('Exact total');
+          score += 40; reasons.push('Exact total');
+        } else if (due > 0 && row.credit >= due * 0.80 && row.credit < due - 1) {
+          // Possible TDS / GST-hold / short-pay receipt (e.g. 1%, 2%, 10% TDS or 18% GST held)
+          const diff = Math.round((due - row.credit) * 100) / 100;
+          const pct = Math.round((diff / due) * 1000) / 10;
+          if ([0.1, 1, 2, 5, 10].some(p => Math.abs(pct - p) <= 0.3)) {
+            score += 32; reasons.push(`TDS? (${pct}% short)`);
+            suggestedTds = diff;
+          } else {
+            score += 18; reasons.push(`Partial (${pct}% less)`);
+          }
         }
         const toks = nameTokens(b.clientName || b.data?.client?.name);
         if (toks.some(t => narr.includes(t))) {
-          score += 30; reasons.push('Client name');
+          score += 35; reasons.push('Client name');
         }
         if (ruleHit?.partyName && String(b.clientName || '').toLowerCase().includes(ruleHit.partyName.toLowerCase())) {
           score += 40; reasons.push('Saved rule');
         }
-        return { type: 'invoice', ref: b, score, reason: reasons.join(' + ') };
+        return { type: 'invoice', ref: b, score, suggestedTds, reason: reasons.join(' + ') };
       }).filter(x => x.score >= 30).sort((a, b) => b.score - a.score);
       out.push(...scored.slice(0, 3));
+
+      // Hint if credit matches a known client even with no open invoice
+      if (!out.length) {
+        const cliHit = (clients || []).find(c => {
+          if (c?.isVendor || c?.type === 'vendor') return false;
+          const toks = nameTokens(c?.name || c?.businessName);
+          return toks.length && toks.some(t => narr.includes(t));
+        });
+        if (cliHit) {
+          out.push({
+            type: 'hint',
+            ref: { party: cliHit.name || cliHit.businessName || '' },
+            score: 35,
+            reason: `Known client: ${cliHit.name || cliHit.businessName} (no open invoice due)`,
+          });
+        }
+      }
     }
 
     if (row.debit > 0) {
@@ -180,10 +239,10 @@ export default function BankFeedView({ embedded = false } = {}) {
         const total = Number(p.totalAmount ?? p.total ?? 0) || 0;
         const due = total - (Number(p.paidAmount) || 0);
         const invNo = String(p.invoiceNumber || p.billNumber || '').toLowerCase();
-        if (invNo && invNo.length >= 3 && narr.includes(invNo)) { score += 60; reasons.push('Bill # match'); }
-        if (Math.abs(due - row.debit) <= 1) { score += 45; reasons.push('Exact due'); }
+        if (invNo && invNo.length >= 3 && narr.includes(invNo)) { score += 65; reasons.push('Bill # match'); }
+        if (Math.abs(due - row.debit) <= 1) { score += 50; reasons.push('Exact due'); }
         const toks = nameTokens(p.vendorName || p.supplierName);
-        if (toks.some(t => narr.includes(t))) { score += 30; reasons.push('Vendor name'); }
+        if (toks.some(t => narr.includes(t))) { score += 35; reasons.push('Vendor name'); }
         if (ruleHit?.partyName && String(p.vendorName || p.supplierName || '').toLowerCase().includes(ruleHit.partyName.toLowerCase())) {
           score += 40; reasons.push('Saved rule');
         }
@@ -194,20 +253,51 @@ export default function BankFeedView({ embedded = false } = {}) {
       const eScored = (expenses || []).filter(e => !e.reconciled).map(e => {
         let score = 0;
         const reasons = [];
-        if (Math.abs((Number(e.amount ?? e.total) || 0) - row.debit) <= 1) { score += 40; reasons.push('Exact amount'); }
+        if (Math.abs((Number(e.amount ?? e.total) || 0) - row.debit) <= 1) { score += 45; reasons.push('Exact amount'); }
         const toks = nameTokens(e.vendorName || e.description || e.category);
         if (toks.some(t => narr.includes(t))) { score += 25; reasons.push('Description match'); }
         return { type: 'expense', ref: e, score, reason: reasons.join(' + ') };
       }).filter(x => x.score >= 40).sort((a, b) => b.score - a.score);
       out.push(...eScored.slice(0, 2));
 
+      // Saved user rule fallback
       if (ruleHit?.type === 'new-expense' && !out.length) {
         out.push({
           type: 'new-expense',
           ref: { category: ruleHit.category || 'Site Expenses', party: ruleHit.partyName || '' },
-          score: 50,
+          score: 70,
           reason: `Rule: "${ruleHit.contains}" → ${ruleHit.category}`,
         });
+      }
+
+      // Vendor master name match -> suggest creating expense for that vendor
+      if (!out.length) {
+        const venHit = (clients || []).find(c => {
+          if (!c?.isVendor && c?.type !== 'vendor') return false;
+          const toks = nameTokens(c?.name || c?.businessName);
+          return toks.length && toks.some(t => narr.includes(t));
+        });
+        if (venHit) {
+          out.push({
+            type: 'new-expense',
+            ref: { category: 'Materials & Consumables', party: venHit.name || venHit.businessName || '' },
+            score: 52,
+            reason: `Vendor match: ${venHit.name || venHit.businessName}`,
+          });
+        }
+      }
+
+      // Smart Indian narration classifier (GST, TDS, Bank Charges, Salary, Fuel, Rent, Site, ATM...)
+      if (!out.length) {
+        const smart = SMART_DEBIT_RULES.find(sr => sr.re.test(narr));
+        if (smart) {
+          out.push({
+            type: 'new-expense',
+            ref: { category: smart.category, party: extractCounterparty(row.narration) },
+            score: 48,
+            reason: `Smart: ${smart.label} → ${smart.category}`,
+          });
+        }
       }
     }
     return out;
@@ -362,13 +452,14 @@ export default function BankFeedView({ embedded = false } = {}) {
     }
   };
 
-  const openMapper = (row) => {
+  const openMapper = (row, topSug = null) => {
     setMappingRow(row);
-    setMapType(row.credit > 0 ? 'invoice' : 'new-expense');
-    setMapTargetId('');
-    setMapCategory('Site Expenses');
-    setMapParty('');
-    setMapTds('');
+    const sType = topSug && topSug.type !== 'hint' ? topSug.type : (row.credit > 0 ? 'invoice' : 'new-expense');
+    setMapType(sType);
+    setMapTargetId(topSug?.ref?.id || '');
+    setMapCategory(topSug?.type === 'new-expense' ? (topSug.ref.category || 'Site Expenses') : 'Site Expenses');
+    setMapParty(topSug?.type === 'new-expense' ? (topSug.ref.party || extractCounterparty(row.narration)) : extractCounterparty(row.narration));
+    setMapTds(topSug?.suggestedTds ? String(topSug.suggestedTds) : '');
     setMapCharges('');
     setMapRetention('');
     setRuleKeyword((nameTokens(row.narration)[0] || '').toUpperCase());
@@ -407,9 +498,15 @@ export default function BankFeedView({ embedded = false } = {}) {
   }), [rows, existingRefs, openInvoices, openPurchases, expenses, rules]);
 
   const visibleRows = annotatedRows.filter(r => {
-    if (filter === 'unmatched') return !r.matched && !r.isDup;
-    if (filter === 'matched') return !!r.matched;
-    if (filter === 'duplicate') return !!r.isDup;
+    if (filter === 'suggested' && !(!r.matched && !r.isDup && r.sug.length > 0)) return false;
+    if (filter === 'unmatched' && !(!r.matched && !r.isDup)) return false;
+    if (filter === 'matched' && !r.matched) return false;
+    if (filter === 'duplicate' && !r.isDup) return false;
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      const hay = `${r.date || ''} ${r.refNo || ''} ${r.narration || ''} ${r.debit || ''} ${r.credit || ''} ${r.matched || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
     return true;
   });
 
@@ -417,8 +514,24 @@ export default function BankFeedView({ embedded = false } = {}) {
     total: annotatedRows.length,
     matched: annotatedRows.filter(r => r.matched).length,
     suggested: annotatedRows.filter(r => !r.matched && !r.isDup && r.sug.length > 0).length,
+    highConf: annotatedRows.filter(r => !r.matched && !r.isDup && r.sug[0] && r.sug[0].type !== 'hint' && r.sug[0].score >= 75).length,
     dup: annotatedRows.filter(r => r.isDup).length,
   }), [annotatedRows]);
+
+  const confirmAllHighConfidence = async () => {
+    const queue = annotatedRows.filter(r => !r.matched && !r.isDup && r.sug[0] && r.sug[0].type !== 'hint' && r.sug[0].score >= 75);
+    if (!queue.length) return;
+    setBusy(true);
+    let ok = 0;
+    for (const row of queue) {
+      try {
+        await confirmMatch(row, row.sug[0]);
+        ok++;
+      } catch { /* skip single error */ }
+    }
+    setBusy(false);
+    toast(`Auto-reconciled ${ok} high-confidence transaction${ok === 1 ? '' : 's'}`, 'success');
+  };
 
   return (
     <div className={embedded ? '' : 'page'}>
@@ -452,62 +565,104 @@ export default function BankFeedView({ embedded = false } = {}) {
       )}
 
       {rows.length > 0 && (
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-          {[
-            { k: 'all', l: `All (${stats.total})` },
-            { k: 'unmatched', l: `Unmatched (${stats.total - stats.matched - stats.dup})` },
-            { k: 'matched', l: `Matched (${stats.matched})` },
-            { k: 'duplicate', l: `Already Posted (${stats.dup})` },
-          ].map(t => (
-            <button key={t.k} type="button" className={`btn btn-sm ${filter === t.k ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFilter(t.k)}>{t.l}</button>
-          ))}
+        <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            {[
+              { k: 'all', l: `All (${stats.total})` },
+              { k: 'suggested', l: `Smart Suggested (${stats.suggested})` },
+              { k: 'unmatched', l: `Unmatched (${stats.total - stats.matched - stats.dup})` },
+              { k: 'matched', l: `Matched (${stats.matched})` },
+              { k: 'duplicate', l: `Already Posted (${stats.dup})` },
+            ].map(t => (
+              <button key={t.k} type="button" className={`btn btn-sm ${filter === t.k ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFilter(t.k)}>{t.l}</button>
+            ))}
+            {stats.highConf > 0 && (
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={confirmAllHighConfidence} style={{ background: '#059669', color: '#fff', borderColor: '#059669' }}>
+                ✓ Confirm High-Conf ({stats.highConf})
+              </button>
+            )}
+          </div>
+          <input
+            type="search"
+            className="form-input"
+            placeholder="Search narration, UTR, amount…"
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            style={{ maxWidth: 260, height: 32, fontSize: 12.5, padding: '4px 10px' }}
+          />
         </div>
       )}
 
-      <div style={{ overflowX: 'auto' }}>
-        <table className="data-table" style={{ width: '100%' }}>
+      <div style={{ overflowX: 'auto', border: '1px solid var(--border)', borderRadius: 10 }}>
+        <table className="data-table" style={{ width: '100%', minWidth: 1020, tableLayout: 'fixed', borderCollapse: 'collapse' }}>
+          <colgroup>
+            <col style={{ width: 96 }} />
+            <col style={{ width: 132 }} />
+            <col style={{ width: '28%' }} />
+            <col style={{ width: 112 }} />
+            <col style={{ width: 112 }} />
+            <col style={{ width: '24%' }} />
+            <col style={{ width: 136 }} />
+          </colgroup>
           <thead>
             <tr>
-              <th>Date</th><th>Ref / UTR</th><th>Narration</th>
-              <th className="text-end">Debit</th><th className="text-end">Credit</th>
-              <th>Suggested Match</th><th style={{ minWidth: 165 }}>Action</th>
+              <th style={{ padding: '10px 8px' }}>Date</th>
+              <th style={{ padding: '10px 8px' }}>Ref / UTR</th>
+              <th style={{ padding: '10px 10px' }}>Narration</th>
+              <th className="text-end" style={{ padding: '10px 10px', textAlign: 'right' }}>Debit</th>
+              <th className="text-end" style={{ padding: '10px 10px', textAlign: 'right' }}>Credit</th>
+              <th style={{ padding: '10px 10px' }}>Suggested Match</th>
+              <th style={{ padding: '10px 8px', textAlign: 'center' }}>Action</th>
             </tr>
           </thead>
           <tbody>
             {visibleRows.map(r => (
               <tr key={r.id} style={r.matched ? { background: '#f0fdf4' } : (r.isDup ? { background: '#fffbeb' } : undefined)}>
-                <td style={{ whiteSpace: 'nowrap' }}>{r.date}</td>
-                <td style={{ fontFamily: 'monospace', fontSize: 11 }}>{r.refNo || '—'}</td>
-                <td style={{ maxWidth: 320, overflowWrap: 'anywhere' }}>{r.narration}</td>
-                <td className="text-end" style={{ color: r.debit ? '#dc2626' : undefined }}>{r.debit ? formatCurrency(r.debit) : '—'}</td>
-                <td className="text-end" style={{ color: r.credit ? '#059669' : undefined }}>{r.credit ? formatCurrency(r.credit) : '—'}</td>
-                <td>
+                <td style={{ padding: '9px 8px', whiteSpace: 'nowrap', fontSize: 12.5 }}>{r.date}</td>
+                <td style={{ padding: '9px 8px', fontFamily: 'monospace', fontSize: 10.8, overflowWrap: 'anywhere', wordBreak: 'break-all', overflow: 'hidden' }}>{r.refNo || '—'}</td>
+                <td style={{ padding: '9px 10px', fontSize: 12.2, lineHeight: 1.38, overflowWrap: 'anywhere', wordBreak: 'break-word', overflow: 'hidden' }} title={r.narration}>{r.narration}</td>
+                <td className="text-end" style={{ padding: '9px 10px', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: r.debit ? 600 : 400, color: r.debit ? '#dc2626' : '#94a3b8' }}>{r.debit ? formatCurrency(r.debit) : '—'}</td>
+                <td className="text-end" style={{ padding: '9px 10px', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: r.credit ? 600 : 400, color: r.credit ? '#059669' : '#94a3b8' }}>{r.credit ? formatCurrency(r.credit) : '—'}</td>
+                <td style={{ padding: '9px 10px', overflowWrap: 'anywhere', wordBreak: 'break-word', overflow: 'hidden' }}>
                   {r.matched ? (
-                    <span style={{ color: '#059669', fontWeight: 600 }}>✓ {r.matched}</span>
+                    <span style={{ color: '#059669', fontWeight: 600, fontSize: 12 }}>✓ {r.matched}</span>
                   ) : r.isDup ? (
-                    <span style={{ color: '#b45309', fontWeight: 600 }}>Already posted (UTR match)</span>
+                    <span style={{ color: '#b45309', fontWeight: 600, fontSize: 12 }}>Already posted (UTR match)</span>
                   ) : r.sug.length > 0 ? (
                     r.sug.slice(0, 2).map((s, i) => (
-                      <div key={i} style={{ fontSize: 12 }}>
-                        <strong>
-                          {s.type === 'invoice' ? s.ref.invoiceNumber
-                            : s.type === 'purchase' ? `Bill ${s.ref.invoiceNumber || s.ref.billNumber || s.ref.id}`
-                            : s.type === 'expense' ? `Exp: ${s.ref.category || s.ref.description}`
-                            : `New Exp: ${s.ref.category}`}
-                        </strong>
-                        {s.type !== 'new-expense' && ` (${formatCurrency(s.type === 'invoice' ? s.ref.totalAmount : (s.ref.totalAmount ?? s.ref.amount ?? 0))})`}
-                        {s.reason && <span style={{ color: '#64748b' }}> · {s.reason}</span>}
+                      <div key={i} style={{ fontSize: 11.6, lineHeight: 1.35, marginBottom: i > 0 ? 3 : 0 }}>
+                        {s.type === 'hint' ? (
+                          <span style={{ color: '#0369a1', fontWeight: 600 }}>{s.reason}</span>
+                        ) : (
+                          <>
+                            <span style={{
+                              display: 'inline-block', fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 4, marginRight: 5,
+                              background: s.score >= 75 ? '#dcfce7' : (s.score >= 50 ? '#dbeafe' : '#f1f5f9'),
+                              color: s.score >= 75 ? '#166534' : (s.score >= 50 ? '#1d4ed8' : '#475569'),
+                            }}>
+                              {s.score >= 75 ? 'HIGH' : (s.score >= 50 ? 'MED' : 'SUG')}
+                            </span>
+                            <strong>
+                              {s.type === 'invoice' ? s.ref.invoiceNumber
+                                : s.type === 'purchase' ? `Bill ${s.ref.invoiceNumber || s.ref.billNumber || s.ref.id}`
+                                : s.type === 'expense' ? `Exp: ${s.ref.category || s.ref.description}`
+                                : s.ref.category}
+                            </strong>
+                            {s.type !== 'new-expense' && ` (${formatCurrency(s.type === 'invoice' ? s.ref.totalAmount : (s.ref.totalAmount ?? s.ref.amount ?? 0))})`}
+                            {s.reason && <div style={{ color: '#64748b', fontSize: 10.8 }}>{s.reason}</div>}
+                          </>
+                        )}
                       </div>
                     ))
-                  ) : <span style={{ color: '#94a3b8' }}>No auto-match</span>}
+                  ) : <span style={{ color: '#94a3b8', fontSize: 12 }}>No auto-match</span>}
                 </td>
-                <td>
+                <td style={{ padding: '9px 8px', textAlign: 'center', verticalAlign: 'middle' }}>
                   {!r.matched && !r.isDup && (
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {r.sug[0] && (
-                        <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => confirmMatch(r, r.sug[0])}>Confirm</button>
+                    <div style={{ display: 'flex', gap: 5, justifyContent: 'center', flexWrap: 'wrap' }}>
+                      {r.sug[0] && r.sug[0].type !== 'hint' && (
+                        <button type="button" className="btn btn-sm btn-primary" style={{ padding: '3px 8px', fontSize: 11.5 }} disabled={busy} onClick={() => confirmMatch(r, r.sug[0])}>Confirm</button>
                       )}
-                      <button type="button" className="btn btn-sm btn-secondary" disabled={busy} onClick={() => openMapper(r)}>Map</button>
+                      <button type="button" className="btn btn-sm btn-secondary" style={{ padding: '3px 9px', fontSize: 11.5 }} disabled={busy} onClick={() => openMapper(r, r.sug[0])}>Map</button>
                     </div>
                   )}
                 </td>

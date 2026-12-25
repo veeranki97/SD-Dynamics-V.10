@@ -9,6 +9,7 @@ import { isCancelled, isConverted } from '../utils/revenueFilter';
 import { planBulkAllocation } from '../utils/bulkPayment';
 import UnassignedBanner from './UnassignedBanner';
 import { toast } from './Toast';
+import { getPrintSettings, drawUniversalDocHeader, drawUniversalSignatureBox, drawUniversalDocFooter } from '../utils/printSettings';
 import { confirmAction } from './ConfirmModal';
 import { useUnsavedGuard } from './UnsavedGuardModal';
 import PageHeader from './PageHeader';
@@ -336,33 +337,149 @@ export default function ReceiptVoucher() {
   const downloadReceiptPdf = async (receipt) => {
     try {
       const { jsPDF } = await import('jspdf');
-      const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
-      const pageW = doc.internal.pageSize.getWidth();
-      const mx = 18;
-      let y = 20;
-      const rcpNo = receipt.receiptNumber || receipt.receiptNo || receipt.number || receipt.id || 'Receipt';
+      const ps = getPrintSettings();
+      const prof = profile || {};
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+      const pageW = 210;
+      const mx = 16;
+      const usableW = pageW - mx * 2;
+      const isVendor = receipt.paymentType === 'vendor' || receipt.direction === 'out';
+      const title = isVendor ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT';
+      const rcpNo = String(receipt.receiptNumber || receipt.receiptNo || receipt.number || receipt.id || 'Receipt');
       const amt = Number(receipt.amount || receipt.paidAmount || 0) || 0;
-      const party = receipt.clientName || receipt.partyName || receipt.party || '';
-      const inv = receipt.invoiceNumber || receipt.againstInvoice || receipt.billNumber || '';
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(14);
-      doc.text('PAYMENT RECEIPT', pageW / 2, y, { align: 'center' });
-      y += 8;
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(10);
-      doc.text('Receipt No: ' + rcpNo, mx, y); y += 6;
-      doc.text('Date: ' + String(receipt.date || receipt.paymentDate || ''), mx, y); y += 6;
-      doc.text('Received from: ' + party, mx, y); y += 6;
-      if (inv) { doc.text('Against invoice: ' + inv, mx, y); y += 6; }
-      doc.text('Mode: ' + String(receipt.mode || receipt.paymentMode || '—'), mx, y); y += 6;
-      if (receipt.note) { doc.text('Note: ' + String(receipt.note).slice(0, 80), mx, y); y += 6; }
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(12);
-      doc.text('Amount: ₹' + amt.toLocaleString('en-IN', { minimumFractionDigits: 2 }), mx, y); y += 12;
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(100);
-      doc.text('Computer-generated receipt · SD Dynamics', pageW / 2, y, { align: 'center' });
+      const tdsAmt = Number(receipt.tdsAmount || receipt.tds || 0) || 0;
+      const party = String(receipt.clientName || receipt.partyName || receipt.party || '—');
+      const partyAddr = String(receipt.clientAddress || receipt.partyAddress || '').trim();
+      const inv = String(receipt.invoiceNumber || receipt.againstInvoice || receipt.billNumber || '').trim();
+      const modeRaw = String(receipt.mode || receipt.paymentMode || '—').replace(/-/g, ' ');
+      const mode = modeRaw.replace(/\b\w/g, c => c.toUpperCase());
+      const refNo = String(receipt.referenceNo || receipt.utr || receipt.bankRef || '').trim();
+      const rawDate = String(receipt.date || receipt.paymentDate || '');
+      const dateLabel = rawDate && !Number.isNaN(new Date(rawDate).getTime())
+        ? new Date(rawDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+        : (rawDate || '—');
+      const safeTxt = (s) => String(s ?? '')
+        .replace(/₹/g, 'Rs. ')
+        .replace(/[\u2013\u2014\u2212]/g, '-')
+        .replace(/[\u2018\u2019]/g, "'")
+        .replace(/[\u201c\u201d]/g, '"')
+        .replace(/[^\x09\x0a\x0d\x20-\x7e]/g, ' ');
+      const fmtRs = (n) => 'Rs. ' + (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+      // 1) Universal white-BG letterhead with logo
+      let y = drawUniversalDocHeader(doc, {
+        profile: prof,
+        title,
+        subtitle: `Receipt No.: ${rcpNo}`,
+        pageW,
+        marginX: mx,
+        accentRgb: [30, 58, 138],
+        centered: false,
+      });
+
+      // 2) Receipt Meta Strip (Receipt No. | Date | Payment Mode)
+      const colW = usableW / 3;
+      doc.setDrawColor(17, 24, 39);
+      doc.setLineWidth(0.28);
+      doc.setFillColor(248, 250, 252);
+      doc.rect(mx, y, usableW, 14, 'FD');
+      doc.line(mx + colW, y, mx + colW, y + 14);
+      doc.line(mx + colW * 2, y, mx + colW * 2, y + 14);
+      const metaItems = [
+        [isVendor ? 'VOUCHER NO.' : 'RECEIPT NO.', rcpNo],
+        ['DATE', dateLabel],
+        ['PAYMENT MODE', mode],
+      ];
+      metaItems.forEach(([k, v], i) => {
+        const cx = mx + i * colW + 3;
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(7.0); doc.setTextColor(100, 116, 139);
+        doc.text(k, cx, y + 4.8);
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9.0); doc.setTextColor(17, 24, 39);
+        doc.text(doc.splitTextToSize(safeTxt(v), colW - 6)[0] || '—', cx, y + 10.2);
+      });
+      y += 20;
+
+      // 3) Structured Particulars Table
+      const rowDefs = [
+        [isVendor ? 'Paid To' : 'Received With Thanks From', safeTxt(party) + (partyAddr ? `\n${safeTxt(partyAddr)}` : '')],
+        ['Against Invoice / Bill', inv ? safeTxt(inv) : 'On Account / Advance'],
+        ['Reference / UTR / Cheque No.', refNo ? safeTxt(refNo) : '—'],
+      ];
+      if (tdsAmt > 0) rowDefs.push(['TDS Deducted', fmtRs(tdsAmt)]);
+      if (receipt.workOrderNo) rowDefs.push(['Work Order Ref.', safeTxt(receipt.workOrderNo)]);
+      if (receipt.note) rowDefs.push(['Remarks / Narration', safeTxt(receipt.note)]);
+
+      // Header bar
+      doc.setFillColor(30, 58, 138);
+      doc.rect(mx, y, usableW, 7.5, 'F');
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(8.0); doc.setTextColor(255, 255, 255);
+      doc.text('PARTICULARS', mx + 3.5, y + 5.0);
+      doc.text('DETAILS', mx + 64, y + 5.0);
+      y += 7.5;
+
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.22);
+      rowDefs.forEach(([label, val], idx) => {
+        const valLines = doc.splitTextToSize(String(val || '—'), usableW - 68);
+        const rh = Math.max(9.5, valLines.length * 4.4 + 4.4);
+        if (idx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(mx, y, usableW, rh, 'F');
+        }
+        doc.rect(mx, y, usableW, rh, 'S');
+        doc.line(mx + 60, y, mx + 60, y + rh);
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(8.4); doc.setTextColor(51, 65, 85);
+        doc.text(label, mx + 3.5, y + 6.0);
+        doc.setFont('helvetica', idx === 0 ? 'bold' : 'normal'); doc.setFontSize(8.8); doc.setTextColor(17, 24, 39);
+        doc.text(valLines, mx + 64, y + 6.0);
+        y += rh;
+      });
+      y += 6;
+
+      // 4) Highlighted Amount Box (uses "Rs. " — never broken "¹" glyph!)
+      doc.setFillColor(241, 245, 249);
+      doc.setDrawColor(30, 58, 138);
+      doc.setLineWidth(0.45);
+      doc.rect(mx, y, usableW, 20, 'FD');
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(8.2); doc.setTextColor(71, 85, 105);
+      doc.text(isVendor ? 'TOTAL AMOUNT PAID' : 'TOTAL AMOUNT RECEIVED', mx + 5, y + 6.8);
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(15, 23, 42);
+      doc.text(fmtRs(amt), pageW - mx - 5, y + 12.2, { align: 'right' });
+
+      let words = '';
+      try { words = numberToWords(amt); } catch { words = ''; }
+      if (words) {
+        doc.setFont('helvetica', 'italic'); doc.setFontSize(8.2); doc.setTextColor(51, 65, 85);
+        doc.text(doc.splitTextToSize(`Amount in Words: ${safeTxt(words)}`, usableW - 10), mx + 5, y + 16.5);
+      }
+      y += 28;
+
+      // 5) Acknowledgement note on left + Universal Monochrome Signature Box on right
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.8); doc.setTextColor(71, 85, 105);
+      const ack = isVendor
+        ? 'This voucher acknowledges payment released against the reference above.'
+        : 'Thank you for your payment. Receipt is subject to realisation of cheque / bank transfer.';
+      doc.text(doc.splitTextToSize(ack, usableW * 0.52), mx, y + 8);
+      if (receipt.note) {
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.setTextColor(51, 65, 85);
+        doc.text('Note:', mx, y + 20);
+        doc.setFont('helvetica', 'normal');
+        doc.text(doc.splitTextToSize(safeTxt(receipt.note), usableW * 0.52), mx, y + 24.5);
+      }
+
+      drawUniversalSignatureBox(doc, {
+        profile: prof,
+        ps,
+        rightX: pageW - mx,
+        topY: y,
+        docTitle: title,
+        docNumber: rcpNo,
+        showStamp: true,
+        stampLeftMinX: pageW / 2,
+      });
+
+      // 6) Universal Footer
+      drawUniversalDocFooter(doc, { label: title, pageW, marginX: mx });
       doc.save(String(rcpNo).replace(/[/\\:*?"<>|]+/g, '-') + '.pdf');
     } catch (e) {
       console.error(e);

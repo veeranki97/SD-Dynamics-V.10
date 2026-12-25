@@ -5,6 +5,24 @@ import { getFinancialYearLabel } from './utils';
 
 const API = '/api';
 
+// Fast client-side GET cache (10s TTL) + in-flight request deduplication.
+// Automatically cleared on ANY write (POST/PUT/PATCH/DELETE) or company switch.
+const _getCache = new Map();
+const _inFlightGets = new Map();
+let _lastCacheScope = '';
+const GET_CACHE_TTL_MS = 10000;
+const CACHEABLE_GET_RE = /^\/api\/(bills|clients|products|expenses|purchases|receipts|workorders|purchaseorders|costcenters|accounts|templates|documents|profile)(\?.*)?$/;
+
+export function invalidateApiCache(prefix = '') {
+  if (!prefix) {
+    _getCache.clear();
+    return;
+  }
+  for (const k of _getCache.keys()) {
+    if (k.startsWith(prefix)) _getCache.delete(k);
+  }
+}
+
 export async function apiFetch(url, options = {}) {
   let sessionToken = '';
   let activeProfId = '';
@@ -16,6 +34,28 @@ export async function apiFetch(url, options = {}) {
     activeProfGstin = sessionStorage.getItem('sd_active_profile_gstin') || '';
     activeRole = sessionStorage.getItem('sd_local_role') || localStorage.getItem('sd_local_role') || '';
   } catch (_) {}
+
+  const scope = `${activeProfId}|${activeProfGstin}`;
+  if (scope !== _lastCacheScope) {
+    _getCache.clear();
+    _inFlightGets.clear();
+    _lastCacheScope = scope;
+  }
+
+  const method = String(options.method || 'GET').toUpperCase();
+  const isMutation = method !== 'GET' && method !== 'HEAD';
+  const cacheable = !isMutation && !options.noCache && CACHEABLE_GET_RE.test(String(url || ''));
+  const cacheKey = `${scope}::${url}`;
+
+  if (cacheable) {
+    const hit = _getCache.get(cacheKey);
+    if (hit && (Date.now() - hit.ts) < GET_CACHE_TTL_MS) {
+      return hit.data;
+    }
+    const inflight = _inFlightGets.get(cacheKey);
+    if (inflight) return inflight;
+  }
+
   const headers = {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
@@ -27,32 +67,49 @@ export async function apiFetch(url, options = {}) {
   if (activeProfId) headers['X-Company-Profile-Id'] = activeProfId;
   if (activeProfGstin) headers['X-Company-Gstin'] = activeProfGstin;
   if (activeRole) headers['X-SD-Role'] = activeRole;
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    ...options,
-    headers,
-  });
-  if (!res.ok) {
-    let body = null;
-    try { body = await res.json(); } catch { /* non-JSON body */ }
-    // PIN screen lock: UI thought it was unlocked but server rejected the session
-    // (common after node server restart — old random tokens were memory-only).
-    if (res.status === 401 && (body?.code === 'app-locked' || /app locked/i.test(String(body?.error || '')))) {
-      try {
-        sessionStorage.removeItem('sd_app_unlocked');
-        sessionStorage.removeItem('sd_session_token');
-      } catch (_) {}
-      try {
-        window.dispatchEvent(new CustomEvent('sd-app-lock-required', { detail: body }));
-      } catch (_) {}
+
+  const doFetch = (async () => {
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      ...options,
+      headers,
+    });
+    if (!res.ok) {
+      let body = null;
+      try { body = await res.json(); } catch { /* non-JSON body */ }
+      // PIN screen lock: UI thought it was unlocked but server rejected the session
+      // (common after node server restart — old random tokens were memory-only).
+      if (res.status === 401 && (body?.code === 'app-locked' || /app locked/i.test(String(body?.error || '')))) {
+        try {
+          sessionStorage.removeItem('sd_app_unlocked');
+          sessionStorage.removeItem('sd_session_token');
+        } catch (_) {}
+        try {
+          window.dispatchEvent(new CustomEvent('sd-app-lock-required', { detail: body }));
+        } catch (_) {}
+      }
+      const err = new Error(body?.error || ('API error: ' + res.status));
+      err.status = res.status;
+      err.body = body;
+      throw err;
     }
-    const err = new Error(body?.error || ('API error: ' + res.status));
-    err.status = res.status;
-    err.body = body;
-    throw err;
+    const data = await res.json();
+    if (isMutation) {
+      _getCache.clear();
+    } else if (cacheable) {
+      _getCache.set(cacheKey, { data, ts: Date.now() });
+    }
+    return data;
+  })();
+
+  if (cacheable) {
+    _inFlightGets.set(cacheKey, doFetch);
+    doFetch.finally(() => {
+      if (_inFlightGets.get(cacheKey) === doFetch) _inFlightGets.delete(cacheKey);
+    });
   }
-  return res.json();
+  return doFetch;
 }
 
 // ---- Invoice Number Settings ----
@@ -270,6 +327,17 @@ export const saveBill = async (bill, { overwrite = false, force = false } = {}) 
 
 export const getAllBills = async () => {
   return apiFetch(`${API}/bills`);
+};
+
+// Fast slim list for 2,000+ bill dashboards: strips embedded base64 logo/signature (~98% smaller).
+// Always call getBillById(id) before printing, PDF export, or editing a single invoice.
+export const getAllBillsSlim = async () => {
+  return apiFetch(`${API}/bills?slim=1`);
+};
+
+export const getBillById = async (id) => {
+  if (!id) return null;
+  return apiFetch(`${API}/bills/${encodeURIComponent(id)}`);
 };
 
 export const deleteBill = async (id) => {

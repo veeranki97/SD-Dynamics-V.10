@@ -8,7 +8,7 @@ const ActivityLogView = lazy(() => import('./components/ActivityLogView'));
 const DashboardChartSettings = lazy(() => import('./components/DashboardChartSettings'));
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { Home, FileText, Settings, Plus, Users, UserCheck, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Clock, Calculator, HardDrive, SlidersHorizontal, Menu, ClipboardList, ShoppingBag, Banknote, Activity, History, HeartPulse, Database, ShieldCheck, Target, CheckSquare, Scale, Landmark, ScrollText, Truck, Layers } from 'lucide-react';
-import { getAllProfiles, getProfile, saveProfile, getEnabledModules, getAllBills, getAllProducts, getStockAlertSettings, getAllClients } from './store';
+import { getAllProfiles, getProfile, saveProfile, getEnabledModules, getAllBills, getBillById, getAllProducts, getStockAlertSettings, getAllClients } from './store';
 import { isModuleEnabled, getUpcomingFilings } from './utils';
 
 import Dashboard from './components/Dashboard';
@@ -461,15 +461,29 @@ function App() {
     setCurrentView('new');
   };
 
-  const handleEditInvoice = (bill) => {
+  const handleEditInvoice = async (bill) => {
     sessionStorage.removeItem('gst_invoiceDraft');
-    setEditingBill(bill);
+    let target = bill;
+    if (bill?._slim && bill?.id) {
+      try {
+        const full = await getBillById(bill.id);
+        if (full?.id) target = full;
+      } catch { /* fallback to slim bill */ }
+    }
+    setEditingBill(target);
     setCurrentView('new');
   };
 
-  const handleDuplicateInvoice = (bill) => {
+  const handleDuplicateInvoice = async (bill) => {
     sessionStorage.removeItem('gst_invoiceDraft');
-    const clone = JSON.parse(JSON.stringify(bill));
+    let srcBill = bill;
+    if (bill?._slim && bill?.id) {
+      try {
+        const full = await getBillById(bill.id);
+        if (full?.id) srcBill = full;
+      } catch { /* fallback */ }
+    }
+    const clone = JSON.parse(JSON.stringify(srcBill));
     clone._isDuplicate = true;
     delete clone.id;
     clone.invoiceNumber = '';
@@ -603,7 +617,7 @@ function App() {
     { id: 'purchases', icon: ShoppingCart, label: 'Purchase Bills', module: 'purchases', group: 'Purchases & Expenses' },
     { id: 'expenses', icon: Wallet, label: 'Expenses', module: 'expenses', group: 'Purchases & Expenses' },
     { id: 'workorders', icon: ClipboardList, label: 'Work Orders', module: 'workorders', group: 'Operations' },
-    { id: 'documents', icon: ScrollText, label: 'Letters & BDV', group: 'Operations' },
+    { id: 'documents', icon: ScrollText, label: 'Letters & BDV', module: 'lettersBdv', group: 'Operations' },
     { id: 'costcenters', icon: Database, label: 'Master data', module: 'settings', group: 'Operations' },
     // Services catalog lives inside Master data → Services tab (single source of truth; 'inventory' route kept as alias)
     { id: 'receipts', icon: Receipt, label: 'Receipts', module: 'receipts', group: 'Cash & Banking' },

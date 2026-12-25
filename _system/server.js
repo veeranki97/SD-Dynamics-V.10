@@ -4,6 +4,7 @@ import express from 'express';
 // where `cors()` echoed `*` for every origin.
 import fs from 'fs';
 import os from 'os';
+import zlib from 'zlib';
 import crypto from 'crypto';
 import { registerMailRoutes } from './src/mailRoutes.js';
 import path from 'path';
@@ -309,7 +310,7 @@ const ERRORS_LOG = path.join(DATA_DIR, 'errors.log');
 // external edits until a POST/DELETE happened to invalidate. Now: any
 // cached entry older than 5 seconds is treated as stale and re-read.
 const dirCache = {};
-const DIR_CACHE_TTL_MS = 15000;
+const DIR_CACHE_TTL_MS = 60000;
 function invalidateCache(dir) { delete dirCache[dir]; }
 
 // Helper: read all JSON files from a directory (cached, 5s TTL)
@@ -754,22 +755,74 @@ function filterByActiveCompany(list, req) {
   return list.filter((rec) => recordBelongsToActiveCompany(rec, req));
 }
 
+// Strip heavy embedded base64 images (~190 KB/bill -> ~4 KB/bill) for fast 2,000+ bill list views.
+function stripBillMedia(b) {
+  if (!b || typeof b !== 'object') return b;
+  const prof = b?.data?.profile;
+  if (!prof || typeof prof !== 'object') return { ...b, _slim: true };
+  const hasHeavy = (typeof prof.logo === 'string' && prof.logo.length > 200)
+    || (typeof prof.signature === 'string' && prof.signature.length > 200)
+    || (typeof prof.qrImage === 'string' && prof.qrImage.length > 200);
+  if (!hasHeavy) return b;
+  const nextProf = { ...prof };
+  if (typeof nextProf.logo === 'string' && nextProf.logo.length > 200) delete nextProf.logo;
+  if (typeof nextProf.signature === 'string' && nextProf.signature.length > 200) delete nextProf.signature;
+  if (typeof nextProf.qrImage === 'string' && nextProf.qrImage.length > 200) delete nextProf.qrImage;
+  return { ...b, _slim: true, data: { ...b.data, profile: nextProf } };
+}
+
+function sendJsonGzip(req, res, payload) {
+  const raw = JSON.stringify(payload);
+  const enc = String(req.headers['accept-encoding'] || '');
+  if (raw.length > 16384 && enc.includes('gzip')) {
+    try {
+      const gz = zlib.gzipSync(Buffer.from(raw, 'utf8'));
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      return res.end(gz);
+    } catch { /* fallback plain */ }
+  }
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  return res.end(raw);
+}
+
 app.get('/api/bills', (req, res) => {
   try {
     const includeDeleted = req.query.includeDeleted === '1';
+    const slim = req.query.slim === '1' || req.query.slim === 'true';
     const limit = req.query.limit != null ? Number(req.query.limit) : null;
     const offset = req.query.offset != null ? Number(req.query.offset) : 0;
     const status = req.query.status || undefined;
     const q = req.query.q || undefined;
     if (limit != null && limit > 0 && isSqliteReady()) {
-      const items = filterByActiveCompany(sqliteList('bills', { includeDeleted, limit, offset, status, q }) || [], req);
+      const rawItems = filterByActiveCompany(sqliteList('bills', { includeDeleted, limit, offset, status, q }) || [], req);
+      const items = slim ? rawItems.map(stripBillMedia) : rawItems;
       const total = items.length;
-      return res.json({ items, total, limit, offset });
+      return sendJsonGzip(req, res, { items, total, limit, offset });
     }
     let list = filterByActiveCompany(readAllFromDir('bills', { includeDeleted }), req);
     if (status) list = list.filter((b) => String(b.status || '') === status);
     list.sort((a, b) => new Date(b.invoiceDate || b.date || b.createdAt || 0) - new Date(a.invoiceDate || a.date || a.createdAt || 0));
-    res.json(list);
+    if (slim) list = list.map(stripBillMedia);
+    sendJsonGzip(req, res, list);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/bills/:id', (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ error: 'Missing bill id' });
+    let bill = null;
+    if (isSqliteReady()) {
+      try { bill = sqliteGet('bills', id) || null; } catch { /* fallback file */ }
+    }
+    if (!bill) {
+      const fp = path.join(DATA_DIR, 'bills', safeFileName(id) + '.json');
+      if (fs.existsSync(fp)) bill = readJSON(fp, null);
+    }
+    if (!bill) return res.status(404).json({ error: 'Bill not found' });
+    res.json(bill);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -980,6 +1033,17 @@ app.post('/api/bills', (req, res) => {
   let beforeBill = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
   if (!beforeBill && typeof sqliteGet === 'function' && isSqliteReady && isSqliteReady()) {
     try { beforeBill = sqliteGet('bills', bill.id) || null; } catch { /* */ }
+  }
+  // Never wipe historical embedded logo/signature when saving back a slim list bill
+  if (bill._slim) {
+    if (beforeBill?.data?.profile && bill.data?.profile) {
+      for (const mk of ['logo', 'signature', 'qrImage']) {
+        if (!bill.data.profile[mk] && beforeBill.data.profile[mk]) {
+          bill.data.profile[mk] = beforeBill.data.profile[mk];
+        }
+      }
+    }
+    delete bill._slim;
   }
   // Industry-standard quotation / estimate / proforma revision numbering (R0, R1, R2...)
   // Keeps base document number intact (e.g. QUO/2026-27/006) and increments revision ONLY on meaningful edits.
@@ -3557,31 +3621,40 @@ function runControlScript(scriptPath) {
   });
 }
 
+let _cpDataSizeCache = { bytes: 0, ts: 0 };
+let _cpAppVersion = '';
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+  _cpAppVersion = pkg?.version || '';
+} catch { /* ignore */ }
+
 app.get('/api/control-panel/status', (req, res) => {
-  const dataSize = (() => {
-    try {
-      let total = 0;
-      const walk = (dir) => {
-        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-          const p = path.join(dir, entry.name);
-          if (entry.isDirectory()) walk(p);
-          else { try { total += fs.statSync(p).size; } catch { /* ignore */ } }
-        }
-      };
-      if (fs.existsSync(DATA_DIR)) walk(DATA_DIR);
-      return total;
-    } catch { return 0; }
-  })();
-  // Port is bound in startServer() below; read it back from the socket
-  // address at request time rather than relying on a module-level const
-  // that doesn't exist. Falls back to the persisted preference for the
-  // edge case where the request arrives before activeServer is set.
+  const now = Date.now();
+  let dataSize = _cpDataSizeCache.bytes;
+  if (!_cpDataSizeCache.ts || (now - _cpDataSizeCache.ts) > 30000) {
+    dataSize = (() => {
+      try {
+        let total = 0;
+        const walk = (dir) => {
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const p = path.join(dir, entry.name);
+            if (entry.isDirectory()) walk(p);
+            else { try { total += fs.statSync(p).size; } catch { /* ignore */ } }
+          }
+        };
+        if (fs.existsSync(DATA_DIR)) walk(DATA_DIR);
+        return total;
+      } catch { return 0; }
+    })();
+    _cpDataSizeCache = { bytes: dataSize, ts: now };
+  }
   let activePort = STARTING_PORT;
   try {
     const addr = activeServer && activeServer.address();
     if (addr && typeof addr === 'object' && addr.port) activePort = addr.port;
   } catch { /* keep fallback */ }
   res.json({
+    appVersion: _cpAppVersion,
     platform: process.platform,
     node: process.version,
     controlScriptsAvailable: !!controlScriptDir,
@@ -3623,8 +3696,9 @@ app.post('/api/control-panel/open-backups-folder', (req, res) => {
   } catch (e) { res.json({ ok: false, error: e.message }); }
 });
 
-/** In-app "Move to another PC" — ZIP of data folder (no launcher scripts required). */
+/** In-app "Move to another PC" — ZIP of unlocked data snapshot (no file-lock error on SQLite!). */
 app.post('/api/control-panel/export-move', async (req, res) => {
+  const stagingDir = path.join(os.tmpdir(), 'sd-move-stage-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7));
   try {
     const desktop = path.join(process.env.USERPROFILE || process.env.HOME || DATA_DIR, 'Desktop');
     const outDir = fs.existsSync(desktop) ? desktop : path.join(DATA_DIR, 'backups');
@@ -3633,23 +3707,33 @@ app.post('/api/control-panel/export-move', async (req, res) => {
     const zipName = 'SD-Dynamics-Move-' + stamp + '.zip';
     const zipPath = path.join(outDir, zipName);
 
-    // Prefer PowerShell Compress-Archive on Windows; zip CLI elsewhere
+    // Stage an unlocked, consistent snapshot (uses sqliteBackupTo so live sd-dynamics.sqlite is NEVER locked!)
+    await copyDataSnapshotSafe(stagingDir);
+    // Scrub PIN hash/salt for security before exporting
+    try {
+      const metaStage = path.join(stagingDir, 'meta.json');
+      if (fs.existsSync(metaStage)) {
+        const m = JSON.parse(fs.readFileSync(metaStage, 'utf8'));
+        fs.writeFileSync(metaStage, JSON.stringify(scrubAppLockForExport(m), null, 2), 'utf8');
+      }
+    } catch (e) { console.warn('[export-move] appLock scrub:', e.message); }
+
+    // Zip the unlocked staging directory
     await new Promise((resolve, reject) => {
       let child;
       if (process.platform === 'win32') {
-        // Exclude nested backups to keep ZIP smaller (user can copy backups separately)
         const ps = [
           "$ErrorActionPreference='Stop'",
-          "$src = " + JSON.stringify(DATA_DIR),
+          "$src = " + JSON.stringify(stagingDir),
           "$dst = " + JSON.stringify(zipPath),
           "if (Test-Path $dst) { Remove-Item $dst -Force }",
-          "$items = Get-ChildItem -LiteralPath $src -Force | Where-Object { $_.Name -notin @('backups','port.txt','errors.log') }",
+          "$items = Get-ChildItem -LiteralPath $src -Force",
           "if (-not $items) { throw 'Data folder empty' }",
           "Compress-Archive -Path ($items.FullName) -DestinationPath $dst -CompressionLevel Optimal",
         ].join('; ');
         child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { windowsHide: true });
       } else {
-        child = spawn('zip', ['-r', '-q', zipPath, '.'], { cwd: DATA_DIR, windowsHide: true });
+        child = spawn('zip', ['-r', '-q', zipPath, '.'], { cwd: stagingDir, windowsHide: true });
       }
       let err = '';
       child.stderr.on('data', (d) => { err += String(d); });
@@ -3666,10 +3750,12 @@ app.post('/api/control-panel/export-move', async (req, res) => {
       else spawn('xdg-open', [outDir], { detached: true }).unref();
     } catch (_) {}
 
-    res.json({ ok: true, path: zipPath, folder: outDir, message: 'ZIP created. Copy it to the new PC, install the app, then Restore or copy data folder.' });
+    res.json({ ok: true, path: zipPath, folder: outDir, message: 'Safe unlocked ZIP created (SQLite, profiles, signatures & synced settings). Copy it to the new PC, install SD Dynamics, then Restore.' });
   } catch (e) {
     console.warn('[export-move]', e.message);
     res.status(500).json({ ok: false, error: e.message || String(e) });
+  } finally {
+    try { if (fs.existsSync(stagingDir)) fs.rmSync(stagingDir, { recursive: true, force: true }); } catch (_) {}
   }
 });
 

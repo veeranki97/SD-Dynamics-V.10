@@ -5,9 +5,13 @@ import App from './App.jsx'
 import { applyAppearancePrefs, loadAppearancePrefs } from './components/AppearancePanel';
 import { getChartPrefs } from './utils/chartPrefs';
 import { installGlobalInputStandards } from './utils/inputStandards';
+import { initClientPrefsSync } from './utils/clientPrefsSync';
 
 applyAppearancePrefs(loadAppearancePrefs());
 installGlobalInputStandards();
+initClientPrefsSync(() => {
+  try { applyAppearancePrefs(loadAppearancePrefs()); } catch { /* ignore */ }
+});
 function AppErrorBoundary({ children }) {
   // Minimal class-free boundary via state in a small wrapper is hard without class —
   // use window error for blank-page recovery tip

@@ -268,7 +268,8 @@ export default function ControlPanel() {
       )}
 
       {status && !status.error && (
-        <div className="glass-panel p-6 mb-6" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem' }}>
+        <div className="glass-panel p-6 mb-6" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '1rem' }}>
+          <StatCell label="App version" value={status.appVersion ? `v${String(status.appVersion).replace(/^v/i, '')}` : '—'} />
           <StatCell label="Platform" value={status.platform} />
           <StatCell label="Node version" value={status.node} />
           <StatCell label="Server port" value={status.port} />

@@ -74,8 +74,18 @@ export async function sharePdfOnWhatsApp({
     }
   }
 
-  // 1) Try native OS share sheet with attached PDF (Android / iPhone / supported Edge/Safari)
-  if (blob && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+  // Always copy message caption so user can paste with Ctrl+V even if OS Share drops text.
+  try {
+    if (message && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(message);
+    }
+  } catch { /* clipboard unavailable */ }
+
+  // 1) Native OS share sheet with attached PDF — ONLY on real mobile devices (Android / iOS).
+  // Windows Share Sheet -> WhatsApp Desktop frequently drops `text` when `files` is attached,
+  // leaving the user with only the PDF and no message caption.
+  const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  if (isMobile && blob && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     try {
       const file = new File([blob], finalName, { type: 'application/pdf' });
       if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
@@ -84,28 +94,23 @@ export async function sharePdfOnWhatsApp({
       }
     } catch (e) {
       if (e?.name === 'AbortError') return { mode: 'cancelled' };
-      console.warn('[whatsappPdfShare] Web Share failed, falling back to desktop hybrid:', e);
+      console.warn('[whatsappPdfShare] Web Share failed, falling back to hybrid:', e);
     }
   }
 
-  // 2) Desktop hybrid: download PDF + copy caption + open WhatsApp chat
+  // 2) Desktop hybrid: download PDF + copy caption + open WhatsApp prefilled with the full message.
   if (blob) {
     try { triggerDownload(blob, finalName); } catch { /* ignore */ }
   }
-  try {
-    if (message && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(message);
-    }
-  } catch { /* clipboard unavailable */ }
 
   openWhatsAppShare(phone, message);
   if (toast) {
     toast(
       blob
-        ? `${finalName} downloaded & caption copied — drag/attach the PDF in WhatsApp (auto-attaches on mobile).`
-        : 'Opening WhatsApp with invoice message…',
+        ? `WhatsApp opened with message & ${finalName} downloaded — attach the PDF (or press Ctrl+V if needed).`
+        : 'Opening WhatsApp with message…',
       'info',
-      6000
+      6500
     );
   }
   return { mode: blob ? 'desktop-hybrid' : 'text-only' };
