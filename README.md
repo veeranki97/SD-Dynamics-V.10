@@ -8,7 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-16a34a?style=flat-square)](LICENSE.txt)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2563eb?style=flat-square)](#installation)
-[![Latest release](https://img.shields.io/github/v/release/veeranki97/SD-Dynamics-V.10?label=latest%20release&color=f97316&style=flat-square)]([https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest](https://github.com/veeranki97/SD-Dynamics-V.10/releases/download/v2.5.16/SD-Dynamics-Windows-Setup-2.5.15.exe))
+[![Latest release](https://img.shields.io/github/v/release/veeranki97/SD-Dynamics-V.10?label=latest%20release&color=f97316&style=flat-square)](https://github.com/veeranki97/SD-Dynamics-V.10/releases/download/v2.5.16/SD-Dynamics-Windows-Setup-2.5.15.exe)
 [![Stars](https://img.shields.io/github/stars/veeranki97/SD-Dynamics-V.10?style=flat-square&color=eab308)](https://github.com/veeranki97/SD-Dynamics-V.10)
 [![Issues](https://img.shields.io/github/issues/veeranki97/SD-Dynamics-V.10?style=flat-square&color=8b5cf6)](https://github.com/veeranki97/SD-Dynamics-V.10/issues)
 
