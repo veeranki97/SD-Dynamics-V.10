@@ -27,6 +27,7 @@ window.addEventListener('unhandledrejection', (ev) => {
 import './index.css'
 import './styles/design-system.css'
 import './styles/sidebar-autohide.css'
+import './styles/brand-animation.css'
 import './styles/dashboard-home-spec.css'
 
 const updateSW = registerSW({

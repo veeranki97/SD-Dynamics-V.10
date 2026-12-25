@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Download, RefreshCw, Package, FolderOpen, HardDrive, StopCircle, Upload, AlertCircle, CheckCircle } from 'lucide-react';
+import { Download, RefreshCw, Package, FolderOpen, HardDrive, StopCircle, Upload, AlertCircle, CheckCircle, Smartphone, Copy, Lock } from 'lucide-react';
+import QRCode from 'qrcode';
 import PageHeader from './PageHeader';
 import { toast } from './Toast';
 import { confirmAction, promptAction } from './ConfirmModal';
@@ -10,6 +11,10 @@ import { triggerBackup, getBackupsList, restoreBackup, logActivity } from '../st
 
 export default function ControlPanel() {
   const [status, setStatus] = useState(null);
+  const [netInfo, setNetInfo] = useState(null);
+  const [portInput, setPortInput] = useState('');
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [savingPort, setSavingPort] = useState(false);
   const [busy, setBusy] = useState(null);
   const [lastResult, setLastResult] = useState(null);
   const [prog, setProg] = useState({ open: false, title: '', message: '', subNote: '', progress: 0, indeterminate: false, state: 'running' });
@@ -23,7 +28,46 @@ export default function ControlPanel() {
       .then(r => r.json())
       .then(setStatus)
       .catch(() => setStatus({ error: 'Could not reach server' }));
+    fetch('/api/control-panel/network-info')
+      .then(r => r.json())
+      .then(info => {
+        if (info?.ok) {
+          setNetInfo(info);
+          setPortInput(String(info.savedPort || info.activePort || 47371));
+          const qrTarget = info.lanIps?.[0]?.url || info.localUrl;
+          if (qrTarget) {
+            QRCode.toDataURL(qrTarget, { width: 148, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } })
+              .then(setQrDataUrl)
+              .catch(() => {});
+          }
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  const savePermanentPort = async () => {
+    const p = parseInt(portInput, 10);
+    if (!Number.isFinite(p) || p < 1024 || p > 65535) {
+      toast('Enter a valid port between 1024 and 65535', 'warning');
+      return;
+    }
+    setSavingPort(true);
+    try {
+      const r = await fetch('/api/control-panel/set-port', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port: p }),
+      });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j.error || 'Could not save port');
+      toast(j.message || `Port ${p} saved! Restart SD Dynamics to apply.`, 'success', 6000);
+      setNetInfo(prev => prev ? { ...prev, savedPort: p } : prev);
+    } catch (e) {
+      toast(e?.message || 'Failed to save port', 'error');
+    } finally {
+      setSavingPort(false);
+    }
+  };
 
   const prettyAction = (a) => ({
     backup: 'Backup', update: 'Update', restore: 'Restore', move: 'Move export',
@@ -337,6 +381,92 @@ export default function ControlPanel() {
           variant="danger"
         />
       </div>
+
+      {netInfo && (
+        <div className="glass-panel p-6 mt-6" style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 1.3fr) minmax(220px, 1fr)', gap: '1.25rem', alignItems: 'center' }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--primary)', marginBottom: 8 }}>
+              <Lock size={18} />
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>Permanent Server Port (Google Drive OAuth)</h3>
+            </div>
+            <p style={{ margin: '0 0 10px', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+              Locks your local port in <code>data/port.txt</code> so your Google Drive Authorized Redirect URI stays permanent across restarts.
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <input
+                type="number"
+                min="1024"
+                max="65535"
+                className="form-input"
+                style={{ width: 120, fontSize: '0.9rem', fontWeight: 700 }}
+                value={portInput}
+                onChange={e => setPortInput(e.target.value)}
+              />
+              <button type="button" className="btn btn-primary btn-sm" disabled={savingPort} onClick={savePermanentPort}>
+                {savingPort ? 'Saving…' : 'Save Permanent Port'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  const uri = `http://127.0.0.1:${portInput || netInfo.activePort}`;
+                  navigator.clipboard?.writeText(uri).then(() => toast(`Copied ${uri}`, 'success')).catch(() => {});
+                }}
+              >
+                <Copy size={13} /> Copy URI
+              </button>
+            </div>
+            <div style={{ marginTop: 8, fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+              Google Cloud URI: <code>http://127.0.0.1:{portInput || netInfo.activePort}</code>
+              {Number(portInput) !== Number(netInfo.activePort) && <span style={{ color: '#d97706', marginLeft: 8 }}>(Restart app to switch from {netInfo.activePort})</span>}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '12px 14px', borderRadius: 12, background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
+            {qrDataUrl && (
+              <img src={qrDataUrl} alt="Mobile access QR" style={{ width: 108, height: 108, borderRadius: 8, background: '#fff', padding: 4, border: '1px solid var(--border)', flexShrink: 0 }} />
+            )}
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: '0.9rem', marginBottom: 4 }}>
+                <Smartphone size={15} color="var(--primary)" /> Mobile Access QR
+              </div>
+              <div style={{ fontSize: '0.75rem', wordBreak: 'break-all', marginBottom: 6 }}>
+                <code>{netInfo.lanIps?.[0]?.url || netInfo.localUrl}</code>
+              </div>
+              <p style={{ margin: '0 0 8px', fontSize: '0.72rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                {netInfo.lanEnabled
+                  ? 'Same Wi-Fi ready! Scan with your phone camera (allow port in Windows Firewall if blocked).'
+                  : netInfo.lanConfigured
+                    ? 'Wi-Fi Access is saved ON — restart SD Dynamics once so your phone can connect.'
+                    : 'Currently localhost-only (127.0.0.1), so phones cannot reach it yet. Click below to enable Wi-Fi Access.'}
+              </p>
+              <button
+                type="button"
+                className={`btn btn-sm ${netInfo.lanConfigured || netInfo.lanEnabled ? 'btn-secondary' : 'btn-primary'}`}
+                style={{ fontSize: 11.5, padding: '4px 10px' }}
+                onClick={async () => {
+                  const next = !(netInfo.lanConfigured || netInfo.lanEnabled);
+                  try {
+                    const r = await fetch('/api/control-panel/set-lan-access', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ enabled: next }),
+                    });
+                    const j = await r.json();
+                    if (!r.ok || !j.ok) throw new Error(j.error || 'Failed');
+                    setNetInfo(prev => prev ? { ...prev, lanConfigured: next } : prev);
+                    toast(j.message, 'success', 6500);
+                  } catch (e) {
+                    toast(e?.message || 'Could not update Wi-Fi setting', 'error');
+                  }
+                }}
+              >
+                {netInfo.lanConfigured || netInfo.lanEnabled ? 'Disable Wi-Fi Access' : 'Enable Wi-Fi Access'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {lastResult && (
         <div className="glass-panel p-4 mt-6" style={{ borderLeft: `4px solid ${lastResult.ok ? '#16a34a' : '#dc2626'}` }}>

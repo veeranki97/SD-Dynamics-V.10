@@ -147,11 +147,20 @@ app.use(auditMiddleware());
 // also localhost.
 app.use((req, res, next) => {
   const origin = req.headers.origin;
-  const allow =
+  const isLocalOrigin =
     !origin ||
     /^https?:\/\/localhost(:\d+)?$/i.test(origin) ||
     /^https?:\/\/127\.0\.0\.1(:\d+)?$/i.test(origin) ||
     /^https?:\/\/\[::1\](:\d+)?$/i.test(origin);
+  const isPrivateLanOrigin =
+    typeof origin === 'string' &&
+    /^https?:\/\/(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?$/i.test(origin);
+  const allowLanOrigin = (() => {
+    if (!isPrivateLanOrigin) return false;
+    if (process.env.SD_BIND === '0.0.0.0' || process.env.SD_BIND === '::') return true;
+    try { return !!readJSON(META_PATH, {})?.lanAccess; } catch { return false; }
+  })();
+  const allow = isLocalOrigin || allowLanOrigin;
   if (!allow) {
     return res.status(403).json({ error: 'Cross-origin request refused' });
   }
@@ -183,12 +192,19 @@ app.use((req, res, next) => {
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
+    const isPrivateLanHost = /^(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})$/.test(hostOnly);
+    const lanHostAllowed = isPrivateLanHost && (
+      process.env.SD_BIND === '0.0.0.0' ||
+      process.env.SD_BIND === '::' ||
+      (() => { try { return !!readJSON(META_PATH, {})?.lanAccess; } catch { return false; } })()
+    );
     const ok =
       !hostOnly ||
       hostOnly === 'localhost' ||
       hostOnly === '127.0.0.1' ||
       hostOnly === '::1' ||
       hostOnly.endsWith('.localhost') ||
+      lanHostAllowed ||
       extra.includes(hostOnly);
     if (!ok) {
       return res.status(403).json({ error: 'Host not allowed', code: 'bad-host' });
@@ -3661,7 +3677,83 @@ app.get('/api/control-panel/status', (req, res) => {
     dataFolder: DATA_DIR,
     dataSizeBytes: dataSize,
     port: activePort,
+    bindHost: BIND_HOST,
     launcherType: controlScriptDir ? (isWindows ? 'hta' : (isMac ? 'command' : 'sh')) : 'none',
+  });
+});
+
+// Permanent server port (writes data/port.txt) — keeps Google Drive OAuth redirect URI fixed across restarts.
+app.post('/api/control-panel/set-port', (req, res) => {
+  try {
+    const p = parseInt(req.body?.port, 10);
+    if (!Number.isFinite(p) || p < 1024 || p > 65535) {
+      return res.status(400).json({ ok: false, error: 'Port must be between 1024 and 65535.' });
+    }
+    fs.writeFileSync(PORT_FILE, String(p), 'utf-8');
+    res.json({
+      ok: true,
+      port: p,
+      redirectUri: `http://127.0.0.1:${p}`,
+      message: `Permanent port saved (${p}). Restart SD Dynamics once to apply.`,
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message || String(e) });
+  }
+});
+
+// Toggle LAN / Wi-Fi access (persists meta.lanAccess — applied on next server restart).
+app.post('/api/control-panel/set-lan-access', (req, res) => {
+  try {
+    const enable = !!req.body?.enabled;
+    const meta = readJSON(META_PATH, {}) || {};
+    meta.lanAccess = enable;
+    writeJSON(META_PATH, meta);
+    res.json({
+      ok: true,
+      lanAccess: enable,
+      message: enable
+        ? 'Wi-Fi / Mobile Access enabled! Restart SD Dynamics once and allow the port in Windows Firewall if prompted.'
+        : 'Switched back to Localhost-only (127.0.0.1). Restart SD Dynamics to apply.',
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message || String(e) });
+  }
+});
+
+// Local Wi-Fi / LAN IP info for Mobile Access QR code
+app.get('/api/control-panel/network-info', (req, res) => {
+  let activePort = STARTING_PORT;
+  try {
+    const addr = activeServer && activeServer.address();
+    if (addr && typeof addr === 'object' && addr.port) activePort = addr.port;
+  } catch { /* fallback */ }
+  let savedPort = activePort;
+  try {
+    if (fs.existsSync(PORT_FILE)) {
+      const n = parseInt(fs.readFileSync(PORT_FILE, 'utf-8').trim(), 10);
+      if (Number.isFinite(n) && n >= 1024 && n <= 65535) savedPort = n;
+    }
+  } catch { /* fallback */ }
+  const lanIps = [];
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const [name, list] of Object.entries(ifaces || {})) {
+      for (const info of (list || [])) {
+        if (info && info.family === 'IPv4' && !info.internal) {
+          lanIps.push({ name, address: info.address, url: `http://${info.address}:${activePort}` });
+        }
+      }
+    }
+  } catch { /* ignore */ }
+  res.json({
+    ok: true,
+    activePort,
+    savedPort,
+    bindHost: BIND_HOST,
+    localUrl: `http://127.0.0.1:${activePort}`,
+    lanEnabled: BIND_HOST === '0.0.0.0' || BIND_HOST === '::',
+    lanConfigured: (() => { try { return !!readJSON(META_PATH, {})?.lanAccess; } catch { return false; } })(),
+    lanIps,
   });
 });
 
@@ -6031,7 +6123,16 @@ app.get('/api/gsp/last', (req, res) => {
 
 
 // F) Optional LAN: SD_BIND=0.0.0.0 (Tailscale only — do not port-forward publicly). Default 127.0.0.1
-const BIND_HOST = (process.env.SD_BIND || process.env.HOST || '127.0.0.1').trim() || '127.0.0.1';
+const _lanAccessPref = (() => {
+  try {
+    if (fs.existsSync(META_PATH)) {
+      const m = JSON.parse(fs.readFileSync(META_PATH, 'utf8'));
+      return !!m?.lanAccess;
+    }
+  } catch { /* ignore */ }
+  return false;
+})();
+const BIND_HOST = (process.env.SD_BIND || process.env.HOST || (_lanAccessPref ? '0.0.0.0' : '127.0.0.1')).trim() || '127.0.0.1';
 function startServer(port) {
   const server = 
 app.listen(port, BIND_HOST, () => {

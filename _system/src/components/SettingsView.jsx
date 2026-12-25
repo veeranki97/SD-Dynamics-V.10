@@ -16,7 +16,7 @@ import {
   getTrashedBills, restoreTrashedBill, purgeTrashedBill,
 } from '../store';
 import * as storeApi from '../store';
-import { ensureToken, findOrCreateFolder, uploadJSON } from '../services/googleDrive';
+import { ensureToken, findOrCreateFolder, uploadJSON, uploadCompressedJSON, testDriveFolder } from '../services/googleDrive';
 import {
   getCountryConfig, getStatesForCountry, validateTaxId, detectCountryFromBrowser,
   getCountriesForRegion, FEATURE_GROUPS, isModuleEnabled, getPaymentAccounts,
@@ -84,7 +84,7 @@ const SETTINGS_TABS = [
   { id: 'glmap', label: 'GL mapping', sections: ['section-gl-map'] },
   { id: 'backup', label: 'Backup & trash', sections: ['section-backups', 'section-cloud', 'section-data'] },
   { id: 'security', label: 'Security', sections: ['section-applock', 'section-updates'] },
-  { id: 'modules', label: 'Modules & region', sections: ['section-modules', 'section-stock', 'section-region'] },
+  { id: 'modules', label: 'Modules & region', sections: ['section-modules', 'section-region'] },
 ];
 const JUMP_NAV_SECTIONS = SETTINGS_TABS.flatMap((t) => t.sections.map((id) => [id, t.label]));
 
@@ -941,8 +941,11 @@ export default function SettingsView({ onSaved }) {
           else {
             const folderName = (profile.googleDriveFolder || 'GST Billing Invoices') + ' - Backups';
             const folderId = await findOrCreateFolder(folderName);
-            const result = await uploadJSON(fileName, json, folderId);
-            toast(`Saved to Drive — ${result.name}`, 'success');
+            const result = await uploadCompressedJSON(fileName, json, folderId);
+            const savedPct = result.origBytes > 0 && result.compressedBytes
+              ? Math.round((1 - result.compressedBytes / result.origBytes) * 100)
+              : 0;
+            toast(`Saved to Drive — ${result.name}${savedPct > 0 ? ` (${savedPct}% compressed)` : ''}`, 'success');
           }
           setDrivePending(false);
         }
@@ -1900,99 +1903,50 @@ export default function SettingsView({ onSaved }) {
                       </label>
                     );
                   })}
+                  {group.id === 'directory' && (
+                    <div style={{ marginTop: 4, paddingTop: 6, borderTop: '1px dashed var(--border)' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.75rem', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={!!stockAlerts.enabled}
+                          onChange={async (e) => {
+                            const next = { ...stockAlerts, enabled: e.target.checked };
+                            setStockAlerts(next);
+                            try {
+                              await saveStockAlertSettings(next);
+                              setStockSaved(JSON.stringify(next));
+                              toast(next.enabled ? 'Low-stock alerts enabled' : 'Low-stock alerts turned off', 'success', 2000);
+                            } catch { toast('Failed to save low-stock preference', 'error'); }
+                          }}
+                          style={{ width: 14, height: 14, accentColor: 'var(--primary)' }}
+                        />
+                        <span>Low-stock alerts</span>
+                      </label>
+                      {stockAlerts.enabled && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 5, paddingLeft: 20, fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                          <span>Threshold ≤</span>
+                          <input
+                            type="number"
+                            min="0"
+                            max="9999"
+                            className="form-input"
+                            style={{ width: 58, height: 24, padding: '2px 6px', fontSize: '0.72rem' }}
+                            value={stockAlerts.threshold}
+                            onChange={e => setStockAlerts(prev => ({ ...prev, threshold: Math.max(0, parseInt(e.target.value, 10) || 0) }))}
+                            onBlur={async () => {
+                              try {
+                                await saveStockAlertSettings(stockAlerts);
+                                setStockSaved(JSON.stringify(stockAlerts));
+                              } catch { /* ignore */ }
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
-          </div>
-        </div>
-
-        {/* ── Stock Alerts ── */}
-        <div id="section-stock" data-settings-section="section-stock" style={{ ...S.section, order: 6 }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 10 }}>
-            <div style={{
-              width: 36, height: 36, flexShrink: 0, borderRadius: 8,
-              background: 'rgba(245, 158, 11, 0.15)', color: '#d97706',
-              display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1rem',
-            }}>🔔</div>
-            <div>
-              <h3 style={{ ...S.sectionTitle, marginBottom: 2 }}>Low-stock alerts</h3>
-              <p style={{ ...S.muted, margin: 0 }}>Powers the sidebar badge and Dashboard low-stock list. Inventory colour-codes against this threshold.</p>
-            </div>
-          </div>
-
-          <div style={{
-            padding: '0.55rem 0.75rem',
-            background: 'var(--bg-secondary)',
-            borderRadius: 8,
-            display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
-            marginBottom: stockAlerts.enabled ? 10 : 0,
-          }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.82rem', fontWeight: 600 }}>
-              <input type="checkbox" checked={!!stockAlerts.enabled}
-                onChange={e => setStockAlerts(prev => ({ ...prev, enabled: e.target.checked }))}
-                style={{ width: 16, height: 16, accentColor: 'var(--primary)' }} />
-              Show low-stock alerts
-            </label>
-            <span style={{ ...S.muted, flex: 1, minWidth: 160 }}>
-              {stockAlerts.enabled
-                ? 'Alerts when stock ≤ threshold.'
-                : 'Silenced. Inventory still tracks stock.'}
-            </span>
-          </div>
-
-          {stockAlerts.enabled && (
-            <div style={{ marginBottom: 10 }}>
-              <div style={S.between}>
-                <label style={{ ...S.label, margin: 0 }}>Threshold</label>
-                <span style={S.muted}>Alert when stock ≤ <strong style={{ color: 'var(--text)' }}>{stockAlerts.threshold}</strong></span>
-              </div>
-              <div style={{ ...S.chipRow, marginTop: 6, alignItems: 'center' }}>
-                {[
-                  { val: 0, label: '0', hint: 'Out only' },
-                  { val: 3, label: '3', hint: 'Tight' },
-                  { val: 5, label: '5', hint: 'Recommended' },
-                  { val: 10, label: '10', hint: 'Loose' },
-                ].map(p => {
-                  const active = stockAlerts.threshold === p.val;
-                  return (
-                    <button key={p.val} type="button"
-                      onClick={() => setStockAlerts(prev => ({ ...prev, threshold: p.val }))}
-                      title={p.hint}
-                      style={{
-                        padding: '0.35rem 0.7rem',
-                        borderRadius: 999,
-                        background: active ? 'var(--primary)' : 'var(--bg-secondary)',
-                        color: active ? '#fff' : 'var(--text)',
-                        border: active ? '1px solid transparent' : '1px solid var(--border)',
-                        fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer', minWidth: 40,
-                      }}>
-                      {p.label}
-                    </button>
-                  );
-                })}
-                <span style={{ ...S.muted, marginLeft: 4 }}>or</span>
-                <input type="number" min="0" max="9999" step="1"
-                  className="form-input" style={{ width: 80 }}
-                  value={stockAlerts.threshold}
-                  onChange={e => setStockAlerts(prev => ({ ...prev, threshold: Math.max(0, parseInt(e.target.value, 10) || 0) }))} />
-              </div>
-            </div>
-          )}
-
-          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10 }}>
-            <span style={S.muted}>Takes effect after saving</span>
-            <button type="button" className="btn btn-primary btn-sm" disabled={stockAlertsSaving}
-              onClick={async () => {
-                setStockAlertsSaving(true);
-                try {
-                  await saveStockAlertSettings(stockAlerts);
-                  setStockSaved(JSON.stringify(stockAlerts));
-                  toast('Low-stock alert settings saved', 'success');
-                } catch { toast('Failed to save', 'error'); }
-                setStockAlertsSaving(false);
-              }}>
-              <Save size={14} /> {stockAlertsSaving ? 'Saving…' : 'Save'}
-            </button>
           </div>
         </div>
 
@@ -2070,7 +2024,9 @@ export default function SettingsView({ onSaved }) {
                   <p style={{ ...S.muted, marginTop: 4 }}>
                     <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--primary)' }}>
                       Google Cloud Console
-                    </a> → Create Project → Enable Drive API → OAuth Client ID (Web) → add <code>http://localhost:5173</code>.
+                    </a> → Create Project → Enable Drive API → OAuth Client ID (Web) → add <code>{typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:47375'}</code>.
+                    <br />
+                    <span style={{ fontSize: '0.7rem' }}>Tip: Lock this port permanently in <strong>Control Panel → Server Port &amp; Mobile QR</strong>. Backups upload gzip-compressed (saves 80–90% Drive space); use <strong>Encrypted Export (.sdbak.enc)</strong> for sensitive archives.</span>
                   </p>
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
@@ -2086,6 +2042,19 @@ export default function SettingsView({ onSaved }) {
                         <span className="status-badge" style={{ background: 'var(--info-bg)', color: 'var(--info-text)', fontSize: '0.75rem' }}>
                           <Cloud size={12} /> Connected
                         </span>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={async () => {
+                          if (!profile?.googleClientId) { toast('Enter Google OAuth Client ID first', 'warning'); return; }
+                          try {
+                            toast('Testing Google Drive folder…', 'info', 2000);
+                            const r = await testDriveFolder(profile.googleClientId, profile.googleDriveFolder || 'GST Billing Invoices');
+                            toast(`Verified Drive folder "${r.folderName}" — opening in browser`, 'success', 4500);
+                            window.open(r.url, '_blank', 'noopener,noreferrer');
+                          } catch (e) {
+                            toast(e?.message || 'Drive test failed', 'error', 6000);
+                          }
+                        }}>
+                          Test &amp; Open Folder
+                        </button>
                         <button type="button" className="btn btn-secondary btn-sm" onClick={handleDisconnectDrive}>
                           <CloudOff size={13} /> Disconnect
                         </button>
@@ -2134,7 +2103,7 @@ export default function SettingsView({ onSaved }) {
             <strong> Screen lock only — the database is not encrypted.</strong>
           </p>
           <AppLockSettingsPanel />
-          <SetupChecklistPanel profile={profile} clientsCount={0} />
+          <SetupChecklistPanel profile={profile} />
           <SmtpSettingsPanel />
         </div>
 
@@ -2453,12 +2422,32 @@ function AutoBackupPanel() {
   );
 }
 
-function SetupChecklistPanel({ profile, clientsCount }) {
+function SetupChecklistPanel({ profile }) {
+  const [liveClientsCount, setLiveClientsCount] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/clients', { credentials: 'same-origin' })
+      .then(r => (r.ok ? r.json() : []))
+      .then(list => {
+        if (!alive) return;
+        const arr = Array.isArray(list) ? list : (Array.isArray(list?.items) ? list.items : []);
+        const onlyClients = arr.filter(c => !c?.isVendor && c?.type !== 'vendor' && !c?.deleted && !c?.isDeleted);
+        setLiveClientsCount(onlyClients.length);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [profile?.id, profile?.gstin]);
+
+  const accts = Array.isArray(profile?.paymentAccounts) ? profile.paymentAccounts : [];
+  const hasBankOrUpi = !!(
+    profile?.bankName || profile?.bankAccount || profile?.accountNumber || profile?.upiId ||
+    accts.some(a => a && (a.bankName || a.accountNumber || a.upiId))
+  );
   const items = [
     { ok: !!(profile?.businessName), label: 'Company name' },
     { ok: !!(profile?.gstin && String(profile.gstin).length >= 15), label: 'GSTIN (15 chars)' },
-    { ok: !!(profile?.bankName || profile?.bankAccount || profile?.upiId), label: 'Bank / UPI on invoices' },
-    { ok: (clientsCount || 0) > 0, label: 'At least one client' },
+    { ok: hasBankOrUpi, label: 'Bank / UPI on invoices' },
+    { ok: liveClientsCount > 0, label: `At least one client (${liveClientsCount} added)` },
     { ok: true, label: 'Backup folder (Settings → Backups)' },
   ];
   return (

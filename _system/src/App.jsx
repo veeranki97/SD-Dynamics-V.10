@@ -7,7 +7,7 @@ const DataExportView = lazy(() => import('./components/DataExportView'));
 const ActivityLogView = lazy(() => import('./components/ActivityLogView'));
 const DashboardChartSettings = lazy(() => import('./components/DashboardChartSettings'));
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
-import { Home, FileText, Settings, Plus, Users, UserCheck, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Clock, Calculator, HardDrive, SlidersHorizontal, Menu, ClipboardList, ShoppingBag, Banknote, Activity, History, HeartPulse, Database, ShieldCheck, Target, CheckSquare, Scale, Landmark, ScrollText, Truck, Layers } from 'lucide-react';
+import { Home, FileText, Settings, Plus, Users, UserCheck, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Clock, Calculator, HardDrive, SlidersHorizontal, Menu, Pin, PinOff, ClipboardList, ShoppingBag, Banknote, Activity, History, HeartPulse, Database, ShieldCheck, Target, CheckSquare, Scale, Landmark, ScrollText, Truck, Layers } from 'lucide-react';
 import { getAllProfiles, getProfile, saveProfile, getEnabledModules, getAllBills, getBillById, getAllProducts, getStockAlertSettings, getAllClients } from './store';
 import { isModuleEnabled, getUpcomingFilings } from './utils';
 
@@ -320,8 +320,9 @@ function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
       const v = localStorage.getItem('freegstbill_sidebar_collapsed');
-      return v === null ? true : v === '1';
-    } catch { return true; }
+      // Default to FALSE (pinned open & stable) unless user explicitly enables auto-hide
+      return v === null ? false : v === '1';
+    } catch { return false; }
   });
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState(() => {
@@ -1144,6 +1145,25 @@ function App() {
     } catch { return false; }
   })();
 
+  if (!lockBootDone) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, background: 'var(--bg, #f1f5f9)', color: 'var(--text, #0f172a)' }}>
+        <div
+          className="sd-brand-badge sd-brand-badge-lg"
+          aria-hidden="true"
+          style={{
+            width: 54, height: 54, minWidth: 54, borderRadius: 14,
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            background: 'linear-gradient(145deg, #2563eb 0%, #1d4ed8 100%)',
+            color: '#ffffff', fontWeight: 800, fontSize: 20, letterSpacing: '0.02em',
+            boxShadow: '0 4px 16px rgba(37, 99, 235, 0.36)',
+          }}
+        >SD</div>
+        <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-muted, #64748b)' }}>Starting SD Dynamics…</div>
+      </div>
+    );
+  }
+
   if (appLockEnabled && !appUnlocked) {
     return (
       <PinLockGate
@@ -1196,9 +1216,18 @@ function App() {
         onMouseLeave={() => setSidebarHovered(false)}
       >
         <div className="sidebar-header sidebar-brand">
-          <div className="logo-wrapper sidebar-logo-animated" title="SD Dynamics" aria-hidden>
-            <span className="brand-icon-mark">SD</span>
-          </div>
+          <div
+            className="sd-brand-badge"
+            title="SD Dynamics"
+            aria-label="SD Dynamics"
+            style={{
+              width: 38, height: 38, minWidth: 38, borderRadius: 10,
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              background: 'linear-gradient(145deg, #2563eb 0%, #1d4ed8 100%)',
+              color: '#ffffff', fontWeight: 800, fontSize: 14, letterSpacing: '0.02em', lineHeight: 1,
+              boxShadow: '0 3px 10px rgba(37, 99, 235, 0.34)', flexShrink: 0, userSelect: 'none',
+            }}
+          >SD</div>
           <div className="sidebar-brand-text">
             <h1 className="brand-name sidebar-title">{(typeof localStorage !== 'undefined' && localStorage.getItem('sd_brand_title')) || 'SD Dynamics'}</h1>
             <p className="sidebar-subtitle">{(typeof localStorage !== 'undefined' && localStorage.getItem('sd_brand_subtitle')) || 'Service ERP'}</p>
@@ -1206,11 +1235,11 @@ function App() {
           <button
             type="button"
             className="sidebar-pin-btn"
-            title={sidebarCollapsed ? 'Keep sidebar open' : 'Auto-hide sidebar'}
+            title={sidebarCollapsed ? 'Pin sidebar open (disable auto-hide)' : 'Enable auto-hide sidebar'}
             onClick={(e) => { e.stopPropagation(); toggleSidebarPin(); }}
-            aria-label={sidebarCollapsed ? 'Pin sidebar open' : 'Auto-hide sidebar'}
+            aria-label={sidebarCollapsed ? 'Pin sidebar open' : 'Enable auto-hide sidebar'}
           >
-            <Menu size={16} />
+            {sidebarCollapsed ? <Pin size={15} /> : <PinOff size={15} />}
           </button>
         </div>
 
