@@ -1,233 +1,270 @@
 <div align="center">
 
-# SD Dynamics V.10
+# SD Dynamics ERP
 
-### Open-source GST billing, project operations, accounting, and HRMS for Indian businesses
+### Open-source, offline-first business management for Indian businesses
 
-**Offline-first · Local data · MIT licensed · Built for real-world service and project teams**
+**GST billing · Accounting · Work Orders · Procurement · HRMS · Payroll**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-16a34a?style=flat-square)](LICENSE.txt)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2563eb?style=flat-square)](#installation)
-[![Latest release](https://img.shields.io/github/v/release/veeranki97/SD-Dynamics-V.10?label=latest%20release&color=f97316&style=flat-square)](https://github.com/veeranki97/SD-Dynamics-V.10/releases/download/v2.5.16/SD-Dynamics-Windows-Setup-2.5.15.exe)
-[![Stars](https://img.shields.io/github/stars/veeranki97/SD-Dynamics-V.10?style=flat-square&color=eab308)](https://github.com/veeranki97/SD-Dynamics-V.10)
-[![Issues](https://img.shields.io/github/issues/veeranki97/SD-Dynamics-V.10?style=flat-square&color=8b5cf6)](https://github.com/veeranki97/SD-Dynamics-V.10/issues)
+[![Latest release](https://img.shields.io/github/v/release/veeranki97/sd-dynamics-erp?label=latest%20release&color=2563eb&style=flat-square)](https://github.com/veeranki97/sd-dynamics-erp/releases/latest)
+[![GitHub stars](https://img.shields.io/github/stars/veeranki97/sd-dynamics-erp?style=flat-square&color=eab308)](https://github.com/veeranki97/sd-dynamics-erp/stargazers)
+[![Open issues](https://img.shields.io/github/issues/veeranki97/sd-dynamics-erp?style=flat-square&color=8b5cf6)](https://github.com/veeranki97/sd-dynamics-erp/issues)
+[![Last commit](https://img.shields.io/github/last-commit/veeranki97/sd-dynamics-erp?style=flat-square)](https://github.com/veeranki97/sd-dynamics-erp/commits/main)
 
-<br />
+<br/>
 
-<a href="https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20Download%20latest%20release-16a34a?style=for-the-badge&labelColor=15803d" alt="Download the latest release" /></a>
+<a href="https://github.com/veeranki97/sd-dynamics-erp/releases/latest"><img src="https://img.shields.io/badge/⬇%20Download%20for%20Windows-16a34a?style=for-the-badge&labelColor=15803d" alt="Download the latest Windows release" /></a>
 &nbsp;
-<a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/%F0%9F%A4%9D%20Contribute-2563eb?style=for-the-badge&labelColor=1d4ed8" alt="Contribute to the project" /></a>
+<a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/Contribute-2563eb?style=for-the-badge&labelColor=1d4ed8" alt="Contribute" /></a>
 &nbsp;
-<a href="https://github.com/veeranki97/SD-Dynamics-V.10/issues"><img src="https://img.shields.io/badge/%F0%9F%92%AC%20Share%20an%20idea-7c3aed?style=for-the-badge&labelColor=6d28d9" alt="Share an idea" /></a>
+<a href="https://github.com/veeranki97/sd-dynamics-erp/issues/new/choose"><img src="https://img.shields.io/badge/Report%20a%20bug%20or%20idea-7c3aed?style=for-the-badge&labelColor=6d28d9" alt="Report a bug or idea" /></a>
 
-<br />
-<br />
+<br/><br/>
 
-> Create GST-compliant invoices, manage work orders and purchase orders, keep books, and run payroll and labour registers — without a mandatory cloud account.
+> Bring everyday business operations into one local-first workspace: prepare GST documents, manage work and purchase orders, track accounts, and run attendance and payroll workflows — with your business data kept under your control.
 
 </div>
 
 ---
 
-## Contents
+## What is SD Dynamics ERP?
 
-- [Why SD Dynamics?](#why-sd-dynamics)
-- [What you can do](#what-you-can-do)
-- [Latest release](#latest-release)
-- [Installation](#installation)
-- [Data and security](#data-and-security)
-- [Documentation](#documentation)
-- [Tech stack](#tech-stack)
-- [Roadmap](#roadmap)
-- [Contributing](#contributing)
+**SD Dynamics ERP** is an open-source business management application focused on the practical needs of Indian small businesses, contractors, service providers, engineering teams and project-based organisations.
 
-## Why SD Dynamics?
+It connects commercial documents and operational workflows with accounting, cash and bank records, and HRMS processes. The project is designed around local data storage and does not require a mandatory cloud account to run its core local workflows.
 
-Many billing tools stop at invoices. Service, contracting, O&M, and multi-site businesses also need job costing, advances, ledgers, payroll, and labour compliance in one dependable workspace.
+The goal is not simply to add more features. The goal is to make everyday business records more connected, traceable and dependable — and to improve the software through reproducible bug reports, automated tests and community contributions.
 
-SD Dynamics is designed to keep that workflow together while remaining local-first and transparent:
+**Useful for:** solar and electrical contractors, EPC and O&M teams, civil and facilities contractors, service businesses, consultants and Indian SMEs.
 
-| | SD Dynamics | Typical billing-only apps |
-| --- | :---: | :---: |
-| GST invoices and GSTR exports | ✅ | ✅ |
-| Work Orders, budgets, and PI → Tax Invoice | ✅ | ❌ / limited |
-| Purchase Orders and subcontract tracking | ✅ | ❌ / limited |
-| Chart of Accounts and General Ledger | ✅ | Basic or none |
-| Cash Book from bank and cash journals | ✅ | Varies |
-| HRMS, attendance, PF/ESI, payslips, and registers | ✅ | ❌ |
-| Offline-first, no forced cloud account | ✅ | Often cloud-only |
-| License cost | **Free (MIT)** | Subscription / license |
+## Quick links
 
-**Built for:** solar O&M, civil and facilities contractors, engineering teams, and other Indian SMEs that need clean GST documents and practical operational control.
+- **[Download the latest release](https://github.com/veeranki97/sd-dynamics-erp/releases/latest)** — Windows installer and release notes
+- [Report a bug](https://github.com/veeranki97/sd-dynamics-erp/issues/new?template=bug_report.md)
+- [Request a feature](https://github.com/veeranki97/sd-dynamics-erp/issues)
+- [Read the contribution guide](CONTRIBUTING.md)
+- [Read the security policy](SECURITY.md)
+- [View the changelog](CHANGELOG.md)
+- [Browse the user documentation](_system/docs)
 
-## What you can do
+## Product capabilities
 
-### 🧾 Invoices and GST
+### 🧾 GST invoicing and business documents
 
-- Tax Invoice, Proforma / Estimate, Bill of Supply, Credit Note, and Delivery Challan
-- CGST + SGST or IGST, mixed tax rates, discounts, round-off, and multi-currency
-- Branded PDF templates, UPI QR, amount in words, and print-ready layouts
-- GSTR-1 / GSTR-3B style exports, GSTR-2B import and matching helpers
-- E-way bill JSON and TDS / TCS reporting fields
+- Tax invoices, proforma invoices / estimates, bills of supply, credit notes and delivery challans.
+- CGST, SGST and IGST calculations, mixed tax rates, discounts and round-off.
+- Configurable invoice presentation, PDF output, UPI QR and amount in words.
+- GSTR-1 / GSTR-3B-oriented reports and exports, plus GSTR-2B import and matching helpers.
+- E-way bill JSON support and TDS / TCS reporting fields.
 
-> SD Dynamics prepares calculations and export files. Review them with your CA before filing on the GST portal.
+> SD Dynamics provides calculation and preparation tools. Users remain responsible for reviewing documents, tax treatment and portal submissions with their qualified tax professional. Do not treat generated exports as proof of filing or statutory approval.
 
-### 🏗️ Projects and operations
+### 🏗️ Work orders and project operations
 
-- Work Orders with budgets, invoice links, advance handling, and PI → Tax Invoice conversion
-- Purchase Orders, vendor tracking, print/PDF output, and job links
-- Clients, vendors, products, purchases, expenses, receipts, and payments
-- Sites and cost centres where configured
-- Tasks and SES follow-ups for operational chasing
+- Work Orders with budgets, linked invoices and advance handling.
+- Proforma-to-tax-invoice conversion workflows.
+- Purchase Orders, vendor tracking and project links.
+- Client, vendor, product, purchase and expense records.
+- Receipts, payments, tasks and SES follow-ups.
+- Site and cost-centre workflows where configured.
 
-### 📚 Books and cash
+### 📚 Accounting, cash and banking
 
-- Indian SME-oriented Chart of Accounts
-- General Ledger posting paths for invoices, receipts, expenses, and more
-- Trial Balance, P&L, and Balance Sheet style views
-- Cash Book and Day Book from bank and cash journal lines
-- Period lock and backup discipline for month-end
+- Indian SME-oriented Chart of Accounts.
+- General Ledger posting paths for invoices, receipts, expenses and other transactions.
+- Trial Balance, Profit & Loss and Balance Sheet-style views.
+- Cash Book and Day Book views based on bank and cash journal entries.
+- Payment entry workflows for customer receipts, vendor payments and internal transfers.
+- Bank statement import and matching helpers.
+- Period locks and backup workflows to support period-end discipline.
 
-### 👥 HRMS and statutory workflows
+### 👥 HRMS, payroll and labour records
 
-- Employees, attendance, payroll, payslips, PF / ESI, and overtime
-- CL / SL / EL leave requests, approvals, and balance updates
-- EPFO ECR, ESIC, attendance, and wage exports
-- Excel-compatible labour registers: Form T, XVII, XXII, XX, XXI, XXIII, and XIII
+- Employee records, attendance, leave and payroll workflows.
+- Payslips, overtime and PF / ESI-related fields and reports.
+- Leave categories including CL, SL and EL, with request and approval workflows.
+- EPFO ECR, ESIC, attendance and wage exports.
+- Excel-compatible labour registers, including Form T, Form XVII and related register formats.
 
-### 💾 Local-first storage
+### 🔐 Local-first data and recovery
 
-- SQLite primary store with JSON mirror / migration support
-- Local backup, restore, and trash recovery window
-- PWA shell for offline use after installation
-- Optional integrations enabled only when you choose them
+- SQLite as the primary database, with JSON mirror / migration support in configured workflows.
+- Local backup, restore and recovery features.
+- Optional password-encrypted backup export and verification workflows.
+- PWA shell support for offline use after the application has been loaded and installed.
+- Optional integrations are used only when configured.
+
+**Important:** Local-first does not automatically mean encrypted storage or safe network exposure. The application PIN is a screen lock, not full-disk encryption. Review the [Security policy](SECURITY.md) and keep independent backups.
+
+## Screenshots
+
+![SD Dynamics ERP dashboard](_system/docs/screenshots/dashboard.png)
+
+*The dashboard image is maintained in the repository. Additional module screenshots and a short walkthrough can be added as they are captured and verified.*
 
 ## Latest release
 
-### v2.5.15
+[![Latest release](https://img.shields.io/github/v/release/veeranki97/sd-dynamics-erp?label=Latest%20stable%20release&style=for-the-badge)](https://github.com/veeranki97/sd-dynamics-erp/releases/latest)
 
-| Area | Highlights |
-| --- | --- |
-| **P0 Books & Data Safety** | Atomic SQLite `IMMEDIATE` transactions on bill saves/reversals, exact integer-paise balance check on `/api/journals`, duplicate `invoiceNumber` collision guard across different bill IDs, and server-side Viewer read-only (`403`) guard |
-| **P0 Backups & Encryption** | Non-destructive `GET /api/backups/:date/verify` + UI **Verify** button, plus optional **AES-256-GCM password-encrypted backup export** (`.sdbak.enc`) & decrypt-verify endpoints |
-| **Quotation Revisions** | Automatic `R0` / `R1` / `R2` revision tracking on Quotations / Estimates / Proformas (base number unchanged) across server snapshots, PDF, on-screen Preview, and invoice list badges |
-| **P1 Compliance** | Fixed SQLite + company-scoped HRMS registers (Form T, XVII, XX–XXIII, ECR, ESIC), added statutory 24-hour IRN / e-Way Bill cancellation window checks, and Indian state-wise PT + Full-and-Final settlement (incl. Gratuity 15/26 rule) |
-| **P2 ERP & Updater** | Added PO–GRN–Bill 3-way match helper, 30/60/90-day cash-flow forecast engine, silent no-CMD updater with sliding blue progress modal, and aligned all app/installer/PDF version stamps to `v2.5.15` |
+See [all releases and full release notes](https://github.com/veeranki97/sd-dynamics-erp/releases).
 
-### v2.5.11
+### Current release information
 
-| Area | Highlights |
-| --- | --- |
-| **Desktop Installer & Tray** | Native Windows `.exe` installer (`SD-Dynamics-Windows-Setup.exe`) + silent System Tray launcher (`SD-Dynamics.exe`) with right-click Open / Backups / Restart / Exit |
-| **1-Click Auto-Updater** | Automated GitHub Release ZIPs (via GitHub Actions on `v*` tags), "You're up to date!" check, visible PowerShell progress window, pre-update backup, and single-window restart |
-| **Smart Invoicing** | 5-tab **Customise Invoice** modal with live preview, smart client/vendor last-rate auto-fill, executive PDF keep-together pagination, and non-invoice due-date logic |
-| **Accounting & TDS** | Unified Payment Entry (Customer Receive / Vendor Pay / Internal Transfer) with **TDS Receivable / Payable & Bank Charges** split, soft-void receipt reversals (`RV/FY/###`), and Bank Feed `.xls`/`.xlsx`/`.csv` matching |
-| **Data Safety & UX** | Universal **Unsaved Changes** guard (`Keep editing / Discard / Save draft / Save & leave`), smart Title Case for all-caps GST names, macOS frosted glass UI, and consolidated Master Data → Services |
+The latest stable GitHub release currently visible is **v2.5.16**.
 
-See the [full release notes](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest) or [CHANGELOG.md](CHANGELOG.md).
+The release contains:
+- An update package: `SD-Dynamics-v2.5.16-update.zip`
+- A Windows setup asset named `SD-Dynamics-Windows-Setup-2.5.15.exe`
+
+**Packaging note:** the release tag is v2.5.16, while the attached Windows installer filename identifies itself as 2.5.15. The installer asset is linked to that release, but its filename/version mismatch should be corrected in a subsequent release. Check the release page and release notes before installing or upgrading.
 
 ## Installation
 
-### Windows — `.exe` Installer (Recommended)
+### Windows — recommended installer
 
-1. Download **`SD-Dynamics-Windows-Setup-x.x.x.exe`** from the [latest GitHub Release](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest).
-2. Double-click the setup file *(if Windows SmartScreen appears, click **More info → Run anyway** — the installer is unsigned open source)*.
-3. Keep the default install folder (`%LOCALAPPDATA%\Programs\SD Dynamics`) — **no Administrator rights required**.
-4. Tick **Create a desktop shortcut** and click **Install → Finish**.
-5. Launch **SD Dynamics** from the **Desktop icon**:
-   - The app opens in a clean standalone window (no black command window).
-   - A small **SD icon sits in your Windows System Tray** (bottom-right near the clock). Right-click it anytime to **Open SD Dynamics**, **Open Backups Folder**, **Restart Server**, or **Stop & Exit**.
-6. **Updating later:** Open **Settings → App Updates** or **Control Panel → Update Now**. SD Dynamics backs up your live `data/` folder automatically before applying the latest GitHub Release update — your books are never overwritten.
+1. Open the [latest GitHub Release](https://github.com/veeranki97/sd-dynamics-erp/releases/latest).
+2. Expand **Assets** and download the Windows setup file. Do not download the automatically generated **Source code** archives as an installer.
+3. Run the setup file and follow the installation wizard.
+4. If Windows SmartScreen displays a warning, verify that you downloaded the file from this repository's official Releases page. The installer may be unsigned; do not bypass a warning if the publisher or file source is unexpected.
+5. Keep your existing business-data backup before upgrading an installation that contains live records.
 
-> **Prerequisite:** [Node.js LTS](https://nodejs.org/) (v18+) must be installed once on the PC.
+The documented default install location is:
 
-![SD Dynamics Dashboard](_system/docs/screenshots/dashboard.png)
+```text
+%LOCALAPPDATA%\Programs\SD Dynamics
+```
 
-*Tip: Add more `.png` screenshots inside `_system/docs/screenshots/` (for example `installer-step.png`, `tray-icon.png`) and link them here whenever you capture fresh installer shots.*
+The Windows installer documentation describes a desktop shortcut and a system-tray launcher with options to open the application, access backups, restart the server and exit.
 
-### Windows — Manual ZIP / HTA Launcher (Fallback)
+**Runtime prerequisite:** the current installation instructions specify Node.js LTS (v18 or later). Check the latest release notes for any changed requirements.
 
-1. Download the release ZIP from [GitHub Releases](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest).
-2. **Right-click → Extract All** — do not run the app from inside the ZIP.
-3. Launch **`SD Dynamics - WINDOWS.hta`** or **`SD-Dynamics.exe`**.
+### Run from source
 
-The default local URL is **http://localhost:47371** (or see `_system/data/port.txt`).
+**Requirements:** Node.js 18 or later and npm.
 
-### From source
-
-Requires **Node.js 18+**. From `_system/`:
+From the `_system/` directory:
 
 ```bash
 npm install
 npm start
 ```
 
-Use the project package scripts for a production build when packaging a release.
+For development, use the scripts defined in `_system/package.json`. Before contributing, run the relevant tests and production build; see [Contributing](CONTRIBUTING.md).
 
-## Data and security
+The default local address documented by the application is:
 
-| Topic | Practice |
-| --- | --- |
-| **Storage** | Application data directory with SQLite and mirrored files under `_system/data` as configured |
-| **Cloud** | Not required; exports and optional backups remain under your control |
-| **PIN / app lock** | Screen lock only — not full-disk encryption |
-| **Network** | Intended for local use; do not expose it publicly without authentication |
-| **Updates** | Prefer release ZIPs / installer and back up before major upgrades |
+```text
+http://localhost:47371
+```
 
-For vulnerability reports, see [SECURITY.md](SECURITY.md). Private disclosure is preferred.
+The configured port may differ; check `_system/data/port.txt` if the application uses another port.
 
-## Documentation
+## Data, privacy and security
 
-- [Contributor guide](CONTRIBUTING.md)
-- [Changelog](CHANGELOG.md)
-- [Security policy](SECURITY.md)
-- [In-app User Guide](https://github.com/veeranki97/SD-Dynamics-V.10/tree/main/_system/docs)
-- [Issues and feature ideas](https://github.com/veeranki97/SD-Dynamics-V.10/issues)
+| Topic | Current project approach |
+|---|---|
+| Core storage | SQLite primary store with configured JSON mirror / migration paths |
+| Cloud account | Not mandatory for core local workflows |
+| Backups | Local backup and restore workflows; encrypted export is available in supported flows |
+| Application PIN | Screen lock only; not full-disk encryption |
+| Network use | Intended for local use; do not expose publicly without a separate security review and appropriate authentication |
+| Tax compliance | Review calculations and exports with a qualified professional before statutory use |
 
-## Tech stack
+- Back up business data before upgrades, migrations or major configuration changes.
+- Store backup copies separately from the computer running the application.
+- Test restore procedures periodically; a backup is useful only if it can be restored.
+- Never publish database files, customer information, credentials, API keys or private business documents in issues or pull requests.
+- Report suspected vulnerabilities privately using the instructions in [SECURITY.md](SECURITY.md).
+
+## Quality and reliability
+
+SD Dynamics is an actively developed open-source project. **It is not represented as bug-free or independently certified.** Accounting and statutory workflows require careful testing against real-world scenarios before production use.
+
+The project prioritises:
+
+- Correct and balanced accounting entries.
+- Reliable save, edit, reversal and recovery behaviour.
+- Consistent figures across source documents, ledgers and reports.
+- GST calculation and export regression coverage.
+- PDF and print output that remains readable with long descriptions and multipage data.
+- Safe database migrations, backups and restores.
+- Regression tests for fixes so resolved defects do not return.
+
+When reporting a defect, include the application version, operating system, exact steps to reproduce, expected result, actual result and relevant redacted screenshots or logs. Never attach real customer or financial data.
+
+## Technology stack
 
 | Layer | Technology |
-| --- | --- |
-| UI | React, Vite |
-| API | Node.js, Express |
-| Database | better-sqlite3 with JSON dual-write paths |
-| Documents | jsPDF, html2canvas, and print pipelines |
-| Offline | PWA service worker |
+|---|---|
+| Front end | React, Vite |
+| Server | Node.js, Express |
+| Database | SQLite via better-sqlite3, with JSON mirror / migration paths |
+| Documents | jsPDF, html2canvas and browser print pipelines |
+| Offline support | PWA service worker |
+| Tests and tooling | Node-based test scripts, smoke tests and Playwright tooling |
 
 ## Roadmap
 
-Priority themes — not promised delivery dates:
+The roadmap is a set of priorities, not a promise of delivery dates.
 
-1. **Books reliability:** one clean GL post per payment/invoice; Cash Book always matches Bank.
-2. **GST accuracy:** Table 6 / ITC set-off, 2B matching, and higher-quality export JSON.
-3. **Job costing:** WO dossier covering billed vs PO vs cost vs margin.
-4. **HRMS depth:** registers filled from real attendance and payroll data.
-5. **Privacy UX:** clearer offline and network-use controls.
+1. **Accounting reliability:** strengthen GL posting, reversals, reconciliation and report consistency.
+2. **GST workflows:** improve return preparation, ITC matching and export validation.
+3. **Project costing:** make Work Order budgets, procurement, actual costs, billing and margin easier to reconcile.
+4. **PDF quality:** maintain consistent previews and exported documents across invoice and accounting reports.
+5. **HRMS depth:** improve the link between attendance, payroll and statutory registers.
+6. **Data safety:** keep improving backup verification, restore confidence and privacy controls.
+7. **Contributor experience:** expand automated regression tests, issue templates and developer documentation.
+
+See [open issues](https://github.com/veeranki97/sd-dynamics-erp/issues) for current work and proposed improvements.
 
 ## Contributing
 
-Contributions are welcome — especially improvements that make accounting, GST, HRMS, and project workflows safer and easier for small businesses.
+Contributions are welcome — especially bug fixes, tests, documentation, accessibility improvements and careful enhancements to accounting, GST, project and HRMS workflows.
+
+A good contribution should be focused, reproducible and tested.
 
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md).
-2. Fork the repository and create a focused feature branch.
-3. Keep changes surgical; preserve the Work Order, GL, and HRMS workflows.
-4. Test invoice save, payment → Cash Book, and `npm run build` where applicable.
-5. Open a pull request with a concise summary and test checklist.
+2. Check existing issues and discussions before starting substantial work.
+3. Fork the repository and create a focused branch.
+4. Explain the problem and expected behaviour before changing code.
+5. Keep patches surgical. Preserve existing business rules, data structures and working workflows unless a change is explicitly required.
+6. Add or update regression tests for bug fixes.
+7. Run relevant tests and `npm run build` from `_system/` where applicable.
+8. Open a pull request with a clear summary, screenshots where useful, test results and any migration impact.
 
-Have an idea but not ready to code? [Open an issue](https://github.com/veeranki97/SD-Dynamics-V.10/issues) with the problem, proposed outcome, and any screenshots or examples.
+### Ways to help without writing code
+
+- Reproduce reported bugs using safe test data.
+- Test Windows installation and upgrade workflows.
+- Verify invoice, ledger and report PDFs with long and multipage data.
+- Review user documentation for unclear steps.
+- Suggest improvements with a real business use case.
+- Help validate accounting and GST scenarios with appropriately qualified review.
+
+## Community and support
+
+- [GitHub Discussions](https://github.com/veeranki97/sd-dynamics-erp/discussions) — questions and community conversations.
+- [Bug reports and feature requests](https://github.com/veeranki97/sd-dynamics-erp/issues) — track reproducible problems and proposals.
+- [Pull requests](https://github.com/veeranki97/sd-dynamics-erp/pulls) — review and contribute code.
+- [Security policy](SECURITY.md) — report vulnerabilities privately.
+
+Please keep support requests respectful and include enough detail for others to reproduce the issue.
 
 ## License
 
-[MIT License](LICENSE.txt) — use, modify, and distribute freely.
-
-<div align="center">
+SD Dynamics ERP is distributed under the [MIT License](LICENSE.txt). You may use, study, modify and distribute the software subject to the licence terms.
 
 ---
 
-### Help build a better local-first business platform
+<div align="center">
 
-[⬇️ Download](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest) · [⭐ Star the repository](https://github.com/veeranki97/SD-Dynamics-V.10) · [🤝 Contribute](CONTRIBUTING.md) · [💬 Open an issue](https://github.com/veeranki97/SD-Dynamics-V.10/issues)
+### Help make business software more dependable.
 
-**SD Dynamics V.10** · GST + Work Orders + Ledgers + HRMS · Made for Indian SMEs
+**Test a workflow. Report a reproducible bug. Improve a fix.**
+
+[⬇ Download](https://github.com/veeranki97/sd-dynamics-erp/releases/latest) · [⭐ Star the project](https://github.com/veeranki97/sd-dynamics-erp) · [🤝 Contribute](CONTRIBUTING.md) · [💬 Discuss](https://github.com/veeranki97/sd-dynamics-erp/discussions)
+
+**SD Dynamics ERP** · Open source · Local-first · Built for Indian businesses
 
 </div>
