@@ -1,72 +1,24 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Banknote, TrendingUp, TrendingDown, Wallet, ArrowLeftRight, Search, CalendarDays, Landmark } from 'lucide-react';
-import { getAllReceipts, getAllBills, getAllExpenses, getProfile, getAllJournals, getAllAccounts } from '../store';
-import { formatCurrency, belongsToProfile, localToday } from '../utils';
+import { getProfile, getAllJournals, getAllAccounts } from '../store';
+import { formatCurrency, localToday } from '../utils';
 import { filterJournalsByProfile } from '../utils/ledger';
 import { effectiveGlJournals } from '../utils/glPosting';
+import { cashBookAccountLookup, cashBookCsv, cashBookWindow } from '../utils/cashBook';
 import { toast } from './Toast';
 import PageHeader from './PageHeader';
 import BankFeedView from './BankFeedView';
 
-function openPrintHtml(html, title) {
-  const t = String(title || 'Cash-Book').replace(/[/\\?%*:|"<>]/g, '-');
-  let iframe = document.getElementById('sd-cashbook-print-frame');
-  if (!iframe) {
-    iframe = document.createElement('iframe');
-    iframe.id = 'sd-cashbook-print-frame';
-    document.body.appendChild(iframe);
-  }
-  iframe.style.cssText = 'position:fixed;left:0;top:0;width:210mm;height:297mm;opacity:0;z-index:-1;pointer-events:none;border:0';
-  const prevTitle = document.title;
-  try { document.title = t; } catch (_) {}
-  const doc = iframe.contentDocument || iframe.contentWindow?.document;
-  if (!doc) {
-    try { document.title = prevTitle; } catch (_) {}
-    toast('Print frame unavailable', 'error');
-    return;
-  }
-  doc.open();
-  doc.write(html);
-  doc.close();
-  try { doc.title = t; } catch (_) {}
-  const restore = () => { try { document.title = prevTitle; } catch (_) {} };
-  setTimeout(() => {
-    try {
-      const win = iframe.contentWindow;
-      if (win) {
-        try { win.onafterprint = restore; } catch (_) {}
-        win.focus();
-        win.print();
-      }
-    } catch (e) {
-      console.error(e);
-      restore();
-    }
-    setTimeout(restore, 60000);
-  }, 300);
-}
-
-
-/**
- * Chronological cash book with opening balance + running balance.
- * Opening balance stored in localStorage key freegstbill_cashbook_ob
- */
-function exportCashCsv(rows) {
-  const cols = ['date', 'type', 'name', 'ref', 'inflow', 'outflow', 'balance'];
-  const lines = [cols.join(',')].concat((rows || []).map(r =>
-    cols.map(c => {
-      const s = r[c] == null ? '' : String(r[c]);
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    }).join(',')
-  ));
+function exportCashCsv(rows, from, to) {
+  const { text, filename } = cashBookCsv(rows, from, to);
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
-  a.download = 'cash-book.csv';
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  a.download = filename;
   a.click();
+  URL.revokeObjectURL(a.href);
 }
 
-
-function exportCashPdf({ title, subtitle, company, rows, mode, dayDate, closing }) {
+function exportCashPdf({ title, subtitle, company, rows, mode, account, closing }) {
   // Direct PDF download (jsPDF) — no print dialog
   import('jspdf').then(({ jsPDF }) => {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
@@ -85,7 +37,7 @@ function exportCashPdf({ title, subtitle, company, rows, mode, dayDate, closing 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(80);
-    doc.text('Account: ' + (mode === 'daybook' ? 'Day Book' : 'Cash & Bank (1100 / 1210)'), mx, y);
+    doc.text('Account: ' + account, mx, y);
     doc.text('Generated: ' + new Date().toLocaleString('en-IN'), pageW - mx, y, { align: 'right' });
     y += 4;
     if (closing != null) {
@@ -130,7 +82,7 @@ function exportCashPdf({ title, subtitle, company, rows, mode, dayDate, closing 
       let x = mx;
       const vals = [
         String(r.date || '').slice(0, 12),
-        String(r.name || r.party || r.particulars || '').slice(0, 36),
+        String(r.name || r.narration || r.party || r.particulars || '').slice(0, 36),
         String(r.type || '').slice(0, 14),
         fmt(r.inflow),
         fmt(r.outflow),
@@ -158,9 +110,6 @@ function exportCashPdf({ title, subtitle, company, rows, mode, dayDate, closing 
 
 
 export default function CashBookView({ embedded = false } = {}) {
-  const [receipts, setReceipts] = useState([]);
-  const [expenses, setExpenses] = useState([]);
-  const [bills, setBills] = useState([]);
   const [journals, setJournals] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [profile, setProfile] = useState({});
@@ -170,6 +119,9 @@ export default function CashBookView({ embedded = false } = {}) {
   const [tab, setTab] = useState('ledger');
   const [searchText, setSearchText] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
+  const [accountId, setAccountId] = useState('');
+  const [rangeFrom, setRangeFrom] = useState('');
+  const [rangeTo, setRangeTo] = useState('');
   const [dayDate, setDayDate] = useState(() => (typeof localToday === 'function' ? localToday() : new Date().toISOString().slice(0, 10)));
   const [obDate, setObDate] = useState(() => {
     try { return localStorage.getItem('freegstbill_cashbook_ob_date') || '2024-04-01'; } catch { return '2024-04-01'; }
@@ -186,9 +138,8 @@ export default function CashBookView({ embedded = false } = {}) {
   useEffect(() => {
     (async () => {
       try {
-        const [r, e, b, p, j, acc] = await Promise.all([
-          getAllReceipts(), getAllExpenses(), getAllBills(), getProfile(), getAllJournals().catch(() => []),
-          getAllAccounts().catch(() => [])
+        const [p, j, acc] = await Promise.all([
+          getProfile(), getAllJournals(), getAllAccounts()
         ]);
         setProfile(p || {});
         try {
@@ -196,9 +147,6 @@ export default function CashBookView({ embedded = false } = {}) {
           setOb(Number(localStorage.getItem(ks.bal) || 0));
           setObDate(localStorage.getItem(ks.date) || '2024-04-01');
         } catch { /* ignore */ }
-        setReceipts((r || []).filter(x => belongsToProfile(x, p)));
-        setExpenses((e || []).filter(x => belongsToProfile(x, p)));
-        setBills((b || []).filter(x => belongsToProfile(x, p)));
         setJournals(j || []);
         setAccounts(Array.isArray(acc) ? acc : []);
       } catch {
@@ -207,33 +155,16 @@ export default function CashBookView({ embedded = false } = {}) {
     })();
   }, []);
 
-  const rows = useMemo(() => {
+  const entries = useMemo(() => {
     // Single source of truth: Journal only (same as General Ledger).
-    // Receipts/expenses without a journal no longer appear here — prevents
-    // "cash book shows payment, ledger does not" drift.
-    // Cash/Bank source of truth: journal lines on cash|bank accounts
-    // (name match OR accountId mapped to CoA accountType cash/bank).
-    const cashBankIds = new Set();
-    (accounts || []).forEach(a => {
-      const t = String(a.accountType || '').toLowerCase();
-      if (t === 'cash' || t === 'bank') cashBankIds.add(a.id);
-      if (a.code === '1100' || a.code === '1210') cashBankIds.add(a.id);
-    });
-    const isCashBankLine = (e) => {
-      if (e.accountId && cashBankIds.has(e.accountId)) return true;
-      const code = String(e.accountCode || '').trim();
-      if (code === '1100' || code === '1210') return true;
-      const acc = String(e.account || '').trim();
-      if (/\b(charge|fee|interest|commission|loan|overdraft)\b/i.test(acc)) return false;
-      return /^(cash|cash-in-hand|petty cash|bank|primary operating bank|cash\/bank)$/i.test(acc)
-        || /^(1100|1210)\s*[—-]/i.test(acc);
-    };
+    const resolveAccount = cashBookAccountLookup(accounts);
     const entries = [];
     const journalList = effectiveGlJournals(filterJournalsByProfile(journals || [], profile));
     journalList.forEach(j => {
       // activeGlJournals already drops reversed originals that have a reverse batch
       (j.entries || []).forEach(e => {
-        if (!isCashBankLine(e)) return;
+        const account = resolveAccount(e);
+        if (!account) return;
         const dr = Math.round((Number(e.debit) || 0) * 100) / 100;
         const cr = Math.round((Number(e.credit) || 0) * 100) / 100;
         if (dr < 0.005 && cr < 0.005) return;
@@ -260,7 +191,11 @@ export default function CashBookView({ embedded = false } = {}) {
         }
         if (!invRef) invRef = (j.narration || '').split('—')[0].trim().slice(0, 40);
         entries.push({
-          date: j.date,
+          date: String(j.date || '').slice(0, 10),
+          accountId: String(account.id || account.code),
+          account: account.name || e.account || account.code,
+          accountCode: account.code || e.accountCode,
+          narration: e.narration || j.narration || '',
           type: j.refType === 'payment-reversal' ? 'Reversal'
             : (j.sourceType === 'receipt' || j.refType === 'receipt' || j.refType === 'payment' || j.refType === 'advance') ? 'Receipt'
             : (j.sourceType === 'expense' || j.refType === 'expense') ? 'Expense'
@@ -274,14 +209,19 @@ export default function CashBookView({ embedded = false } = {}) {
       });
     });
     entries.sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
-    let bal = Number(ob) || 0;
-    return entries
-      .filter(e => !obDate || !e.date || e.date >= obDate)
-      .map(e => {
-        bal = bal + e.inflow - e.outflow;
-        return { ...e, balance: bal };
-      });
-  }, [journals, accounts, profile, ob, obDate]);
+    return entries;
+  }, [journals, accounts, profile]);
+
+  const accountNames = useMemo(() => new Map(entries.map(e => [
+    e.accountId, e.accountCode ? `${e.accountCode} - ${e.account}` : e.account,
+  ])), [entries]);
+  const isDay = tab === 'day';
+  const from = isDay ? dayDate : rangeFrom;
+  const to = isDay ? dayDate : rangeTo;
+  const invalidRange = isDay ? !dayDate : Boolean(from && to && from > to);
+  const { rows, opening, closing } = useMemo(() =>
+    cashBookWindow(entries, { accountId, from, to, ob, obDate }),
+    [entries, accountId, from, to, ob, obDate]);
 
   const saveOb = () => {
     const ks = obKeys(profile);
@@ -290,16 +230,16 @@ export default function CashBookView({ embedded = false } = {}) {
     toast('Opening balance saved', 'success');
   };
 
-  const closing = rows.length ? rows[rows.length - 1].balance : Number(ob) || 0;
   const totalIn = rows.reduce((sum, row) => sum + (Number(row.inflow) || 0), 0);
   const totalOut = rows.reduce((sum, row) => sum + (Number(row.outflow) || 0), 0);
   const netMovement = totalIn - totalOut;
-  const filteredRows = rows.filter(row => {
+  const filteredRows = isDay ? rows : rows.filter(row => {
     const q = searchText.trim().toLowerCase();
-    const matchesSearch = !q || [row.date, row.type, row.ref, row.name].some(value => String(value || '').toLowerCase().includes(q));
+    const matchesSearch = !q || [row.date, row.type, row.ref, row.name, row.narration].some(value => String(value || '').toLowerCase().includes(q));
     const matchesType = typeFilter === 'all' || (typeFilter === 'in' ? row.inflow > 0 : typeFilter === 'out' ? row.outflow > 0 : row.type === typeFilter);
     return matchesSearch && matchesType;
   });
+  const missingDate = filteredRows.some(row => !/^\d{4}-\d{2}-\d{2}$/.test(row.date));
   const cashBookCardStyle = {
     background: 'var(--surface, #fff)', border: '1px solid var(--border, #e2e8f0)',
     borderRadius: 14, padding: '16px 18px', minWidth: 0, boxShadow: '0 2px 8px rgba(15,23,42,0.035)'
@@ -315,23 +255,7 @@ export default function CashBookView({ embedded = false } = {}) {
           icon={<Banknote size={20} />}
           title="Cash Book"
           subtitle="Running balance from Journal (Bank/Cash) — receipts = money in, expenses/payments = money out. Same source as General Ledger."
-        >
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => exportCashCsv(rows)}>Export CSV</button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={async () => {
-            let company = 'SAI DURGA';
-            try { const p = await getProfile(); company = p?.businessName || p?.name || company; } catch (_) {}
-            if (tab === 'day') {
-              const dayRows = rows.filter(r => r.date === dayDate);
-              exportCashPdf({
-                title: `Day-Book-${String(dayDate || '').slice(0, 10) || 'all'}`,
-                subtitle: 'VOUCHER LOG (DAY BOOK)',
-                company, rows: dayRows, mode: 'day', dayDate,
-              });
-            } else {
-              exportCashPdf({ title: 'Cash Book', subtitle: 'CASHBOOK LEDGER', company, rows, mode: 'ledger', closing });
-            }
-          }}>{tab === 'day' ? 'Export Day Book PDF' : 'Export Cash Book PDF'}</button>
-        </PageHeader>
+        />
       )}
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, margin: '4px 0 14px' }}>
@@ -340,21 +264,44 @@ export default function CashBookView({ embedded = false } = {}) {
           <button type="button" className={`btn ${tab === 'day' ? 'btn-primary' : 'btn-secondary'}`} style={{ borderRadius: 9, minHeight: 36 }} onClick={() => setTab('day')}><CalendarDays size={15} style={{ marginRight: 7, verticalAlign: 'text-bottom' }} />Day Book</button>
           <button type="button" className={`btn ${tab === 'bankfeed' ? 'btn-primary' : 'btn-secondary'}`} style={{ borderRadius: 9, minHeight: 36 }} onClick={() => setTab('bankfeed')}>Bank Feed</button>
         </div>
-        {embedded && tab !== 'bankfeed' && (
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => exportCashCsv(rows)}>Export CSV</button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={async () => {
-              let company = profile?.businessName || 'SAI DURGA';
-              if (tab === 'day') {
-                const dayRows = rows.filter(r => r.date === dayDate);
-                exportCashPdf({ title: `Day-Book-${String(dayDate || '').slice(0, 10) || 'all'}`, subtitle: 'VOUCHER LOG (DAY BOOK)', company, rows: dayRows, mode: 'day', dayDate });
-              } else {
-                exportCashPdf({ title: 'Cash Book', subtitle: 'CASHBOOK LEDGER', company, rows, mode: 'ledger', closing });
-              }
-            }}>{tab === 'day' ? 'Export Day Book PDF' : 'Export Cash Book PDF'}</button>
-          </div>
-        )}
       </div>
+
+      {tab !== 'bankfeed' && (
+        <div className="list-module glass-panel" style={{ display: 'flex', alignItems: 'end', gap: 12, flexWrap: 'wrap', padding: '12px 14px', marginBottom: 14 }}>
+          <label className="form-label" style={{ margin: 0, maxWidth: '100%' }}>Account
+            <select className="form-input" value={accountId} onChange={e => setAccountId(e.target.value)}>
+              <option value="">All cash &amp; bank accounts</option>
+              {[...accountNames].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>
+          {isDay ? (
+            <label className="form-label" style={{ margin: 0 }}>Report date
+              <input type="date" className="form-input" required value={dayDate} onChange={e => setDayDate(e.target.value)} />
+            </label>
+          ) : (
+            <>
+              <label className="form-label" style={{ margin: 0 }}>From
+                <input type="date" className="form-input" value={rangeFrom} max={rangeTo} onChange={e => setRangeFrom(e.target.value)} />
+              </label>
+              <label className="form-label" style={{ margin: 0 }}>To
+                <input type="date" className="form-input" value={rangeTo} min={rangeFrom} onChange={e => setRangeTo(e.target.value)} />
+              </label>
+            </>
+          )}
+          <button type="button" className="btn btn-secondary btn-sm" disabled={invalidRange || !filteredRows.length || missingDate}
+            onClick={() => exportCashCsv(filteredRows, from, to)}>Export CSV</button>
+          <button type="button" className="btn btn-primary btn-sm" disabled={invalidRange}
+            onClick={() => exportCashPdf({
+              title: isDay ? `Day-Book-${dayDate}` : 'Cash Book',
+              subtitle: isDay ? 'VOUCHER LOG (DAY BOOK)' : 'CASHBOOK LEDGER',
+              account: accountNames.get(accountId) || 'Cash & Bank',
+              company: profile, rows, mode: tab, closing: isDay ? null : closing,
+            })}>{isDay ? 'Export Day Book PDF' : 'Export Cash Book PDF'}</button>
+          {invalidRange && <span role="alert">{isDay ? 'Select a report date.' : 'From must not be later than To.'}</span>}
+          {!invalidRange && missingDate && <span role="alert">Check journal dates before exporting CSV.</span>}
+          {accountId && <span style={{ fontSize: 12 }}>Individual balances use posted entries only. The manual opening applies to the combined book.</span>}
+        </div>
+      )}
 
       {tab === 'bankfeed' && (
         <div style={{ marginTop: 4 }}>
@@ -362,7 +309,7 @@ export default function CashBookView({ embedded = false } = {}) {
         </div>
       )}
 
-      {tab !== 'bankfeed' && (tab === 'ledger' ? (
+      {tab !== 'bankfeed' && !invalidRange && (tab === 'ledger' ? (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 205px), 1fr))', gap: 10, marginBottom: 14 }}>
           <div style={cashBookCardStyle}>
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
@@ -390,15 +337,10 @@ export default function CashBookView({ embedded = false } = {}) {
           </div>
         </div>
       ) : (() => {
-        const dayRows = rows.filter(r => r.date === dayDate);
-        const tin = dayRows.reduce((sum, row) => sum + (Number(row.inflow) || 0), 0);
-        const tout = dayRows.reduce((sum, row) => sum + (Number(row.outflow) || 0), 0);
-        const priorRows = rows.filter(row => row.date <= dayDate);
-        const dayClosing = priorRows.length ? priorRows[priorRows.length - 1].balance : Number(ob) || 0;
         const cards = [
-          { label: 'Money in · selected day', value: tin, color: '#047857', icon: <TrendingUp size={19} />, hint: `${dayRows.length} voucher${dayRows.length === 1 ? '' : 's'} on this date` },
-          { label: 'Money out · selected day', value: tout, color: '#b91c1c', icon: <TrendingDown size={19} />, hint: 'Payments and expenses for this date' },
-          { label: 'Net movement · selected day', value: tin - tout, color: tin - tout >= 0 ? '#047857' : '#b91c1c', icon: <ArrowLeftRight size={19} />, hint: `Closing balance: ${formatCurrency(dayClosing)}` },
+          { label: 'Money in · selected day', value: totalIn, color: '#047857', icon: <TrendingUp size={19} />, hint: `${rows.length} voucher${rows.length === 1 ? '' : 's'} on this date` },
+          { label: 'Money out · selected day', value: totalOut, color: '#b91c1c', icon: <TrendingDown size={19} />, hint: 'Payments and expenses for this date' },
+          { label: 'Net movement · selected day', value: netMovement, color: netMovement >= 0 ? '#047857' : '#b91c1c', icon: <ArrowLeftRight size={19} />, hint: `Closing balance: ${formatCurrency(closing)}` },
         ];
         return <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 205px), 1fr))', gap: 10, marginBottom: 14 }}>
           {cards.map(card => <div key={card.label} style={cashBookCardStyle}>
@@ -410,60 +352,52 @@ export default function CashBookView({ embedded = false } = {}) {
         </div>;
       })())}
 
-      {tab !== 'bankfeed' && tab === 'day' && (() => {
-        const dayRows = rows.filter(r => r.date === dayDate);
-        const tin = dayRows.reduce((s, r) => s + r.inflow, 0);
-        const tout = dayRows.reduce((s, r) => s + r.outflow, 0);
-        return (
-          <div className="list-module-toolbar glass-panel mb-3" style={{ padding: '10px 14px', borderRadius: 12, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <div className="form-group" style={{ maxWidth: 240, marginBottom: 0 }}>
-              <label className="form-label"><CalendarDays size={14} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />Report date</label>
-              <input type="date" className="form-input" value={dayDate} onChange={e => setDayDate(e.target.value)} />
-            </div>
-            <span style={{ color: 'var(--text-muted, #64748b)', fontSize: 12 }}>Daily totals are shown above for the selected date.</span>
-            <table className="data-table" style={{ width: '100%' }}>
-              <thead>
-                <tr>
-                  <th>Type</th><th>Ref</th><th>Particulars</th>
-                  <th className="text-end">In</th><th className="text-end">Out</th>
+      {isDay && !invalidRange && (
+        <div className="list-module-toolbar glass-panel mb-3" style={{ padding: '10px 14px', borderRadius: 12, overflowX: 'auto' }}>
+          <table className="data-table" style={{ width: '100%' }}>
+            <thead>
+              <tr>
+                <th>Type</th><th>Ref</th><th>Particulars</th>
+                <th className="text-end">In</th><th className="text-end">Out</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredRows.map((r, i) => (
+                <tr key={i}>
+                  <td>{r.type}</td>
+                  <td>{r.ref}</td>
+                  <td>{r.name || r.narration}</td>
+                  <td className="text-end">{r.inflow ? formatCurrency(r.inflow) : '—'}</td>
+                  <td className="text-end">{r.outflow ? formatCurrency(r.outflow) : '—'}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {dayRows.map((r, i) => (
-                  <tr key={i}>
-                    <td>{r.type}</td>
-                    <td>{r.ref}</td>
-                    <td>{r.name}</td>
-                    <td className="text-end">{r.inflow ? formatCurrency(r.inflow) : '—'}</td>
-                    <td className="text-end">{r.outflow ? formatCurrency(r.outflow) : '—'}</td>
-                  </tr>
-                ))}
-                {dayRows.length === 0 && (
-                  <tr><td colSpan={5} style={{ textAlign: 'center' }}>No vouchers this day</td></tr>
-                )}
+              ))}
+              {filteredRows.length === 0 && (
+                <tr><td colSpan={5} style={{ textAlign: 'center' }}>No vouchers this day</td></tr>
+              )}
               </tbody>
             </table>
           </div>
-        );
-      })()}
+      )}
 
-      {tab !== 'bankfeed' && tab === 'ledger' && (
+      {tab === 'ledger' && !invalidRange && (
         <>
-          <div className="list-module glass-panel" style={{
-            display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center',
-            padding: '0.65rem 1rem', marginBottom: '0.75rem',
-          }}>
-            <label className="form-label" style={{ margin: 0, whiteSpace: 'nowrap' }}>Opening balance (₹)</label>
-            <input type="number" className="form-input" style={{ width: 140, margin: 0 }}
-              value={ob} onChange={e => setOb(Number(e.target.value) || 0)} />
-            <label className="form-label" style={{ margin: 0, whiteSpace: 'nowrap' }}>As of</label>
-            <input type="date" className="form-input" style={{ width: 150, margin: 0 }}
-              value={obDate} onChange={e => setObDate(e.target.value)} />
-            <button type="button" className="btn btn-primary btn-sm" onClick={saveOb}>Save OB</button>
-            <div style={{ marginLeft: 'auto', fontWeight: 700, fontSize: '0.95rem' }}>
-              Closing: {formatCurrency(closing)}
+          {!accountId && (
+            <div className="list-module glass-panel" style={{
+              display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center',
+              padding: '0.65rem 1rem', marginBottom: '0.75rem',
+            }}>
+              <label className="form-label" style={{ margin: 0, whiteSpace: 'nowrap' }}>Opening balance (₹)</label>
+              <input type="number" className="form-input" style={{ width: 140, margin: 0 }}
+                value={ob} onChange={e => setOb(Number(e.target.value) || 0)} />
+              <label className="form-label" style={{ margin: 0, whiteSpace: 'nowrap' }}>As of</label>
+              <input type="date" className="form-input" style={{ width: 150, margin: 0 }}
+                value={obDate} onChange={e => setObDate(e.target.value)} />
+              <button type="button" className="btn btn-primary btn-sm" onClick={saveOb}>Save OB</button>
+              <div style={{ marginLeft: 'auto', fontWeight: 700, fontSize: '0.95rem' }}>
+                Closing: {formatCurrency(closing)}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="list-module glass-panel" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '12px 14px', marginBottom: 12, borderRadius: 12 }}>
             <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 180 }}>
@@ -495,21 +429,21 @@ export default function CashBookView({ embedded = false } = {}) {
                 <tr style={{ background: '#f8fafc' }}>
                   <td colSpan={4}><strong>Opening balance</strong></td>
                   <td></td><td></td>
-                  <td className="text-end"><strong>{formatCurrency(ob)}</strong></td>
+                  <td className="text-end"><strong>{formatCurrency(opening)}</strong></td>
                 </tr>
                 {filteredRows.map((r, i) => (
                   <tr key={i}>
                     <td>{r.date}</td>
                     <td>{r.type}</td>
                     <td>{r.ref}</td>
-                    <td>{r.name}</td>
+                    <td>{r.name || r.narration}</td>
                     <td className="text-end" style={{ color: '#059669' }}>{r.inflow ? formatCurrency(r.inflow) : '—'}</td>
                     <td className="text-end" style={{ color: '#dc2626' }}>{r.outflow ? formatCurrency(r.outflow) : '—'}</td>
                     <td className="text-end"><strong>{formatCurrency(r.balance)}</strong></td>
                   </tr>
                 ))}
                 {filteredRows.length === 0 && (
-                  <tr><td colSpan={7} style={{ textAlign: 'center', color: '#94a3b8', padding: '28px 12px' }}>{rows.length === 0 ? 'No movements after OB date' : 'No entries match your search or filter'}</td></tr>
+                  <tr><td colSpan={7} style={{ textAlign: 'center', color: '#94a3b8', padding: '28px 12px' }}>{rows.length === 0 ? 'No movements in this period' : 'No entries match your search or filter'}</td></tr>
                 )}
               </tbody>
             </table>
