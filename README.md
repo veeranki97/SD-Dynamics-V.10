@@ -102,6 +102,8 @@ The goal is not simply to add more features. The goal is to make everyday busine
 ## Screenshots
 
 ![SD Dynamics ERP dashboard](_system/docs/screenshots/dashboard.png)
+![SD Dynamics ERP Accounting and HRMS](_system/docs/screenshots/accounting-hrms.png)
+
 
 ## Latest release
 
