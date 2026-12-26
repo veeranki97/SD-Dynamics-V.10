@@ -1,5 +1,5 @@
 # SD Dynamics - Windows 1-Click GitHub Release Updater
-# Pulls the latest release ZIP from veeranki97/SD-Dynamics-V.10,
+# Pulls the latest release ZIP from veeranki97/sd-dynamics-erp,
 # backs up data/, applies code + pre-built dist/ safely, keeps data/ 100% untouched,
 # and automatically restarts SD-Dynamics.exe.
 
@@ -41,7 +41,7 @@ if (Test-Path $dataDir) {
 Write-Host '  [2/5] Checking latest release from GitHub...'
 try {
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  $api = Invoke-RestMethod -Uri 'https://api.github.com/repos/veeranki97/SD-Dynamics-V.10/releases/latest' -Headers @{ 'User-Agent' = 'SDDynamics-Updater' } -TimeoutSec 15
+  $api = Invoke-RestMethod -Uri 'https://api.github.com/repos/veeranki97/sd-dynamics-erp/releases/latest' -Headers @{ 'User-Agent' = 'SDDynamics-Updater' } -TimeoutSec 15
   $tag = $api.tag_name
   $zipAsset = $api.assets | Where-Object { $_.name -like '*update*.zip' -or $_.name -like '*.zip' } | Select-Object -First 1
   if (-not $zipAsset) {

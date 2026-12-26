@@ -1,12 +1,12 @@
 {
   "name": "sd-dynamics",
-  "version": "2.5.15",
+  "version": "2.5.17",
   "description": "SD Dynamics — GST billing & service ERP (Work Orders, PO, ledgers, Cost Centers, Sai Durga/Tally PDF). Built on Free GST Billing Software (MIT).",
   "author": "Bharat <saidurga>",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/veeranki97/SD-Dynamics-V.10.git"
+    "url": "https://github.com/veeranki97/sd-dynamics-erp.git"
   },
   "keywords": [
     "gst",
@@ -130,9 +130,9 @@
     "vite": "^7.3.8",
     "vite-plugin-pwa": "^1.1.0"
   },
-  "homepage": "https://github.com/veeranki97/SD-Dynamics-V.10",
+  "homepage": "https://github.com/veeranki97/sd-dynamics-erp",
   "bugs": {
-    "url": "https://github.com/veeranki97/SD-Dynamics-V.10/issues"
+    "url": "https://github.com/veeranki97/sd-dynamics-erp/issues"
   },
   "allowScripts": {
     "core-js@3.48.0": true,

@@ -3526,9 +3526,9 @@ app.get('/api/check-update', async (req, res) => {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 12000);
     const [pkgRes, relRes] = await Promise.all([
-      fetch('https://raw.githubusercontent.com/veeranki97/SD-Dynamics-V.10/main/_system/package.json', { signal: ctrl.signal })
-        .catch(() => fetch('https://raw.githubusercontent.com/veeranki97/SD-Dynamics-V.10/main/package.json', { signal: ctrl.signal })),
-      fetch('https://api.github.com/repos/veeranki97/SD-Dynamics-V.10/releases/latest', {
+      fetch('https://raw.githubusercontent.com/veeranki97/sd-dynamics-erp/main/_system/package.json', { signal: ctrl.signal })
+        .catch(() => fetch('https://raw.githubusercontent.com/veeranki97/sd-dynamics-erp/main/package.json', { signal: ctrl.signal })),
+      fetch('https://api.github.com/repos/veeranki97/sd-dynamics-erp/releases/latest', {
         signal: ctrl.signal,
         headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'SD-Dynamics-update-check' },
       }).catch(() => null),
