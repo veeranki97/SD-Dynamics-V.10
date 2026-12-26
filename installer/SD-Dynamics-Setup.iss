@@ -47,6 +47,9 @@ Source: "..\_system\src\utils.js"; DestDir: "{app}\_system\src"; Flags: ignoreve
 Source: "..\_system\src\mailRoutes.js"; DestDir: "{app}\_system\src"; Flags: ignoreversion
 Source: "..\_system\src\utils\*"; DestDir: "{app}\_system\src\utils"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\_system\release-templates\_system-scripts\*-windows.ps1"; DestDir: "{app}\_system\_system-scripts"; Flags: ignoreversion
+#if FileExists("..\_system\portable-node\node.exe")
+Source: "..\_system\portable-node\node.exe"; DestDir: "{app}\node"; Flags: ignoreversion
+#endif
 Source: "..\_system\node_modules\*"; DestDir: "{app}\_system\node_modules"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "tesseract.js*,tesseract.js-core*,lucide-react*,jspdf*,html2canvas*,@img*,playwright*,@esbuild*,esbuild*,@babel*,workbox-*,react*,xlsx*,zod*,chart.js*,codepage*,sharp*,vite*,@vitejs*,eslint*,@eslint*,rollup*,@rollup*,@types*,globals*,*.map,*.d.ts"
 
 [Icons]
@@ -73,6 +76,10 @@ var
   ErrCode: Integer;
 begin
   Result := True;
+#if FileExists("..\_system\portable-node\node.exe")
+  // Portable Node is bundled inside this Setup — no system Node.js required!
+  Exit;
+#endif
   if not IsNodeInstalled() then
   begin
     if MsgBox(

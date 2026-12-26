@@ -3701,6 +3701,190 @@ app.post('/api/control-panel/set-port', (req, res) => {
   }
 });
 
+// Graceful in-app server restart (works with SD-Dynamics.exe tray launcher & RestartingSplash overlay).
+app.post('/api/control-panel/restart', (req, res) => {
+  res.json({ ok: true, message: 'Restarting SD Dynamics server…' });
+  setTimeout(() => {
+    try { closeSqliteStore(); } catch { /* ignore */ }
+    try { if (activeServer) activeServer.close(); } catch { /* ignore */ }
+    process.exit(0);
+  }, 350);
+});
+
+// Safe Offline "Update from a file" (ZIP) — takes a safety backup FIRST, NEVER touches data/, backups/, or Saved Invoices/.
+app.post('/api/control-panel/update-from-zip', async (req, res) => {
+  const workDir = path.join(os.tmpdir(), 'sd-offline-upd-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
+  const zipPath = path.join(workDir, 'update.zip');
+  const extractDir = path.join(workDir, 'extracted');
+  try {
+    const b64 = String(req.body?.zipBase64 || '').trim();
+    if (!b64) return res.status(400).json({ ok: false, error: 'No ZIP file received.' });
+    const cleanB64 = b64.includes(',') ? b64.split(',').pop() : b64;
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (!buf.length || buf.length < 1024) return res.status(400).json({ ok: false, error: 'Invalid or empty ZIP file.' });
+    if (buf[0] !== 0x50 || buf[1] !== 0x4b) return res.status(400).json({ ok: false, error: 'Selected file is not a valid ZIP archive.' });
+
+    fs.mkdirSync(extractDir, { recursive: true });
+    fs.writeFileSync(zipPath, buf);
+
+    // 1) Extract ZIP into temp directory (PowerShell Expand-Archive on Windows; unzip elsewhere)
+    await new Promise((resolve, reject) => {
+      let child;
+      if (process.platform === 'win32') {
+        const ps = `Expand-Archive -LiteralPath ${JSON.stringify(zipPath)} -DestinationPath ${JSON.stringify(extractDir)} -Force`;
+        child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { windowsHide: true });
+      } else {
+        child = spawn('unzip', ['-o', '-q', zipPath, '-d', extractDir], { windowsHide: true });
+      }
+      let err = '';
+      child.stderr.on('data', (d) => { err += String(d); });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(err || ('extract exit ' + code)));
+      });
+    });
+
+    // 2) Locate _system payload inside ZIP (supports root `_system/` or wrapped single top-level folder)
+    let srcSys = null;
+    if (fs.existsSync(path.join(extractDir, '_system', 'server.js')) || fs.existsSync(path.join(extractDir, '_system', 'dist', 'index.html'))) {
+      srcSys = path.join(extractDir, '_system');
+    } else if (fs.existsSync(path.join(extractDir, 'server.js')) || fs.existsSync(path.join(extractDir, 'dist', 'index.html'))) {
+      srcSys = extractDir;
+    } else {
+      for (const ent of fs.readdirSync(extractDir, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const cand = path.join(extractDir, ent.name, '_system');
+        if (fs.existsSync(path.join(cand, 'server.js')) || fs.existsSync(path.join(cand, 'dist', 'index.html'))) {
+          srcSys = cand;
+          break;
+        }
+      }
+    }
+    if (!srcSys) {
+      return res.status(400).json({ ok: false, error: 'Invalid SD Dynamics update ZIP (missing _system/server.js or dist/index.html).' });
+    }
+
+    // 3) Safety backup snapshot BEFORE touching any code file
+    const bakDir = path.join(getBackupsDir(), 'pre-offline-update-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19));
+    try { await copyDataSnapshotSafe(bakDir); } catch (bakErr) { console.warn('[offline-update] pre-backup warn:', bakErr.message); }
+
+    // 4) Copy ONLY code allowlist — NEVER touch data/, backups/, Saved Invoices/, or port.txt!
+    const allowFiles = ['server.js', 'package.json', 'app-icon.ico'];
+    const allowDirs = ['dist', 'src', '_system-scripts'];
+    let copied = 0;
+    for (const f of allowFiles) {
+      const s = path.join(srcSys, f);
+      if (fs.existsSync(s)) {
+        fs.copyFileSync(s, path.join(__dirname, f));
+        copied++;
+      }
+    }
+    for (const d of allowDirs) {
+      const s = path.join(srcSys, d);
+      if (fs.existsSync(s) && fs.statSync(s).isDirectory()) {
+        copyDirRecursive(s, path.join(__dirname, d));
+        copied++;
+      }
+    }
+    // Never overwrite user data if a ZIP mistakenly included it — already excluded by allowlist!
+    try { _cpAppVersion = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'))?.version || _cpAppVersion; } catch { /* ignore */ }
+
+    res.json({
+      ok: true,
+      copied,
+      backupDir: bakDir,
+      appVersion: _cpAppVersion,
+      message: 'Offline update installed safely (data/ untouched). Restarting SD Dynamics…',
+    });
+
+    setTimeout(() => {
+      try { closeSqliteStore(); } catch { /* ignore */ }
+      try { if (activeServer) activeServer.close(); } catch { /* ignore */ }
+      process.exit(0);
+    }, 600);
+  } catch (e) {
+    console.warn('[offline-update]', e.message);
+    res.status(500).json({ ok: false, error: e.message || String(e) });
+  } finally {
+    try { if (fs.existsSync(workDir)) fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+// Safe backup-first multi-business master isolation migration (stamps/clones untagged clients & products per business profile).
+app.post('/api/control-panel/isolate-masters', async (req, res) => {
+  try {
+    const profilesRaw = readAllFromDir('profiles') || [];
+    const profiles = profilesRaw.filter(p => p && p.id && p.id !== 'active_profile' && !p.deleted && !p.isDeleted);
+    if (!profiles.length) {
+      return res.json({ ok: true, profiles: 0, clientsUpdated: 0, productsUpdated: 0, message: 'No saved multi-company profiles found.' });
+    }
+
+    // 1) Safety backup BEFORE touching any master record
+    const bakDir = path.join(getBackupsDir(), 'pre-isolation-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19));
+    await copyDataSnapshotSafe(bakDir);
+
+    const migrateCollection = (coll) => {
+      const all = readAllFromDir(coll, { includeDeleted: true }) || [];
+      let updated = 0;
+      let cloned = 0;
+      for (const rec of all) {
+        if (!rec || !rec.id) continue;
+        const tags = getRecordCompanyTags(rec);
+        const recId = tags.id === 'active_profile' ? '' : tags.id;
+        if (recId || tags.gstin || tags.name) continue; // Already tagged — leave untouched!
+        // Untagged legacy record: stamp onto primary profile, and clone copy to secondary profiles if requested
+        const primary = profiles[0];
+        const stamped = {
+          ...rec,
+          profileId: String(primary.id),
+          profileGstin: normCoGstin(primary.gstin),
+          ownerGstin: normCoGstin(primary.gstin),
+          ownerName: String(primary.businessName || '').trim(),
+        };
+        writeJSON(path.join(DATA_DIR, coll, safeFileName(stamped.id) + '.json'), stamped);
+        updated++;
+        if (req.body?.cloneToAll === true && profiles.length > 1) {
+          for (let i = 1; i < profiles.length; i++) {
+            const p = profiles[i];
+            const cloneId = `${rec.id}__${String(p.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)}`;
+            const copy = {
+              ...rec,
+              id: cloneId,
+              profileId: String(p.id),
+              profileGstin: normCoGstin(p.gstin),
+              ownerGstin: normCoGstin(p.gstin),
+              ownerName: String(p.businessName || '').trim(),
+            };
+            const fp = path.join(DATA_DIR, coll, safeFileName(cloneId) + '.json');
+            if (!fs.existsSync(fp)) {
+              writeJSON(fp, copy);
+              cloned++;
+            }
+          }
+        }
+      }
+      return { updated, cloned };
+    };
+
+    const cRes = migrateCollection('clients');
+    const pRes = migrateCollection('products');
+    res.json({
+      ok: true,
+      backupDir: bakDir,
+      profiles: profiles.length,
+      clientsUpdated: cRes.updated,
+      clientsCloned: cRes.cloned,
+      productsUpdated: pRes.updated,
+      productsCloned: pRes.cloned,
+      message: `Isolation complete (${cRes.updated} clients, ${pRes.updated} products tagged; ${cRes.cloned + pRes.cloned} cloned). Backup saved first.`,
+    });
+  } catch (e) {
+    console.warn('[isolate-masters]', e.message);
+    res.status(500).json({ ok: false, error: e.message || String(e) });
+  }
+});
+
 // Toggle LAN / Wi-Fi access (persists meta.lanAccess — applied on next server restart).
 app.post('/api/control-panel/set-lan-access', (req, res) => {
   try {

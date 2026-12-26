@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react';
-import { Download, RefreshCw, Package, FolderOpen, HardDrive, StopCircle, Upload, AlertCircle, CheckCircle, Smartphone, Copy, Lock } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { Download, RefreshCw, Package, FolderOpen, HardDrive, StopCircle, Upload, AlertCircle, CheckCircle, Smartphone, Copy, Lock, FileArchive, RotateCw, ShieldCheck } from 'lucide-react';
 import QRCode from 'qrcode';
+import RestartingSplash from './RestartingSplash';
 import PageHeader from './PageHeader';
 import { toast } from './Toast';
 import { confirmAction, promptAction } from './ConfirmModal';
@@ -15,6 +16,8 @@ export default function ControlPanel() {
   const [portInput, setPortInput] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [savingPort, setSavingPort] = useState(false);
+  const [restartSplash, setRestartSplash] = useState({ open: false, message: 'Starting again…', subNote: '' });
+  const zipInputRef = useRef(null);
   const [busy, setBusy] = useState(null);
   const [lastResult, setLastResult] = useState(null);
   const [prog, setProg] = useState({ open: false, title: '', message: '', subNote: '', progress: 0, indeterminate: false, state: 'running' });
@@ -289,11 +292,122 @@ export default function ControlPanel() {
     }
   };
 
+  const handleOfflineZipPick = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/\.zip$/i.test(file.name)) {
+      toast('Select a valid SD Dynamics update .zip file', 'warning');
+      return;
+    }
+    const ok = await confirmAction({
+      title: `Install offline update "${file.name}"?`,
+      message: 'A safety backup of your data folder will be created first. Only app code is replaced — your invoices, SQLite database, profiles, signatures & synced settings are NEVER touched.',
+      confirmLabel: 'Backup & Install Update',
+      tone: 'primary',
+    });
+    if (!ok) return;
+    setBusy('offline-update');
+    startProg('Installing Offline Update…', `Reading ${file.name} & creating safety backup…`, 35);
+    try {
+      const zipBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read ZIP file'));
+        reader.readAsDataURL(file);
+      });
+      const r = await fetch('/api/control-panel/update-from-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ zipBase64 }),
+      });
+      const data = await r.json().catch(() => ({ ok: false, error: 'Invalid server response' }));
+      if (!r.ok || !data.ok) {
+        failProg('Offline Update Failed', data.error || 'Could not install update ZIP.');
+        toast(data.error || 'Offline update failed', 'error', 7000);
+        return;
+      }
+      setProg(p => ({ ...p, open: false }));
+      setRestartSplash({
+        open: true,
+        message: 'Starting again…',
+        subNote: `Offline update applied (${data.appVersion ? 'v' + data.appVersion : 'latest'}). Your books are kept safe.`,
+      });
+    } catch (err) {
+      failProg('Offline Update Failed', err.message || String(err));
+      toast(err.message || 'Offline update failed', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRestartServer = async () => {
+    const ok = await confirmAction({
+      title: 'Restart SD Dynamics server?',
+      message: 'The app will close the server and reconnect automatically in a few seconds. Your books are safe.',
+      confirmLabel: 'Restart Now',
+      tone: 'primary',
+    });
+    if (!ok) return;
+    setBusy('restart');
+    setRestartSplash({ open: true, message: 'Starting again…', subNote: 'Reconnecting to your local SD Dynamics server.' });
+    try {
+      await fetch('/api/control-panel/restart', { method: 'POST' });
+    } catch { /* expected when server exits */ }
+    setBusy(null);
+  };
+
+  const handleIsolateMasters = async () => {
+    const ok = await confirmAction({
+      title: 'Isolate multi-business masters?',
+      message: 'Creates a full safety backup FIRST, then tags any legacy untagged clients & products to your primary business profile so companies never cross-bleed. Already tagged records are untouched.',
+      confirmLabel: 'Backup & Isolate',
+      tone: 'primary',
+    });
+    if (!ok) return;
+    setBusy('isolate');
+    startProg('Isolating Masters…', 'Creating safety backup & tagging untagged clients/products…', 45);
+    try {
+      const r = await fetch('/api/control-panel/isolate-masters', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cloneToAll: false }),
+      });
+      const data = await r.json().catch(() => ({ ok: false, error: 'Invalid response' }));
+      setLastResult({ action: 'isolate', ...data });
+      if (r.ok && data.ok) {
+        doneProg('Master Isolation Complete', data.message || 'Done.');
+        toast(data.message || 'Isolation complete', 'success', 6000);
+      } else {
+        failProg('Isolation Failed', data.error || 'Could not isolate masters.');
+        toast(data.error || 'Isolation failed', 'error');
+      }
+    } catch (e) {
+      failProg('Isolation Failed', e.message || String(e));
+      toast(e.message || 'Isolation failed', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const scriptsUnavailable = status && !status.controlScriptsAvailable;
 
   return (
     <div className="dashboard-container">
+      <RestartingSplash
+        open={restartSplash.open}
+        title="SD Dynamics"
+        message={restartSplash.message}
+        subNote={restartSplash.subNote}
+      />
       <ActionProgressModal {...prog} onClose={() => setProg(p => ({ ...p, open: false }))} />
+      <input
+        ref={zipInputRef}
+        type="file"
+        accept=".zip,application/zip"
+        style={{ display: 'none' }}
+        onChange={handleOfflineZipPick}
+      />
       <PageHeader
         icon={<HardDrive size={22} />}
         title="Control Panel"
@@ -370,6 +484,30 @@ export default function ControlPanel() {
           buttonLabel="Open"
           disabled={!!busy}
           onClick={() => runAction('open-backups-folder')}
+        />
+        <ActionCard
+          icon={<FileArchive size={22} />}
+          title="Update from File (ZIP)"
+          body="Offline update: pick an SD-Dynamics-*-update.zip file. Backs up first and replaces app code only — never touches data/."
+          buttonLabel={busy === 'offline-update' ? 'Installing…' : 'Choose ZIP File'}
+          disabled={!!busy}
+          onClick={() => zipInputRef.current?.click()}
+        />
+        <ActionCard
+          icon={<RotateCw size={22} />}
+          title="Restart Server"
+          body="Cleanly restarts the local server with the in-app 'Starting again…' screen and auto-reloads when ready."
+          buttonLabel={busy === 'restart' ? 'Restarting…' : 'Restart Now'}
+          disabled={!!busy}
+          onClick={handleRestartServer}
+        />
+        <ActionCard
+          icon={<ShieldCheck size={22} />}
+          title="Isolate Multi-Business Masters"
+          body="Backup-first migration: tags any legacy untagged clients & products to your primary company so businesses never mix."
+          buttonLabel={busy === 'isolate' ? 'Isolating…' : 'Run Isolation'}
+          disabled={!!busy}
+          onClick={handleIsolateMasters}
         />
         <ActionCard
           icon={<StopCircle size={22} />}

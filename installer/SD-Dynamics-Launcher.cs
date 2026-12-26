@@ -123,8 +123,12 @@ namespace SDDynamicsLauncher
 
         internal static string FindNode()
         {
+            string appDir = AppDomain.CurrentDomain.BaseDirectory;
             string[] candidates = new[]
             {
+                // Prefer portable Node bundled beside the app (guarantees exact ABI match with better-sqlite3!)
+                Path.Combine(appDir, @"node\node.exe"),
+                Path.Combine(appDir, @"_system\portable-node\node.exe"),
                 @"C:\Program Files\nodejs\node.exe",
                 @"C:\Program Files (x86)\nodejs\node.exe",
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\nodejs\node.exe")
