@@ -244,9 +244,9 @@ Contributions are welcome — especially bug fixes, tests, documentation, access
 
 SD Dynamics ERP is distributed under the [MIT License](LICENSE.txt).
 
-Credits & Lineage
+<p>Credits &amp; Lineage</p>
 
-Originally inspired by [Free GST Billing Software](https://github.com) by IamRamgarhia, and extensively re-engineered into a full-suite local ERP with double-entry Accounting, Work Orders, Purchase Orders, 3-way matching, GSTR-2B reconciliation, and HRMS/Payroll.
+<p>Originally inspired by <a href="https://github.com">Free GST Billing Software</a> by IamRamgarhia, and extensively re-engineered into a full-suite local ERP with double-entry Accounting, Work Orders, Purchase Orders, 3-way matching, GSTR-2B reconciliation, and HRMS/Payroll.</p>
 ---
 
 <div align="center">
